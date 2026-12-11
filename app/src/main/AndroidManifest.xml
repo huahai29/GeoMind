@@ -50,6 +50,12 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
             </intent-filter>
+            <!-- 支持一次性批量分享最多 9 张截屏到知途进行端侧离线 OCR -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
         </activity>
 
         <!-- 定时防漏提醒广播接收器（投递前查 Room 二次核对版本与时间，防旧提醒误响） -->

@@ -25,8 +25,8 @@ android {
         applicationId = "com.geomind.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.2.0-phase2a"
+        versionCode = 3
+        versionName = "0.2.1-phase2b"
 
         buildConfigField("String", "DEEPSEEK_API_KEY", "\"${deepSeekApiKey.replace("\"", "\\\"")}\"")
         buildConfigField("String", "DEEPSEEK_MODEL", "\"${deepSeekModel.replace("\"", "\\\"")}\"")
@@ -108,6 +108,9 @@ dependencies {
 
     // 网络请求（Phase 2A DeepSeek L2 解析，仅发送本地脱敏后的短文本 JSON）
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // Phase 2B 端侧离线中文 OCR（随 APK 打包 bundled 版，国产机无需 Google Play Services 即可 100% 离线识字）
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
     // 单元测试 + MockWebServer（拦截实际序列化后的 HTTP 请求体做隐私断言）
     testImplementation("junit:junit:4.13.2")

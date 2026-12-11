@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -93,6 +96,7 @@ import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskRevisionEntity
+import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.RoutePlanResult
@@ -122,6 +126,20 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     val privacyState by viewModel.privacyState.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
     val isParsing by viewModel.isParsing.collectAsState()
+    val parsingStatusText by viewModel.parsingStatusText.collectAsState()
+
+    val screenshotPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(OcrBatchLimitPolicy.MAX_BATCH_IMAGES)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.analyzeScreenshotUris(uris, "相册截屏OCR")
+        }
+    }
+    val launchScreenshotPicker: () -> Unit = {
+        screenshotPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
 
     var currentTab by remember { mutableIntStateOf(0) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -153,9 +171,9 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                         )
                         Text(
                             text = if (isParsing) {
-                                "正在全请求脱敏解析中（L1/L2 混合引擎）..."
+                                parsingStatusText ?: "正在全请求脱敏解析中（L1/L2 混合引擎）..."
                             } else {
-                                "懂你所记，知你所往 · L1 离线 + L2 脱敏语义"
+                                "懂你所记，知你所往 · 端侧OCR + 脱敏语义"
                             },
                             fontSize = 11.sp,
                             color = if (isParsing) BrandBlue else MaterialTheme.colorScheme.onSurfaceVariant
@@ -212,7 +230,8 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     onToggleComplete = viewModel::toggleTaskCompleted,
                     onEdit = { editingTask = it },
                     onDelete = viewModel::deleteTask,
-                    onOpenImport = { showAddDialog = true }
+                    onOpenImport = { showAddDialog = true },
+                    onPickScreenshots = launchScreenshotPicker
                 )
 
                 1 -> GeoRouteScreen(
@@ -238,7 +257,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
         }
     }
 
-    // 弹窗 1：手动建清单 / 粘贴消息或截屏文本解析（含一键验收剧本）
+    // 弹窗 1：手动建清单 / 粘贴消息或选截屏（最多 9 张）离线 OCR 解析
     if (showAddDialog) {
         AddOrParseDialog(
             places = places,
@@ -258,6 +277,10 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
             onAnalyzeText = { text, source, ts ->
                 viewModel.analyzeIncomingText(text, source, ts)
                 showAddDialog = false
+            },
+            onPickScreenshots = {
+                showAddDialog = false
+                launchScreenshotPicker()
             }
         )
     }
@@ -305,7 +328,8 @@ private fun TaskListScreen(
     onToggleComplete: (TaskEntity) -> Unit,
     onEdit: (TaskEntity) -> Unit,
     onDelete: (TaskEntity) -> Unit,
-    onOpenImport: () -> Unit
+    onOpenImport: () -> Unit,
+    onPickScreenshots: () -> Unit
 ) {
     var selectedFilter by remember { mutableStateOf("ALL") }
     val filtered = remember(tasks, selectedFilter) {
@@ -344,13 +368,18 @@ private fun TaskListScreen(
                             fontSize = 14.sp
                         )
                         Text(
-                            text = "点击右下角 + 可手动建卡，或一键测试 QQ/短信变更追踪",
+                            text = "可批量选最多 9 张截屏端侧离线识字，或直接分享图片到知途",
                             fontSize = 12.sp,
                             color = Color(0xFF3B82F6)
                         )
                     }
-                    TextButton(onClick = onOpenImport) {
-                        Text("测试变更", fontWeight = FontWeight.Bold)
+                    Column(horizontalAlignment = Alignment.End) {
+                        TextButton(onClick = onPickScreenshots) {
+                            Text("选截屏(≤9)", fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(onClick = onOpenImport) {
+                            Text("粘贴文本", fontSize = 12.sp)
+                        }
                     }
                 }
             }
@@ -874,7 +903,8 @@ private fun AddOrParseDialog(
     places: List<PlaceEntity>,
     onDismiss: () -> Unit,
     onAddManual: (String, String, TaskCategory, Long?, String?, Int?, Int?) -> Unit,
-    onAnalyzeText: (String, String, Long?) -> Unit
+    onAnalyzeText: (String, String, Long?) -> Unit,
+    onPickScreenshots: () -> Unit
 ) {
     var modeTab by remember { mutableIntStateOf(0) }
     var title by remember { mutableStateOf("") }
@@ -942,7 +972,13 @@ private fun AddOrParseDialog(
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("一键填入 Phase 1 真实校园验收样例：", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = BrandBlue)
+                    Button(
+                        onClick = onPickScreenshots,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("从相册批量选截屏离线识字（最多 ${OcrBatchLimitPolicy.MAX_BATCH_IMAGES} 张）")
+                    }
+                    Text("或粘贴文本 / 一键填入校园验收样例：", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = BrandBlue)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(onClick = {
                             sourceName = "QQ · 软件2301通知群"

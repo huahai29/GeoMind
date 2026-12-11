@@ -329,7 +329,7 @@ class DeepSeekL2Parser(
 必须严格遵守以下规则：
 1. 【多事项拆分】一条群消息可能同时包含“修改已有事项”和“新增另一件事”，请拆成多条独立 item，每条 item 独立决定 action（CREATE / UPDATE / DUPLICATE / IGNORE）。
 2. 【严格防错合并】只有当新消息明确指向某条候选事项（同一门课/同一件快递/同一场活动）时，才使用 UPDATE 或 DUPLICATE 并填 target_temp_id（如 "T1"）。两门相似但不同的课（例如“大学物理实验课”与“大学物理理论课”，“高等数学作业”与“线性代数作业”）绝不能合并，应新建 CREATE。
-3. 【增量 Patch，保留未提及字段】当 action 为 UPDATE 时，patch 中只填写本次消息明确改动的字段；本次消息未提及或声明“照常/不变”的字段一律返回 null，绝不覆写原值。
+3. 【增量 Patch，保留未提及字段】当 action 为 UPDATE 时，patch 中只填写本次消息明确改动的字段；本次消息未提及或声明“照常/不变”的字段一律返回 null，绝不覆写原值。place_keyword 尽量保留完整教室/房间号（如“学生活动中心205”“实验楼B301”），不要截断房间号。
 4. 【detail_replace 与 detail_append 区分】
    - 换柜/改取件码等需要替换旧值的场景，把新值放入 detail_replace（例如 "取件码：<CODE_2>"），不要把旧码拼在后面；
    - 新增携带物品/补充要求/超时预警等追加信息，放入 detail_append（例如 "必带校园卡"、"超时收费预警"）。

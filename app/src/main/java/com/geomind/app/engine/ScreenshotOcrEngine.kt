@@ -1,0 +1,281 @@
+package com.geomind.app.engine
+
+import android.content.Context
+import android.net.Uri
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.Calendar
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+enum class MessageTimeConfidence {
+    /**
+     * 从聊天界面 OCR 明确提取到含具体日期+时刻的时间条（如 2026年12月11日 18:05）
+     */
+    EXACT_CHAT_HEADER,
+
+    /**
+     * 截图时间（EXIF/导入时间）不等于消息发送时间，无法确定原消息日期，交由用户核对
+     */
+    UNKNOWN
+}
+
+data class OcrProcessedResult(
+    val cleanedText: String,
+    val extractedMessageTimestampMillis: Long?,
+    val timeConfidence: MessageTimeConfidence,
+    val detectedHeaderText: String? = null
+)
+
+data class BatchLimitOutcome<T>(
+    val accepted: List<T>,
+    val totalRequested: Int,
+    val truncatedCount: Int
+) {
+    val wasTruncated: Boolean get() = truncatedCount > 0
+}
+
+/**
+ * 批量截屏导入上限策略（最多 9 张）
+ */
+object OcrBatchLimitPolicy {
+    const val MAX_BATCH_IMAGES = 9
+
+    fun <T> enforceLimit(items: List<T>, maxCount: Int = MAX_BATCH_IMAGES): BatchLimitOutcome<T> {
+        val safeMax = maxCount.coerceAtLeast(1)
+        val accepted = items.take(safeMax)
+        val truncated = (items.size - accepted.size).coerceAtLeast(0)
+        return BatchLimitOutcome(
+            accepted = accepted,
+            totalRequested = items.size,
+            truncatedCount = truncated
+        )
+    }
+}
+
+/**
+ * 纯 Kotlin OCR 文本清洗与聊天时间条解析器（100% JVM 可单测）：
+ * 1. 过滤手机顶部状态栏噪声（电量/5G/运营商/状态栏时钟），防止误当成课程时间；
+ * 2. 严格区分截图时间与消息发送时间：仅在聊天时间条明确写出“年月日/月日 + 时刻”时才提取可信消息时间戳，
+ *    对于“昨天 21:15”或仅“18:05”一律返回 null（UNKNOWN），绝不拿导入时间冒充消息发送时间。
+ */
+object OcrChatTextProcessor {
+
+    private val STATUS_BAR_NOISE_REGEX = Regex(
+        """^(?:\d{1,2}:\d{2}|[45]G\+?|LTE|Wi-?Fi|HD|VoLTE|\d{1,3}%|中国移动|中国联通|中国电信|中国广电|返回|发送|按住说话|语音|表情|\+)$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // 明确完整年月日+时刻：2026年12月11日 18:05 / 2026-12-11 18:05 / 2026/12/11 18:05
+    private val FULL_DATE_TIME_HEADER = Regex(
+        """^\s*(\d{4})\s*[年/\-.]\s*(\d{1,2})\s*[月/\-.]\s*(\d{1,2})\s*日?\s*(?:上午|下午|晚上|凌晨)?\s*(\d{1,2})[:：](\d{2})\s*$"""
+    )
+
+    // 明确月日+时刻（聊天记录独立时间条）：12月11日 18:05 / 12-11 18:05
+    private val MONTH_DAY_TIME_HEADER = Regex(
+        """^\s*(\d{1,2})\s*[月/\-]\s*(\d{1,2})\s*日?\s*(?:上午|下午|晚上|凌晨)?\s*(\d{1,2})[:：](\d{2})\s*$"""
+    )
+
+    fun cleanAndExtract(
+        rawLines: List<String>,
+        referenceYear: Int = Calendar.getInstance().get(Calendar.YEAR)
+    ): OcrProcessedResult {
+        val cleaned = mutableListOf<String>()
+        var extractedTs: Long? = null
+        var detectedHeader: String? = null
+
+        rawLines.forEachIndexed { index, raw ->
+            val line = raw.trim()
+            if (line.isEmpty()) return@forEachIndexed
+
+            // 仅过滤截屏最顶部前 5 行中常见的状态栏图标/时钟噪声
+            if (index < 5 && STATUS_BAR_NOISE_REGEX.matches(line)) {
+                return@forEachIndexed
+            }
+
+            // 尝试识别独立聊天时间条（若有多条时间条，取最晚一条靠近最新消息的明确日期）
+            val parsedHeader = parseExplicitChatHeader(line, referenceYear)
+            if (parsedHeader != null) {
+                extractedTs = parsedHeader
+                detectedHeader = line
+                return@forEachIndexed
+            }
+
+            cleaned.add(line)
+        }
+
+        val joined = cleaned.joinToString("\n").trim()
+        return OcrProcessedResult(
+            cleanedText = joined,
+            extractedMessageTimestampMillis = extractedTs,
+            timeConfidence = if (extractedTs != null) {
+                MessageTimeConfidence.EXACT_CHAT_HEADER
+            } else {
+                MessageTimeConfidence.UNKNOWN
+            },
+            detectedHeaderText = detectedHeader
+        )
+    }
+
+    internal fun parseExplicitChatHeader(line: String, referenceYear: Int): Long? {
+        FULL_DATE_TIME_HEADER.matchEntire(line)?.let { m ->
+            val year = m.groupValues[1].toIntOrNull() ?: return null
+            val month = m.groupValues[2].toIntOrNull() ?: return null
+            val day = m.groupValues[3].toIntOrNull() ?: return null
+            var hour = m.groupValues[4].toIntOrNull() ?: return null
+            val minute = m.groupValues[5].toIntOrNull() ?: return null
+            if ((line.contains("下午") || line.contains("晚上")) && hour in 1..11) hour += 12
+            return toMillisSafe(year, month, day, hour, minute)
+        }
+
+        MONTH_DAY_TIME_HEADER.matchEntire(line)?.let { m ->
+            val month = m.groupValues[1].toIntOrNull() ?: return null
+            val day = m.groupValues[2].toIntOrNull() ?: return null
+            var hour = m.groupValues[3].toIntOrNull() ?: return null
+            val minute = m.groupValues[4].toIntOrNull() ?: return null
+            if ((line.contains("下午") || line.contains("晚上")) && hour in 1..11) hour += 12
+            return toMillisSafe(referenceYear, month, day, hour, minute)
+        }
+
+        return null
+    }
+
+    private fun toMillisSafe(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long? {
+        if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59) return null
+        val cal = Calendar.getInstance().apply {
+            isLenient = false
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, month - 1)
+            set(Calendar.DAY_OF_MONTH, day)
+            set(Calendar.HOUR_OF_DAY, hour)
+            set(Calendar.MINUTE, minute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return runCatching { cal.timeInMillis }.getOrNull()
+    }
+}
+
+data class SingleScreenshotOcrItem(
+    val indexOneBased: Int,
+    val totalInBatch: Int,
+    val uriString: String,
+    val processed: OcrProcessedResult?,
+    val elapsedMs: Long,
+    val errorMessage: String? = null
+)
+
+data class BatchOcrSummary(
+    val items: List<SingleScreenshotOcrItem>,
+    val totalRequested: Int,
+    val truncatedCount: Int,
+    val successCount: Int,
+    val emptyCount: Int,
+    val failedCount: Int
+)
+
+/**
+ * Google ML Kit 随 APK 打包（bundled）端侧离线中文 OCR 引擎：
+ * - 100% 本地识字，原始图片绝不上传任何服务器；
+ * - 支持单次最多 9 张截屏顺序识别并回调进度。
+ */
+class ScreenshotOcrEngine {
+
+    suspend fun recognizeBatch(
+        context: Context,
+        uris: List<Uri>,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): BatchOcrSummary {
+        val limited = OcrBatchLimitPolicy.enforceLimit(uris, OcrBatchLimitPolicy.MAX_BATCH_IMAGES)
+        if (limited.accepted.isEmpty()) {
+            return BatchOcrSummary(emptyList(), limited.totalRequested, limited.truncatedCount, 0, 0, 0)
+        }
+
+        val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+        val results = mutableListOf<SingleScreenshotOcrItem>()
+        var successCount = 0
+        var emptyCount = 0
+        var failedCount = 0
+
+        try {
+            val total = limited.accepted.size
+            limited.accepted.forEachIndexed { idx, uri ->
+                onProgress(idx + 1, total)
+                val startNs = System.nanoTime()
+                try {
+                    val image = InputImage.fromFilePath(context, uri)
+                    val visionText = recognizer.recognizeSuspend(image)
+                    val orderedLines = extractOrderedLines(visionText)
+                    val processed = OcrChatTextProcessor.cleanAndExtract(orderedLines)
+                    val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                    if (processed.cleanedText.isBlank()) {
+                        emptyCount++
+                    } else {
+                        successCount++
+                    }
+                    results.add(
+                        SingleScreenshotOcrItem(
+                            indexOneBased = idx + 1,
+                            totalInBatch = total,
+                            uriString = uri.toString(),
+                            processed = processed,
+                            elapsedMs = elapsedMs
+                        )
+                    )
+                } catch (e: Exception) {
+                    failedCount++
+                    val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                    results.add(
+                        SingleScreenshotOcrItem(
+                            indexOneBased = idx + 1,
+                            totalInBatch = total,
+                            uriString = uri.toString(),
+                            processed = null,
+                            elapsedMs = elapsedMs,
+                            errorMessage = e.message ?: "图片读取或离线识字失败"
+                        )
+                    )
+                }
+            }
+        } finally {
+            recognizer.close()
+        }
+
+        return BatchOcrSummary(
+            items = results,
+            totalRequested = limited.totalRequested,
+            truncatedCount = limited.truncatedCount,
+            successCount = successCount,
+            emptyCount = emptyCount,
+            failedCount = failedCount
+        )
+    }
+
+    private fun extractOrderedLines(visionText: Text): List<String> {
+        val blocks = visionText.textBlocks.sortedWith(
+            compareBy<Text.TextBlock> { it.boundingBox?.top ?: Int.MAX_VALUE }
+                .thenBy { it.boundingBox?.left ?: Int.MAX_VALUE }
+        )
+        return blocks.flatMap { block ->
+            block.lines.sortedWith(
+                compareBy<Text.Line> { it.boundingBox?.top ?: Int.MAX_VALUE }
+                    .thenBy { it.boundingBox?.left ?: Int.MAX_VALUE }
+            ).map { it.text }
+        }
+    }
+
+    private suspend fun com.google.mlkit.vision.text.TextRecognizer.recognizeSuspend(
+        image: InputImage
+    ): Text = suspendCancellableCoroutine { cont ->
+        process(image)
+            .addOnSuccessListener { result ->
+                if (cont.isActive) cont.resume(result)
+            }
+            .addOnFailureListener { error ->
+                if (cont.isActive) cont.resumeWithException(error)
+            }
+    }
+}

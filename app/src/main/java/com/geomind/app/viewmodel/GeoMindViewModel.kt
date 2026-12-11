@@ -1,6 +1,7 @@
 package com.geomind.app.viewmodel
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.geomind.app.BuildConfig
@@ -17,11 +18,13 @@ import com.geomind.app.engine.DeepSeekL2Parser
 import com.geomind.app.engine.GeoPoint
 import com.geomind.app.engine.HybridTaskParseRouter
 import com.geomind.app.engine.LocalTaskParser
+import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.PrivacyMasker
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.RouteDetourEngine
 import com.geomind.app.engine.RoutePlanResult
+import com.geomind.app.engine.ScreenshotOcrEngine
 import com.geomind.app.engine.TaskUpdateEngine
 import com.geomind.app.service.TaskReminderScheduler
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +67,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         localParser = localParser,
         l2Parser = if (deepSeekConfig.isConfigured) DeepSeekL2Parser(deepSeekConfig, masker) else null
     )
+    private val screenshotOcrEngine = ScreenshotOcrEngine()
     private val routeEngine = RouteDetourEngine()
 
     val tasks: StateFlow<List<TaskEntity>> = taskDao.observeAllTasks()
@@ -137,6 +141,9 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
 
     private val _isParsing = MutableStateFlow(false)
     val isParsing: StateFlow<Boolean> = _isParsing.asStateFlow()
+
+    private val _parsingStatusText = MutableStateFlow<String?>(null)
+    val parsingStatusText: StateFlow<String?> = _parsingStatusText.asStateFlow()
 
     init {
         seedCampusDemoDataIfNeeded()
@@ -233,7 +240,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * 手动新建事项清单 + 注册定时防漏提醒（支持分钟级定时，便于 Phase 1 真机锁屏实测）
+     * 手动新建事项清单（默认不设闹钟，仅当用户通过滚轮主动选择 customRemindAtMillis 时注册定时提醒）
      */
     fun addManualTask(
         title: String,
@@ -242,7 +249,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         placeId: Long?,
         placeKeywordOverride: String? = null,
         deadlineHoursFromNow: Int? = null,
-        remindMinutesFromNow: Int? = null
+        customRemindAtMillis: Long? = null
     ) {
         if (title.isBlank()) return
         viewModelScope.launch {
@@ -258,15 +265,9 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             val resolvedPlace = selectedPlace ?: matchedCustomPlace
             val resolvedPlaceKeyword = resolvedPlace?.name ?: trimmedCustomPlace
 
-            val remindAt = when {
-                remindMinutesFromNow != null && remindMinutesFromNow > 0 -> now + remindMinutesFromNow * 60_000L
-                deadlineHoursFromNow != null && deadlineHoursFromNow > 0 ->
-                    TaskUpdateEngine.computeDefaultRemindAt(now + deadlineHoursFromNow * 3600_000L, now)
-                else -> null
-            }
+            val remindAt = customRemindAtMillis?.takeIf { it > now }
             val deadline = when {
                 deadlineHoursFromNow != null && deadlineHoursFromNow > 0 -> now + deadlineHoursFromNow * 3600_000L
-                remindAt != null -> remindAt
                 else -> null
             }
             val reqCode = TaskUpdateEngine.nextAlarmRequestCode(0, title.hashCode().toLong(), 1, now)
@@ -284,18 +285,21 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 placeKeyword = resolvedPlaceKeyword
             )
             val id = taskDao.insert(entity)
-            TaskReminderScheduler.scheduleReminder(getApplication(), entity.copy(id = id))
+            if (remindAt != null) {
+                TaskReminderScheduler.scheduleReminder(getApplication(), entity.copy(id = id))
+            }
             _toastMessage.value = when {
-                remindAt != null -> "已新建并设定时提醒（${formatTime(remindAt)}）"
-                else -> "已加入事项清单"
+                remindAt != null -> "已新建并设置闹钟（${formatTime(remindAt)}）"
+                customRemindAtMillis != null -> "所选闹钟时间已过，仅保存事项（未设闹钟）"
+                else -> "已加入事项清单（未设闹钟）"
             }
         }
     }
 
     /**
-     * 手动编辑事项（改期 / 只改教室 / 改到未建档楼）：
-     * - 仅改教室时保留原 remindAtMillis，但因 version+1 必须撤销旧闹钟并按新 version 重挂；
-     * - 改到未建档楼时自动清除旧 placeId 并移出当前顺路路线。
+     * 手动编辑事项（支持编辑/新建/关闭闹钟、只改教室保留原提醒并重挂、改到未建档楼清旧绑定）：
+     * - newRemindAtMillis == null 表示关闭/不设闹钟，并彻底撤销旧闹钟；
+     * - 仅改教室且保留闹钟时，按新 version 重挂仍在未来的闹钟。
      */
     fun editTask(
         task: TaskEntity,
@@ -303,24 +307,12 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         newDetail: String,
         newPlaceKeyword: String?,
         explicitPlaceId: Long?,
-        keepOriginalReminder: Boolean,
-        remindMinutesFromNow: Int?
+        newRemindAtMillis: Long?
     ) {
         viewModelScope.launch {
             val ctx = getApplication<GeoMindApplication>()
             val now = System.currentTimeMillis()
             val allPlaces = placeDao.getAllPlaces()
-
-            val targetRemindAt = if (keepOriginalReminder) {
-                task.remindAtMillis
-            } else {
-                remindMinutesFromNow?.takeIf { it > 0 }?.let { now + it * 60_000L }
-            }
-            val targetDeadline = if (keepOriginalReminder) {
-                task.deadlineMillis
-            } else {
-                targetRemindAt
-            }
 
             val result = TaskUpdateEngine.applyManualEdit(
                 old = task,
@@ -328,8 +320,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 newDetail = newDetail,
                 newPlaceKeyword = newPlaceKeyword,
                 explicitPlaceId = explicitPlaceId,
-                newDeadlineMillis = targetDeadline,
-                newRemindAtMillis = targetRemindAt,
+                newDeadlineMillis = task.deadlineMillis,
+                newRemindAtMillis = newRemindAtMillis,
                 knownPlaces = allPlaces,
                 nowMillis = now
             )
@@ -359,10 +351,10 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
 
             _toastMessage.value = buildString {
                 append("已更新至 v${result.updatedTask.version}")
-                if (result.shouldScheduleNewAlarm) {
-                    append("（闹钟已按新版本重挂：${formatTime(result.updatedTask.remindAtMillis)}）")
-                } else {
-                    append("（旧闹钟已撤销）")
+                when {
+                    result.shouldScheduleNewAlarm -> append("（闹钟已设为：${formatTime(result.updatedTask.remindAtMillis)}）")
+                    task.remindAtMillis != null && newRemindAtMillis == null -> append("（闹钟已关闭，旧提醒已撤销）")
+                    newRemindAtMillis != null && newRemindAtMillis <= now -> append("（所选时间已过，未设闹钟）")
                 }
                 if (result.placeBindingCleared) {
                     append(" · 新地点待选点，已从当前路线移除旧坐标")
@@ -414,6 +406,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     ) {
         viewModelScope.launch {
             _isParsing.value = true
+            _parsingStatusText.value = "全请求脱敏语义解析中..."
             try {
                 val active = taskDao.getActiveTasks()
                 val allPlaces = placeDao.getAllPlaces()
@@ -437,14 +430,90 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 }
             } finally {
                 _isParsing.value = false
+                _parsingStatusText.value = null
             }
         }
     }
 
     /**
-     * 用户确认某条解析提议（核心：增量 Patch 应用 + 变更历史归档 + 自动撤销旧闹钟）
+     * Phase 2B：批量截屏端侧离线中文 OCR（上限 9 张）→ 逐张全请求脱敏解析 → 汇总进入 Diff 确认队列
+     * 严格区分截图时间与消息发送时间：仅当 OCR 明确识别出含日期的聊天时间条时传入时间戳，否则为 null。
      */
-    fun confirmProposal(proposal: ParsedProposalItem) {
+    fun analyzeScreenshotUris(
+        uris: List<Uri>,
+        sourcePrefix: String = "截屏离线OCR"
+    ) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _isParsing.value = true
+            val ctx = getApplication<GeoMindApplication>()
+            try {
+                val ocrSummary = withContext(Dispatchers.IO) {
+                    screenshotOcrEngine.recognizeBatch(ctx, uris) { cur, total ->
+                        _parsingStatusText.value = "端侧离线识字中 ($cur/$total)..."
+                    }
+                }
+
+                val active = taskDao.getActiveTasks()
+                val allPlaces = placeDao.getAllPlaces()
+                val allProposals = mutableListOf<ParsedProposalItem>()
+                var anyFallback = false
+
+                val validOcrItems = ocrSummary.items.filter { it.processed != null && it.processed.cleanedText.isNotBlank() }
+                validOcrItems.forEachIndexed { idx, item ->
+                    val processed = item.processed ?: return@forEachIndexed
+                    _parsingStatusText.value = "脱敏解析中 (${idx + 1}/${validOcrItems.size})..."
+                    val sourceLabel = if (ocrSummary.items.size > 1) {
+                        "$sourcePrefix (${item.indexOneBased}/${item.totalInBatch})"
+                    } else {
+                        sourcePrefix
+                    }
+                    val result = withContext(Dispatchers.IO) {
+                        hybridRouter.parse(
+                            rawText = processed.cleanedText,
+                            sourceApp = sourceLabel,
+                            messageTimestampMillis = processed.extractedMessageTimestampMillis,
+                            activeTasks = active,
+                            knownPlaces = allPlaces
+                        )
+                    }
+                    if (result.fallbackReason != null) anyFallback = true
+                    allProposals.addAll(result.proposals)
+                }
+
+                if (allProposals.isNotEmpty()) {
+                    _pendingProposals.value = _pendingProposals.value + allProposals
+                }
+
+                _toastMessage.value = buildString {
+                    if (ocrSummary.truncatedCount > 0) {
+                        append("单次上限 ${OcrBatchLimitPolicy.MAX_BATCH_IMAGES} 张，已处理前 ${OcrBatchLimitPolicy.MAX_BATCH_IMAGES} 张；")
+                    }
+                    append("完成 ${ocrSummary.successCount}/${ocrSummary.items.size} 张端侧识字")
+                    if (allProposals.isNotEmpty()) {
+                        append("，提取 ${allProposals.size} 条待核对事项")
+                    } else {
+                        append("，未发现可执行日程或变更")
+                    }
+                    if (anyFallback) {
+                        append("（部分已自动降级L1）")
+                    }
+                }
+            } finally {
+                _isParsing.value = false
+                _parsingStatusText.value = null
+            }
+        }
+    }
+
+    /**
+     * 用户确认某条解析提议（默认不擅自设闹钟；若用户在弹窗里自选了闹钟时间，则按选定时间设置）
+     */
+    fun confirmProposal(
+        proposal: ParsedProposalItem,
+        chosenRemindAtMillis: Long? = null,
+        hasExplicitRemindChoice: Boolean = false
+    ) {
         viewModelScope.launch {
             val ctx = getApplication<GeoMindApplication>()
             val allPlaces = placeDao.getAllPlaces()
@@ -454,7 +523,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 ProposalAction.CREATE -> {
                     val now = System.currentTimeMillis()
                     val deadline = proposal.patch.deadlineMillis
-                    val remindAt = TaskUpdateEngine.computeDefaultRemindAt(deadline, now)
+                    // 默认不设闹钟，仅当用户在弹窗中主动选择了未来时间时设置
+                    val remindAt = chosenRemindAtMillis?.takeIf { it > now }
                     val newTask = TaskEntity(
                         title = proposal.patch.title ?: "未命名事务",
                         detail = TaskUpdateEngine.mergeDetail(
@@ -479,8 +549,14 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                         placeKeyword = matchedPlace?.name ?: proposal.patch.placeKeyword
                     )
                     val id = taskDao.insert(newTask)
-                    TaskReminderScheduler.scheduleReminder(ctx, newTask.copy(id = id))
-                    _toastMessage.value = "已确认新建：${newTask.title}"
+                    if (remindAt != null) {
+                        TaskReminderScheduler.scheduleReminder(ctx, newTask.copy(id = id))
+                    }
+                    _toastMessage.value = if (remindAt != null) {
+                        "已确认新建：${newTask.title}（闹钟 ${formatTime(remindAt)}）"
+                    } else {
+                        "已确认新建：${newTask.title}（未设闹钟）"
+                    }
                 }
 
                 ProposalAction.UPDATE -> {
@@ -490,7 +566,9 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                         old = old,
                         proposal = proposal,
                         knownPlaces = allPlaces,
-                        nowMillis = now
+                        nowMillis = now,
+                        overrideRemindAtMillis = chosenRemindAtMillis,
+                        useOverrideRemindAt = hasExplicitRemindChoice
                     )
 
                     // 1. 强制撤销旧定时闹钟，防止旧版本/旧时间误响
@@ -518,7 +596,12 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                         )
                     )
                     _toastMessage.value = buildString {
-                        append("已更新至 v${result.updatedTask.version}，旧提醒已彻底撤销")
+                        append("已更新至 v${result.updatedTask.version}")
+                        if (result.shouldScheduleNewAlarm) {
+                            append("，闹钟已重挂（${formatTime(result.updatedTask.remindAtMillis)}）")
+                        } else if (old.remindAtMillis != null) {
+                            append("，旧提醒已彻底撤销")
+                        }
                         if (result.placeBindingCleared) {
                             append(" · 新地点待选点，已移出当前路线")
                         }
