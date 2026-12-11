@@ -1,37 +1,181 @@
 package com.geomind.app.service
 
+import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import androidx.core.app.NotificationCompat
+import com.geomind.app.BuildConfig
+import com.geomind.app.data.GeoMindDatabase
+import com.geomind.app.engine.DeepSeekConfig
+import com.geomind.app.engine.DeepSeekL2Parser
+import com.geomind.app.engine.ExtractionOutcome
+import com.geomind.app.engine.FourFieldNotificationInput
+import com.geomind.app.engine.HybridTaskParseRouter
+import com.geomind.app.engine.LocalTaskParser
+import com.geomind.app.engine.MonitoredAppCatalog
+import com.geomind.app.engine.NotificationFourFieldExtractor
+import com.geomind.app.engine.PrivacyMasker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Android 官方通知栏监听服务骨架（Phase 3 全量启用）
+ * Phase 3B Android 官方通知栏监听服务（严禁 AccessibilityService，纯官方 NotificationListenerService）：
  *
- * 隐私边界：
- * 1. 仅在用户在系统设置手动授权“通知使用权”且 App 隐私开关开启时运行；
- * 2. 严格执行 App 白名单过滤（默认允许短信/菜鸟/学习通，私人聊天默认关闭）；
- * 3. 自动丢弃包含银行/登录“验证码”字样的敏感通知。
+ * 隐私与工程硬边界：
+ * 1. 第一行代码零捕获守卫：未勾选的 App 直接 return，不读正文、不写日志、不进库、不碰网；
+ * 2. 四字段全量提取：EXTRA_MESSAGES -> EXTRA_BIG_TEXT -> EXTRA_TEXT_LINES -> EXTRA_TITLE + EXTRA_TEXT；
+ * 3. 空壳直接丢弃、残缺生成带 contentIntent【打开原消息】的待补全卡片、验证码天然隔离；
+ * 4. 按机型 × 来源记录收到数 / 完整正文数 / 空壳数 / 残缺转截屏数 / 解析耗时。
  */
 class GeoMindNotificationListener : NotificationListenerService() {
 
-    override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        val notification = sbn?.notification ?: return
-        val pkg = sbn.packageName ?: return
-        val extras = notification.extras ?: return
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val recentFingerprints = ConcurrentHashMap<String, Long>()
 
-        val title = extras.getCharSequence("android.title")?.toString().orEmpty()
-        val text = extras.getCharSequence("android.text")?.toString().orEmpty()
-        val merged = "$title $text".trim()
-        if (merged.isBlank()) return
-
-        // 安全护栏：天然隔离登录/支付验证码
-        if (merged.contains("验证码") || merged.contains("动态密码")) return
-
-        // Phase 3 将在此接入白名单校验 + LocalTaskParser / DeepSeek L2 解析队列
-        lastCapturedPreview = "[$pkg] ${merged.take(40)}"
+    private val masker by lazy { PrivacyMasker() }
+    private val hybridRouter by lazy {
+        val cfg = DeepSeekConfig(
+            apiKey = BuildConfig.DEEPSEEK_API_KEY,
+            model = BuildConfig.DEEPSEEK_MODEL
+        )
+        HybridTaskParseRouter(
+            localParser = LocalTaskParser(masker),
+            l2Parser = if (cfg.isConfigured) DeepSeekL2Parser(cfg, masker) else null
+        )
     }
 
-    companion object {
-        @Volatile
-        var lastCapturedPreview: String? = null
+    override fun onCreate() {
+        super.onCreate()
+        NotificationCaptureStore.ensureLoaded(applicationContext)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        serviceScope.cancel()
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        val pkg = sbn?.packageName ?: return
+        NotificationCaptureStore.ensureLoaded(applicationContext)
+        val config = NotificationCaptureStore.config.value
+
+        // 第一行硬守卫：凡未勾选的 App 直接 return 丢弃（零读取、零日志、零入库、零联网）
+        if (!config.isPackageAllowed(pkg)) return
+
+        val notification = sbn.notification ?: return
+        val extras = notification.extras ?: return
+        val startNs = System.nanoTime()
+
+        // 四字段全量提取
+        val messagingStyle = runCatching {
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+        }.getOrNull()
+        val messageList = messagingStyle?.messages?.mapNotNull { msg ->
+            val sender = msg.person?.name?.toString()?.takeIf { it.isNotBlank() }
+            val content = msg.text?.toString()?.trim().orEmpty()
+            if (content.isEmpty()) null else if (sender != null) "$sender：$content" else content
+        }.orEmpty()
+
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString() }
+            .orEmpty()
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+
+        val input = FourFieldNotificationInput(
+            packageName = pkg,
+            title = title,
+            text = text,
+            bigText = bigText,
+            textLines = textLines,
+            messages = messageList,
+            postTimeMillis = sbn.postTime
+        )
+
+        val extracted = NotificationFourFieldExtractor.extract(input, config) ?: return
+        val sourceMetricName = MonitoredAppCatalog.findByPackage(pkg)?.displayName?.substringBefore("（") ?: pkg
+
+        when (extracted.outcome) {
+            ExtractionOutcome.DROPPED_SENSITIVE_OTP,
+            ExtractionOutcome.FILTERED_BY_QQ_KEYWORD -> return
+
+            ExtractionOutcome.EMPTY_SHELL -> {
+                NotificationCaptureStore.recordMetric(
+                    sourceName = sourceMetricName,
+                    isEmptyShell = true
+                )
+                return
+            }
+
+            ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION -> {
+                if (isRapidDuplicate(pkg, extracted.mergedText)) return
+                NotificationCaptureStore.recordMetric(
+                    sourceName = sourceMetricName,
+                    isTruncated = true
+                )
+                NotificationCaptureStore.addIncompleteCard(
+                    IncompleteNotificationCard(
+                        id = System.nanoTime(),
+                        sourceLabel = extracted.sourceLabel,
+                        packageName = pkg,
+                        snippet = extracted.mergedText.take(120),
+                        contentIntent = notification.contentIntent,
+                        receivedAtMillis = sbn.postTime
+                    )
+                )
+                return
+            }
+
+            ExtractionOutcome.COMPLETE_BODY -> {
+                if (isRapidDuplicate(pkg, extracted.mergedText)) return
+                val appContext = applicationContext
+                serviceScope.launch {
+                    try {
+                        val db = GeoMindDatabase.getInstance(appContext)
+                        val activeTasks = db.taskDao().getActiveTasks()
+                        val allPlaces = db.placeDao().getAllPlaces()
+                        val result = hybridRouter.parse(
+                            rawText = extracted.mergedText,
+                            sourceApp = extracted.sourceLabel,
+                            messageTimestampMillis = sbn.postTime,
+                            activeTasks = activeTasks,
+                            knownPlaces = allPlaces
+                        )
+                        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                        NotificationCaptureStore.recordMetric(
+                            sourceName = sourceMetricName,
+                            isCompleteBody = true,
+                            latencyMs = elapsedMs
+                        )
+                        if (result.proposals.isNotEmpty()) {
+                            NotificationCaptureStore.pushIncomingProposals(result.proposals)
+                        }
+                    } catch (_: Exception) {
+                        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                        NotificationCaptureStore.recordMetric(
+                            sourceName = sourceMetricName,
+                            isCompleteBody = true,
+                            latencyMs = elapsedMs
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isRapidDuplicate(pkg: String, body: String): Boolean {
+        val now = System.currentTimeMillis()
+        val key = "$pkg|${body.hashCode()}"
+        val prev = recentFingerprints[key]
+        recentFingerprints[key] = now
+        if (recentFingerprints.size > 64) {
+            recentFingerprints.entries.removeIf { now - it.value > 30_000L }
+        }
+        return prev != null && (now - prev) < 5_000L
     }
 }

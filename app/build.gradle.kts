@@ -26,8 +26,8 @@ android {
         applicationId = "com.geomind.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.3.0-phase3a"
+        versionCode = 5
+        versionName = "0.3.1-phase3b"
 
         buildConfigField("String", "DEEPSEEK_API_KEY", "\"${deepSeekApiKey.replace("\"", "\\\"")}\"")
         buildConfigField("String", "DEEPSEEK_MODEL", "\"${deepSeekModel.replace("\"", "\\\"")}\"")

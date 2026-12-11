@@ -1,0 +1,169 @@
+package com.geomind.app
+
+import com.geomind.app.data.entity.SourceType
+import com.geomind.app.data.entity.TaskCategory
+import com.geomind.app.data.entity.TaskEntity
+import com.geomind.app.engine.AppGroup
+import com.geomind.app.engine.ExtractionOutcome
+import com.geomind.app.engine.FourFieldNotificationInput
+import com.geomind.app.engine.NotificationFourFieldExtractor
+import com.geomind.app.engine.NotificationWhitelistConfig
+import com.geomind.app.engine.TaskAppGroupClassifier
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Phase 3B 通知监听白名单零捕获、QQ 群名关键词过滤、四字段全量提取、残缺兜底与 App 分组单测
+ */
+class NotificationCaptureEngineTest {
+
+    @Test
+    fun testUncheckedAppsHaveZeroCaptureByDefault() {
+        val defaultConfig = NotificationWhitelistConfig()
+
+        // 社交 App（QQ / 微信）与未勾选 App 默认 100% 零捕获
+        assertFalse(defaultConfig.isPackageAllowed("com.tencent.mm"))
+        assertFalse(defaultConfig.isPackageAllowed("com.tencent.mobileqq"))
+        assertFalse(defaultConfig.isPackageAllowed("com.taobao.taobao"))
+        assertFalse(defaultConfig.isPackageAllowed("com.unknown.random.app"))
+
+        val wechatResult = NotificationFourFieldExtractor.extract(
+            FourFieldNotificationInput(
+                packageName = "com.tencent.mm",
+                title = "好友",
+                text = "明天下午3点开会",
+                bigText = null
+            ),
+            defaultConfig
+        )
+        assertNull(wechatResult)
+
+        // 短信快递与学习通默认放行
+        assertTrue(defaultConfig.isPackageAllowed("com.android.mms"))
+        assertTrue(defaultConfig.isPackageAllowed("com.chaoxing.mobile"))
+    }
+
+    @Test
+    fun testQqGroupKeywordFilterBlocksPrivateChatAndAllowsCourseGroup() {
+        val config = NotificationWhitelistConfig(
+            enabledAppIds = NotificationWhitelistConfig().enabledAppIds + "qq",
+            qqGroupKeywordsRaw = "2301,通知,大物"
+        )
+
+        val privateChat = NotificationFourFieldExtractor.extract(
+            FourFieldNotificationInput(
+                packageName = "com.tencent.mobileqq",
+                title = "室友张三",
+                text = "今晚去吃火锅吗",
+                bigText = null
+            ),
+            config
+        )
+        assertEquals(ExtractionOutcome.FILTERED_BY_QQ_KEYWORD, privateChat?.outcome)
+
+        val courseGroup = NotificationFourFieldExtractor.extract(
+            FourFieldNotificationInput(
+                packageName = "com.tencent.mobileqq",
+                title = "软件2301通知群",
+                text = "班长：明天大物实验改到实验楼B301",
+                bigText = null
+            ),
+            config
+        )
+        assertEquals(ExtractionOutcome.COMPLETE_BODY, courseGroup?.outcome)
+        assertTrue(courseGroup?.mergedText?.contains("实验楼B301") == true)
+    }
+
+    @Test
+    fun testFourFieldPriorityExtractionAndOtpEmptyTruncatedHandling() {
+        val config = NotificationWhitelistConfig(
+            enabledAppIds = NotificationWhitelistConfig().enabledAppIds + "qq",
+            qqGroupKeywordsRaw = "通知"
+        )
+
+        // 1. EXTRA_MESSAGES 优先级最高
+        val msgResult = NotificationFourFieldExtractor.extract(
+            FourFieldNotificationInput(
+                packageName = "com.tencent.mobileqq",
+                title = "物理课程通知群",
+                text = "短预览",
+                bigText = "展开大文本",
+                textLines = listOf("折叠行1"),
+                messages = listOf("老师：明天大物实验改到实验楼B301", "老师：预习报告照常带")
+            ),
+            config
+        )
+        assertNotNull(msgResult)
+        assertEquals("EXTRA_MESSAGES", msgResult!!.extractedFieldUsed)
+        assertEquals(ExtractionOutcome.COMPLETE_BODY, msgResult.outcome)
+        assertTrue(msgResult.mergedText.contains("预习报告照常带"))
+
+        // 2. EXTRA_BIG_TEXT 次之
+        val bigTextResult = NotificationFourFieldExtractor.extract(
+            FourFieldNotificationInput(
+                packageName = "com.android.mms",
+                title = "菜鸟驿站",
+                text = "您的包裹已到...",
+                bigText = "【菜鸟驿站】您的包裹已到东区菜鸟驿站，凭取件码 3-2-104 领取"
+            ),
+            config
+        )
+        assertEquals("EXTRA_BIG_TEXT", bigTextResult?.extractedFieldUsed)
+        assertEquals(ExtractionOutcome.COMPLETE_BODY, bigTextResult?.outcome)
+
+        // 3. 登录/支付验证码天然隔离
+        val otpResult = NotificationFourFieldExtractor.extract(
+            FourFieldNotificationInput(
+                packageName = "com.android.mms",
+                title = "某银行",
+                text = "您的短信验证码为 654321，5分钟内有效",
+                bigText = null
+            ),
+            config
+        )
+        assertEquals(ExtractionOutcome.DROPPED_SENSITIVE_OTP, otpResult?.outcome)
+
+        // 4. 空壳通知直接丢弃
+        val emptyShell = NotificationFourFieldExtractor.extract(
+            FourFieldNotificationInput(
+                packageName = "com.tencent.mobileqq",
+                title = "课程通知群",
+                text = "你有一条新消息",
+                bigText = null
+            ),
+            config
+        )
+        assertEquals(ExtractionOutcome.EMPTY_SHELL, emptyShell?.outcome)
+
+        // 5. 被截断的残缺通知 -> 生成待补全引导卡，绝不瞎编
+        val truncated = NotificationFourFieldExtractor.extract(
+            FourFieldNotificationInput(
+                packageName = "com.chaoxing.mobile",
+                title = "学习通",
+                text = "软件工程老师发布新作业：请同学们在下周...",
+                bigText = null
+            ),
+            config
+        )
+        assertEquals(ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION, truncated?.outcome)
+    }
+
+    @Test
+    fun testTaskAppGroupFiveWayClassification() {
+        val delivery = TaskEntity(title = "取快递", sourceType = SourceType.NOTIFICATION, sourceApp = "短信 · 菜鸟驿站", category = TaskCategory.DELIVERY)
+        val qqGroup = TaskEntity(title = "调课", sourceType = SourceType.NOTIFICATION, sourceApp = "QQ · 软件2301通知群", category = TaskCategory.CLASS_VENUE)
+        val study = TaskEntity(title = "交作业", sourceType = SourceType.NOTIFICATION, sourceApp = "学习通", category = TaskCategory.STUDY)
+        val bill = TaskEntity(title = "会员续费", sourceType = SourceType.NOTIFICATION, sourceApp = "支付宝账单", category = TaskCategory.BILL)
+        val manual = TaskEntity(title = "打印报告", sourceType = SourceType.MANUAL, category = TaskCategory.STUDY)
+
+        assertEquals(AppGroup.SHOPPING_DELIVERY, TaskAppGroupClassifier.classify(delivery))
+        assertEquals(AppGroup.SOCIAL_GROUP, TaskAppGroupClassifier.classify(qqGroup))
+        assertEquals(AppGroup.CAMPUS_STUDY, TaskAppGroupClassifier.classify(study))
+        assertEquals(AppGroup.BILL_LIFE, TaskAppGroupClassifier.classify(bill))
+        assertEquals(AppGroup.MANUAL, TaskAppGroupClassifier.classify(manual))
+    }
+}

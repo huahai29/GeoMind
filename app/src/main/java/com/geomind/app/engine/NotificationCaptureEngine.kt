@@ -1,0 +1,306 @@
+package com.geomind.app.engine
+
+import com.geomind.app.data.entity.SourceType
+import com.geomind.app.data.entity.TaskCategory
+import com.geomind.app.data.entity.TaskEntity
+
+/**
+ * Tab 1 事项清单 5 大 App 种类分组（对齐 DESIGN.md v2.3）
+ */
+enum class AppGroup(val label: String, val emoji: String) {
+    SHOPPING_DELIVERY("购物与快递", "🛒"),
+    SOCIAL_GROUP("社交与通知群", "💬"),
+    CAMPUS_STUDY("校园与学习", "🎓"),
+    BILL_LIFE("账单与生活", "💳"),
+    MANUAL("手动自建", "✍️");
+
+    val displayTitle: String get() = "$emoji $label"
+}
+
+data class MonitoredAppDescriptor(
+    val id: String,
+    val displayName: String,
+    val group: AppGroup,
+    val packages: Set<String>,
+    val defaultEnabled: Boolean
+)
+
+/**
+ * 隐私优先的默认 App 监控目录（DESIGN.md v2.3）：
+ * - 默认仅开启：短信快递、菜鸟、丰巢、学习通、雨课堂；
+ * - 社交平台（QQ / TIM / 微信 / 钉钉）与购物/账单 App 默认全部关闭，由用户按需勾选。
+ */
+object MonitoredAppCatalog {
+
+    val SMS_PACKAGES = setOf(
+        "com.android.mms",
+        "com.google.android.apps.messaging",
+        "com.samsung.android.messaging",
+        "com.coloros.mms",
+        "com.oplus.mms",
+        "com.huawei.message",
+        "com.hihonor.mms",
+        "com.vivo.message",
+        "com.miui.mms"
+    )
+
+    val QQ_PACKAGES = setOf("com.tencent.mobileqq", "com.tencent.tim")
+
+    val allApps: List<MonitoredAppDescriptor> = listOf(
+        MonitoredAppDescriptor("sms", "系统短信（取件码/账单）", AppGroup.SHOPPING_DELIVERY, SMS_PACKAGES, defaultEnabled = true),
+        MonitoredAppDescriptor("cainiao", "菜鸟驿站", AppGroup.SHOPPING_DELIVERY, setOf("com.cainiao.wireless"), defaultEnabled = true),
+        MonitoredAppDescriptor("fengchao", "丰巢快递柜", AppGroup.SHOPPING_DELIVERY, setOf("com.fcbox.hivebox"), defaultEnabled = true),
+        MonitoredAppDescriptor("taobao", "淘宝", AppGroup.SHOPPING_DELIVERY, setOf("com.taobao.taobao"), defaultEnabled = false),
+        MonitoredAppDescriptor("jd", "京东", AppGroup.SHOPPING_DELIVERY, setOf("com.jingdong.app.mall"), defaultEnabled = false),
+        MonitoredAppDescriptor("pdd", "拼多多", AppGroup.SHOPPING_DELIVERY, setOf("com.xunmeng.pinduoduo"), defaultEnabled = false),
+
+        MonitoredAppDescriptor("chaoxing", "学习通", AppGroup.CAMPUS_STUDY, setOf("com.chaoxing.mobile"), defaultEnabled = true),
+        MonitoredAppDescriptor("yuketang", "雨课堂", AppGroup.CAMPUS_STUDY, setOf("com.xuetangx.ykt"), defaultEnabled = true),
+
+        MonitoredAppDescriptor("qq", "QQ / TIM（支持群名关键词过滤）", AppGroup.SOCIAL_GROUP, QQ_PACKAGES, defaultEnabled = false),
+        MonitoredAppDescriptor("wechat", "微信（默认关闭）", AppGroup.SOCIAL_GROUP, setOf("com.tencent.mm"), defaultEnabled = false),
+        MonitoredAppDescriptor("dingtalk", "钉钉（默认关闭）", AppGroup.SOCIAL_GROUP, setOf("com.alibaba.android.rimet"), defaultEnabled = false),
+
+        MonitoredAppDescriptor("alipay", "支付宝账单提醒（默认关闭）", AppGroup.BILL_LIFE, setOf("com.eg.android.AlipayGphone"), defaultEnabled = false)
+    )
+
+    fun findByPackage(pkg: String): MonitoredAppDescriptor? =
+        allApps.firstOrNull { pkg in it.packages }
+
+    fun defaultEnabledAppIds(): Set<String> =
+        allApps.filter { it.defaultEnabled }.map { it.id }.toSet()
+
+    fun defaultEnabledGroups(): Set<AppGroup> = setOf(
+        AppGroup.SHOPPING_DELIVERY,
+        AppGroup.CAMPUS_STUDY,
+        AppGroup.SOCIAL_GROUP,
+        AppGroup.BILL_LIFE
+    )
+}
+
+/**
+ * 精细化 App 粒度隐私白名单配置
+ */
+data class NotificationWhitelistConfig(
+    val masterListenEnabled: Boolean = true,
+    val enabledGroups: Set<AppGroup> = MonitoredAppCatalog.defaultEnabledGroups(),
+    val enabledAppIds: Set<String> = MonitoredAppCatalog.defaultEnabledAppIds(),
+    val qqGroupKeywordsRaw: String = "通知,班,实验,课程,体测"
+) {
+    val qqGroupKeywords: List<String>
+        get() = qqGroupKeywordsRaw.split(",", "，", " ", "\n")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+    /**
+     * 代码第一行零捕获守卫：未勾选的 App 直接返回 false（不读正文、不写日志、不进库、不碰网）
+     */
+    fun isPackageAllowed(packageName: String): Boolean {
+        if (!masterListenEnabled) return false
+        val desc = MonitoredAppCatalog.findByPackage(packageName) ?: return false
+        if (desc.group !in enabledGroups) return false
+        return desc.id in enabledAppIds
+    }
+
+    /**
+     * 针对 QQ/TIM 额外执行「仅关注群名关键词」过滤，彻底屏蔽水群与好友私聊
+     */
+    fun matchesQqGroupFilter(packageName: String, notificationTitle: String): Boolean {
+        if (packageName !in MonitoredAppCatalog.QQ_PACKAGES) return true
+        val keywords = qqGroupKeywords
+        if (keywords.isEmpty()) return true
+        return keywords.any { kw -> notificationTitle.contains(kw, ignoreCase = true) }
+    }
+}
+
+/**
+ * Android 通知四字段全量提取输入模型（纯 Kotlin，便于 JVM 单测）
+ */
+data class FourFieldNotificationInput(
+    val packageName: String,
+    val title: String?,
+    val text: String?,
+    val bigText: String?,
+    val textLines: List<String> = emptyList(),
+    val messages: List<String> = emptyList(),
+    val postTimeMillis: Long = System.currentTimeMillis()
+)
+
+enum class ExtractionOutcome {
+    /** 拿到完整可用正文，可直接送入 L1/L2 脱敏解析 */
+    COMPLETE_BODY,
+
+    /** 仅显示“你有一条新消息”等空壳通知，直接丢弃 */
+    EMPTY_SHELL,
+
+    /** 通知被系统截断或含“查看详情/长消息”，不瞎编，生成待补全引导卡 */
+    TRUNCATED_NEEDS_COMPLETION,
+
+    /** 含登录/支付验证码，出于隐私安全直接隔离丢弃 */
+    DROPPED_SENSITIVE_OTP,
+
+    /** QQ 群名未命中关键词过滤，直接丢弃 */
+    FILTERED_BY_QQ_KEYWORD
+}
+
+data class NotificationExtractionResult(
+    val outcome: ExtractionOutcome,
+    val sourceLabel: String,
+    val appGroup: AppGroup,
+    val extractedFieldUsed: String,
+    val mergedText: String,
+    val title: String
+)
+
+/**
+ * Android 通知四字段全量提取器与残缺态判定器（DESIGN.md v2.3）：
+ * 优先级：EXTRA_MESSAGES -> EXTRA_BIG_TEXT -> EXTRA_TEXT_LINES -> EXTRA_TITLE + EXTRA_TEXT
+ */
+object NotificationFourFieldExtractor {
+
+    private val SENSITIVE_OTP_REGEX = Regex("""验证码|动态密码|校验码|动态口令|登录密码|支付密码""")
+    private val EMPTY_SHELL_REGEX = Regex(
+        """^(?:\[\d+条\]\s*)?(?:你?有?[一\d]+条新消息|收到[一\d]+条新消息|新消息提醒|\[图片\]|\[语音\]|\[视频\]|\[表情\]|\[动画表情\]|发来一条消息|请求添加你为好友)$"""
+    )
+    private val TRUNCATED_HINT_REGEX = Regex("""(?:\.\.\.|…)\s*$|\[长消息\]|点击查看详情|查看全文|展开查看""")
+
+    fun extract(
+        input: FourFieldNotificationInput,
+        config: NotificationWhitelistConfig
+    ): NotificationExtractionResult? {
+        // 第 1 行硬守卫：未在白名单的 App 直接返回 null（零读取、零日志、零入库）
+        if (!config.isPackageAllowed(input.packageName)) return null
+
+        val desc = MonitoredAppCatalog.findByPackage(input.packageName) ?: return null
+        val cleanTitle = input.title?.trim().orEmpty()
+
+        // QQ 群名关键词过滤
+        if (!config.matchesQqGroupFilter(input.packageName, cleanTitle)) {
+            return NotificationExtractionResult(
+                outcome = ExtractionOutcome.FILTERED_BY_QQ_KEYWORD,
+                sourceLabel = buildSourceLabel(desc.displayName, cleanTitle),
+                appGroup = desc.group,
+                extractedFieldUsed = "NONE",
+                mergedText = "",
+                title = cleanTitle
+            )
+        }
+
+        // 严格按四字段优先级提取最完整正文
+        val nonBlankMessages = input.messages.map { it.trim() }.filter { it.isNotEmpty() }
+        val cleanBigText = input.bigText?.trim().orEmpty()
+        val nonBlankLines = input.textLines.map { it.trim() }.filter { it.isNotEmpty() }
+        val cleanText = input.text?.trim().orEmpty()
+
+        val (fieldUsed, body) = when {
+            nonBlankMessages.isNotEmpty() -> "EXTRA_MESSAGES" to nonBlankMessages.joinToString("\n")
+            cleanBigText.isNotEmpty() -> "EXTRA_BIG_TEXT" to cleanBigText
+            nonBlankLines.isNotEmpty() -> "EXTRA_TEXT_LINES" to nonBlankLines.joinToString("\n")
+            else -> "EXTRA_TITLE_TEXT" to cleanText
+        }
+
+        val combined = buildString {
+            if (cleanTitle.isNotEmpty() && !body.startsWith(cleanTitle)) {
+                append(cleanTitle)
+                if (body.isNotEmpty()) append("：")
+            }
+            append(body)
+        }.trim()
+
+        val sourceLabel = buildSourceLabel(desc.displayName, cleanTitle)
+
+        if (combined.isBlank()) {
+            return NotificationExtractionResult(
+                outcome = ExtractionOutcome.EMPTY_SHELL,
+                sourceLabel = sourceLabel,
+                appGroup = desc.group,
+                extractedFieldUsed = fieldUsed,
+                mergedText = "",
+                title = cleanTitle
+            )
+        }
+
+        // 安全护栏：天然隔离登录/支付验证码
+        if (SENSITIVE_OTP_REGEX.containsMatchIn(combined)) {
+            return NotificationExtractionResult(
+                outcome = ExtractionOutcome.DROPPED_SENSITIVE_OTP,
+                sourceLabel = sourceLabel,
+                appGroup = desc.group,
+                extractedFieldUsed = fieldUsed,
+                mergedText = "",
+                title = cleanTitle
+            )
+        }
+
+        // 空壳通知检测（如“你有一条新消息”“[图片]”）
+        val bodyOnly = body.ifEmpty { cleanTitle }
+        if (EMPTY_SHELL_REGEX.matches(bodyOnly) || EMPTY_SHELL_REGEX.matches(combined)) {
+            return NotificationExtractionResult(
+                outcome = ExtractionOutcome.EMPTY_SHELL,
+                sourceLabel = sourceLabel,
+                appGroup = desc.group,
+                extractedFieldUsed = fieldUsed,
+                mergedText = bodyOnly,
+                title = cleanTitle
+            )
+        }
+
+        // 残缺/截断通知检测（尾部省略号或“点击查看详情”且缺少明确可执行要素）
+        if (TRUNCATED_HINT_REGEX.containsMatchIn(bodyOnly)) {
+            return NotificationExtractionResult(
+                outcome = ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION,
+                sourceLabel = sourceLabel,
+                appGroup = desc.group,
+                extractedFieldUsed = fieldUsed,
+                mergedText = combined,
+                title = cleanTitle
+            )
+        }
+
+        return NotificationExtractionResult(
+            outcome = ExtractionOutcome.COMPLETE_BODY,
+            sourceLabel = sourceLabel,
+            appGroup = desc.group,
+            extractedFieldUsed = fieldUsed,
+            mergedText = combined,
+            title = cleanTitle
+        )
+    }
+
+    private fun buildSourceLabel(appName: String, title: String): String {
+        val shortApp = appName.substringBefore("（").trim()
+        return if (title.isNotBlank() && !title.equals(shortApp, ignoreCase = true)) {
+            "$shortApp · ${title.take(16)}"
+        } else {
+            shortApp
+        }
+    }
+}
+
+/**
+ * 根据来源与应用名称归类到 Tab 1 的 5 大 App 种类分组
+ */
+object TaskAppGroupClassifier {
+
+    fun classify(task: TaskEntity): AppGroup {
+        if (task.sourceType == SourceType.MANUAL) return AppGroup.MANUAL
+        val src = (task.sourceApp ?: "").lowercase()
+        return when {
+            src.contains("菜鸟") || src.contains("丰巢") || src.contains("淘宝") ||
+                src.contains("京东") || src.contains("拼多多") || src.contains("快递") ||
+                task.category == TaskCategory.DELIVERY -> AppGroup.SHOPPING_DELIVERY
+
+            src.contains("qq") || src.contains("tim") || src.contains("微信") ||
+                src.contains("钉钉") || src.contains("群") -> AppGroup.SOCIAL_GROUP
+
+            src.contains("学习通") || src.contains("雨课堂") || src.contains("教务") ||
+                src.contains("图书馆") || task.category == TaskCategory.STUDY ||
+                task.category == TaskCategory.CLASS_VENUE -> AppGroup.CAMPUS_STUDY
+
+            src.contains("支付宝") || src.contains("账单") || src.contains("续费") ||
+                task.category == TaskCategory.BILL -> AppGroup.BILL_LIFE
+
+            else -> AppGroup.BILL_LIFE
+        }
+    }
+}

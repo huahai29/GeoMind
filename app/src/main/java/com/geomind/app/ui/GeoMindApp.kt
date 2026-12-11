@@ -101,11 +101,18 @@ import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskRevisionEntity
+import com.geomind.app.engine.AppGroup
+import com.geomind.app.engine.MonitoredAppCatalog
+import com.geomind.app.engine.NotificationWhitelistConfig
 import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.RouteDistanceSource
 import com.geomind.app.engine.RoutePlanResult
+import com.geomind.app.engine.TaskAppGroupClassifier
+import com.geomind.app.service.IncompleteNotificationCard
+import com.geomind.app.service.NotificationCaptureStore
+import com.geomind.app.service.NotificationSourceMetrics
 import com.geomind.app.ui.theme.BrandAmber
 import com.geomind.app.ui.theme.BrandAmberSoft
 import com.geomind.app.ui.theme.BrandBlue
@@ -131,6 +138,9 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     val selectedDestId by viewModel.selectedDestinationId.collectAsState()
     val routePlan by viewModel.routePlan.collectAsState()
     val privacyState by viewModel.privacyState.collectAsState()
+    val whitelistConfig by viewModel.whitelistConfig.collectAsState()
+    val incompleteNotifications by viewModel.incompleteNotifications.collectAsState()
+    val notificationMetrics by viewModel.notificationMetrics.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
     val isParsing by viewModel.isParsing.collectAsState()
     val parsingStatusText by viewModel.parsingStatusText.collectAsState()
@@ -290,6 +300,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                 0 -> TaskListScreen(
                     tasks = tasks,
                     revisions = revisions,
+                    incompleteNotifications = incompleteNotifications,
                     formatTime = viewModel::formatTime,
                     onToggleComplete = { task ->
                         if (!task.isCompleted) {
@@ -303,7 +314,8 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     onEdit = { editingTask = it },
                     onDelete = { confirmDeleteTask = it },
                     onOpenImport = { showAddDialog = true },
-                    onPickScreenshots = launchScreenshotPicker
+                    onPickScreenshots = launchScreenshotPicker,
+                    onDismissIncomplete = viewModel::dismissIncompleteNotification
                 )
 
                 1 -> GeoRouteScreen(
@@ -331,9 +343,11 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                 )
 
                 else -> PrivacyCenterScreen(
-                    privacyState = privacyState,
+                    whitelistConfig = whitelistConfig,
+                    notificationMetrics = notificationMetrics,
                     logs = logs,
-                    onUpdatePrivacy = viewModel::updatePrivacy,
+                    onUpdateWhitelist = viewModel::updateWhitelistConfig,
+                    onClearMetrics = viewModel::clearNotificationMetrics,
                     onRescheduleReminders = viewModel::rescheduleAllRemindersNow,
                     onClearAll = viewModel::clearAllLocalData
                 )
@@ -508,15 +522,19 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
 private fun TaskListScreen(
     tasks: List<TaskEntity>,
     revisions: List<TaskRevisionEntity>,
+    incompleteNotifications: List<IncompleteNotificationCard>,
     formatTime: (Long?) -> String,
     onToggleComplete: (TaskEntity) -> Unit,
     onEdit: (TaskEntity) -> Unit,
     onDelete: (TaskEntity) -> Unit,
     onOpenImport: () -> Unit,
-    onPickScreenshots: () -> Unit
+    onPickScreenshots: () -> Unit,
+    onDismissIncomplete: (Long) -> Unit
 ) {
     var selectedFilter by remember { mutableStateOf("ACTIVE") }
-    val activeCount = tasks.count { !it.isCompleted }
+    var collapsedGroups by remember { mutableStateOf(setOf<AppGroup>()) }
+    val activeTasks = remember(tasks) { tasks.filter { !it.isCompleted } }
+    val activeCount = activeTasks.size
     val resolvedCount = tasks.count { it.isCompleted }
     val filtered = remember(tasks, selectedFilter) {
         when (selectedFilter) {
@@ -524,6 +542,12 @@ private fun TaskListScreen(
             "PLACE" -> tasks.filter { !it.isCompleted && it.placeKeyword != null }
             "DONE" -> tasks.filter { it.isCompleted }
             else -> tasks.filter { !it.isCompleted }
+        }
+    }
+    val groupedByApp = remember(activeTasks) {
+        AppGroup.entries.mapNotNull { group ->
+            val items = activeTasks.filter { TaskAppGroupClassifier.classify(it) == group }
+            if (items.isEmpty()) null else group to items
         }
     }
     val urgentCount = tasks.count { !it.isCompleted && it.deadlineMillis != null }
@@ -571,7 +595,49 @@ private fun TaskListScreen(
             }
         }
 
-        // 筛选条
+        // 残缺/被截断通知优雅引导补全卡片（绝不瞎编，一键打开原群或选截屏补全）
+        if (incompleteNotifications.isNotEmpty()) {
+            items(incompleteNotifications, key = { "incomplete_${it.id}" }) { card ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = BrandAmberSoft),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "⚠ 检测到残缺/折叠通知（${card.sourceLabel}）· 待补全",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = BrandAmber
+                        )
+                        Text(
+                            text = "摘要：「${card.snippet}」",
+                            fontSize = 12.sp,
+                            color = Color(0xFF78350F)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (card.contentIntent != null) {
+                                OutlinedButton(onClick = {
+                                    runCatching { card.contentIntent.send() }
+                                }) {
+                                    Text("打开原消息", fontSize = 11.sp)
+                                }
+                            }
+                            Button(onClick = {
+                                onDismissIncomplete(card.id)
+                                onPickScreenshots()
+                            }) {
+                                Text("截屏补全", fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { onDismissIncomplete(card.id) }) {
+                                Text("忽略", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 筛选条（含 Phase 3B「按 App 分组」5 组折叠视角）
         item {
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -579,6 +645,7 @@ private fun TaskListScreen(
             ) {
                 listOf(
                     "ACTIVE" to "待办中 ($activeCount)",
+                    "APP_GROUP" to "按 App 分组",
                     "URGENT" to "有截止时间",
                     "PLACE" to "带顺路地点",
                     "DONE" to "📂 已解决 ($resolvedCount)"
@@ -592,14 +659,62 @@ private fun TaskListScreen(
             }
         }
 
-        items(filtered, key = { it.id }) { task ->
-            TaskCard(
-                task = task,
-                formatTime = formatTime,
-                onToggle = { onToggleComplete(task) },
-                onEdit = { onEdit(task) },
-                onDelete = { onDelete(task) }
-            )
+        if (selectedFilter == "APP_GROUP") {
+            groupedByApp.forEach { (group, groupTasks) ->
+                val isCollapsed = group in collapsedGroups
+                item(key = "group_header_${group.name}") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFF1F5F9)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                collapsedGroups = if (isCollapsed) collapsedGroups - group else collapsedGroups + group
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${group.displayTitle}（${groupTasks.size}）",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = Color(0xFF0F172A)
+                            )
+                            Text(
+                                text = if (isCollapsed) "展开 ▾" else "收起 ▴",
+                                fontSize = 11.sp,
+                                color = BrandBlue
+                            )
+                        }
+                    }
+                }
+                if (!isCollapsed) {
+                    items(groupTasks, key = { "grp_${group.name}_${it.id}" }) { task ->
+                        TaskCard(
+                            task = task,
+                            formatTime = formatTime,
+                            onToggle = { onToggleComplete(task) },
+                            onEdit = { onEdit(task) },
+                            onDelete = { onDelete(task) }
+                        )
+                    }
+                }
+            }
+        } else {
+            items(filtered, key = { it.id }) { task ->
+                TaskCard(
+                    task = task,
+                    formatTime = formatTime,
+                    onToggle = { onToggleComplete(task) },
+                    onEdit = { onEdit(task) },
+                    onDelete = { onDelete(task) }
+                )
+            }
         }
 
         // 最近变更历史记录卡片
@@ -1010,9 +1125,11 @@ private fun GeoRouteScreen(
 
 @Composable
 private fun PrivacyCenterScreen(
-    privacyState: PrivacyToggleState,
+    whitelistConfig: NotificationWhitelistConfig,
+    notificationMetrics: List<NotificationSourceMetrics>,
     logs: List<CaptureLogEntity>,
-    onUpdatePrivacy: ((PrivacyToggleState) -> PrivacyToggleState) -> Unit,
+    onUpdateWhitelist: ((NotificationWhitelistConfig) -> NotificationWhitelistConfig) -> Unit,
+    onClearMetrics: () -> Unit,
     onRescheduleReminders: () -> Unit,
     onClearAll: () -> Unit
 ) {
@@ -1065,7 +1182,7 @@ private fun PrivacyCenterScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("数据诚实与隐私边界声明", fontWeight = FontWeight.Bold, color = Color(0xFF065F46), fontSize = 14.sp)
                     Text(
-                        text = "• 所有事项清单、常用地点与历史记录均保存在手机本地数据库；\n• Phase 1 解析 100% 本地离线完成；Phase 2 启用 DeepSeek L2 时，仅对脱敏占位后的短文本外发，绝不上传原始截屏及手机号/取件码。",
+                        text = "• 所有事项清单、常用地点与历史记录均保存在手机本地数据库；\n• 未勾选的 App 在监听代码第一行直接 return 零捕获；严禁无障碍扫屏；\n• 启用 DeepSeek L2 时仅对脱敏占位后的短文本外发，绝不上传原始截屏及手机号/取件码。",
                         fontSize = 12.sp,
                         color = Color(0xFF047857)
                     )
@@ -1079,7 +1196,7 @@ private fun PrivacyCenterScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("系统权限状态（随时可查可关）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     PermissionRow(
-                        title = "通知使用权（QQ/学习通/短信感知）",
+                        title = "通知使用权（QQ/学习通/短信四字段感知）",
                         granted = notifEnabled,
                         onAction = {
                             context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -1099,25 +1216,110 @@ private fun PrivacyCenterScreen(
             }
         }
 
-        // 白名单细粒度开关
+        // Phase 3B：分组总开关 + 单个 App 独立勾选白名单 + QQ 群名关键词过滤
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("精细化 App 粒度感知白名单（社交 App 默认关闭）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    ToggleRow("总开关：允许通知栏事务感知", whitelistConfig.masterListenEnabled) { v ->
+                        onUpdateWhitelist { it.copy(masterListenEnabled = v) }
+                    }
+
+                    val monitorGroups = listOf(
+                        AppGroup.SHOPPING_DELIVERY,
+                        AppGroup.CAMPUS_STUDY,
+                        AppGroup.SOCIAL_GROUP,
+                        AppGroup.BILL_LIFE
+                    )
+                    monitorGroups.forEach { group ->
+                        val groupApps = MonitoredAppCatalog.allApps.filter { it.group == group }
+                        val groupEnabled = group in whitelistConfig.enabledGroups
+                        HorizontalDivider()
+                        ToggleRow(group.displayTitle, groupEnabled) { enabled ->
+                            onUpdateWhitelist { cfg ->
+                                val nextGroups = if (enabled) cfg.enabledGroups + group else cfg.enabledGroups - group
+                                cfg.copy(enabledGroups = nextGroups)
+                            }
+                        }
+                        if (groupEnabled) {
+                            groupApps.forEach { app ->
+                                val checked = app.id in whitelistConfig.enabledAppIds
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onUpdateWhitelist { cfg ->
+                                                val nextApps = if (checked) cfg.enabledAppIds - app.id else cfg.enabledAppIds + app.id
+                                                cfg.copy(enabledAppIds = nextApps)
+                                            }
+                                        }
+                                        .padding(start = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { nowChecked ->
+                                            onUpdateWhitelist { cfg ->
+                                                val nextApps = if (nowChecked) cfg.enabledAppIds + app.id else cfg.enabledAppIds - app.id
+                                                cfg.copy(enabledAppIds = nextApps)
+                                            }
+                                        }
+                                    )
+                                    Text(app.displayName, fontSize = 12.sp, color = Color(0xFF334155))
+                                }
+                            }
+                            if (group == AppGroup.SOCIAL_GROUP) {
+                                OutlinedTextField(
+                                    value = whitelistConfig.qqGroupKeywordsRaw,
+                                    onValueChange = { text ->
+                                        onUpdateWhitelist { it.copy(qqGroupKeywordsRaw = text) }
+                                    },
+                                    label = { Text("QQ 仅关注群名关键词（逗号分隔，屏蔽水群与私聊）", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Phase 3B：按「机型 × 来源」记录的通知捕获实测统计
         item {
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("应用感知白名单（私人聊天默认关闭）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    ToggleRow("总开关：允许零输入事务感知", privacyState.masterListenEnabled) { v ->
-                        onUpdatePrivacy { it.copy(masterListenEnabled = v) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("通知捕获实测统计（机型 × 来源）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        if (notificationMetrics.isNotEmpty()) {
+                            TextButton(onClick = onClearMetrics) {
+                                Text("清空", fontSize = 11.sp)
+                            }
+                        }
                     }
-                    ToggleRow("短信 / 菜鸟 / 丰巢快递通知", privacyState.allowSmsDelivery) { v ->
-                        onUpdatePrivacy { it.copy(allowSmsDelivery = v) }
-                    }
-                    ToggleRow("学习通 / 雨课堂课程通知", privacyState.allowStudyApps) { v ->
-                        onUpdatePrivacy { it.copy(allowStudyApps = v) }
-                    }
-                    ToggleRow("QQ 班级与课程通知群", privacyState.allowQqGroup) { v ->
-                        onUpdatePrivacy { it.copy(allowQqGroup = v) }
-                    }
-                    ToggleRow("微信私人聊天通知（默认关闭）", privacyState.allowWeChatPrivate) { v ->
-                        onUpdatePrivacy { it.copy(allowWeChatPrivate = v) }
+                    Text(
+                        text = "当前设备：${NotificationCaptureStore.currentDeviceLabel}",
+                        fontSize = 11.sp,
+                        color = BrandBlue
+                    )
+                    if (notificationMetrics.isEmpty()) {
+                        Text(
+                            text = "尚未收到白名单应用通知（开启上方通知使用权后，收到短信/QQ/学习通通知将自动记录分子/分母指标与耗时）。",
+                            fontSize = 12.sp,
+                            color = Color.Gray
+                        )
+                    } else {
+                        notificationMetrics.forEach { m ->
+                            Text(
+                                text = "• ${m.sourceName}：完整正文 ${m.completeBodyCount}/${m.receivedCount} · 空壳 ${m.emptyShellCount} · 残缺待补全 ${m.truncatedCount} · 平均 ${m.avgLatencyMs}ms",
+                                fontSize = 12.sp,
+                                color = Color(0xFF334155)
+                            )
+                        }
                     }
                 }
             }

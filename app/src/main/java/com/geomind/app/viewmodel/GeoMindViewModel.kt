@@ -18,6 +18,7 @@ import com.geomind.app.engine.DeepSeekL2Parser
 import com.geomind.app.engine.GeoPoint
 import com.geomind.app.engine.HybridTaskParseRouter
 import com.geomind.app.engine.LocalTaskParser
+import com.geomind.app.engine.NotificationWhitelistConfig
 import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.PrivacyMasker
@@ -28,6 +29,9 @@ import com.geomind.app.engine.ScreenshotOcrEngine
 import com.geomind.app.engine.TaskUpdateEngine
 import com.geomind.app.engine.WalkLegMetrics
 import com.geomind.app.service.AmapWalkingRouteService
+import com.geomind.app.service.IncompleteNotificationCard
+import com.geomind.app.service.NotificationCaptureStore
+import com.geomind.app.service.NotificationSourceMetrics
 import com.geomind.app.service.TaskReminderScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -163,6 +167,11 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     private val _privacyState = MutableStateFlow(PrivacyToggleState())
     val privacyState: StateFlow<PrivacyToggleState> = _privacyState.asStateFlow()
 
+    // Phase 3B：持久化精细化 App 白名单、残缺通知引导卡、按机型×来源捕获统计
+    val whitelistConfig: StateFlow<NotificationWhitelistConfig> = NotificationCaptureStore.config
+    val incompleteNotifications: StateFlow<List<IncompleteNotificationCard>> = NotificationCaptureStore.incompleteCards
+    val notificationMetrics: StateFlow<List<NotificationSourceMetrics>> = NotificationCaptureStore.sourceMetrics
+
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
@@ -173,7 +182,23 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     val parsingStatusText: StateFlow<String?> = _parsingStatusText.asStateFlow()
 
     init {
+        NotificationCaptureStore.ensureLoaded(getApplication())
         seedCampusDemoDataIfNeeded()
+        observeLiveNotifications()
+    }
+
+    private fun observeLiveNotifications() {
+        viewModelScope.launch {
+            NotificationCaptureStore.incomingProposals.collect { incoming ->
+                if (incoming.isNotEmpty()) {
+                    val batch = NotificationCaptureStore.consumeIncomingProposals()
+                    if (batch.isNotEmpty()) {
+                        _pendingProposals.value = _pendingProposals.value + batch
+                        _toastMessage.value = "通知栏捕获到 ${batch.size} 条待核对事项"
+                    }
+                }
+            }
+        }
     }
 
     private fun seedCampusDemoDataIfNeeded() {
@@ -827,12 +852,26 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         _privacyState.value = transform(_privacyState.value)
     }
 
+    fun updateWhitelistConfig(transform: (NotificationWhitelistConfig) -> NotificationWhitelistConfig) {
+        NotificationCaptureStore.updateConfig(getApplication(), transform)
+    }
+
+    fun dismissIncompleteNotification(id: Long) {
+        NotificationCaptureStore.dismissIncompleteCard(id)
+    }
+
+    fun clearNotificationMetrics() {
+        NotificationCaptureStore.clearMetricsAndPending()
+        _toastMessage.value = "已清空通知捕获实测统计"
+    }
+
     fun clearAllLocalData() {
         viewModelScope.launch {
             tasks.value.forEach { TaskReminderScheduler.cancelReminder(getApplication(), it.alarmRequestCode) }
             taskDao.clearAll()
             revisionDao.clearAll()
             logDao.clearAll()
+            NotificationCaptureStore.clearMetricsAndPending()
             _selectedTaskIds.value = emptySet()
             _toastMessage.value = "已清空全部本地事项、历史记录与脱敏日志"
         }
