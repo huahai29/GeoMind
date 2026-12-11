@@ -340,17 +340,17 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
         )
     }
 
-    // 弹窗 3：防误触确认已完成（确认后底部附带 5 秒「撤销」按钮）
+    // 弹窗 3：防误触确认已解决（确认后移入「已解决」文件夹，底部附带 5 秒「撤销」按钮）
     confirmCompleteTask?.let { target ->
         AlertDialog(
             onDismissRequest = { confirmCompleteTask = null },
-            title = { Text("确认标记为已完成？", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("确认已解决？", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     text = buildString {
-                        append("「${target.title}」将移入已完成列表。")
+                        append("是否将「${target.title}」标记为已解决，并移入「📂 已解决」文件夹？")
                         if (target.remindAtMillis != null) {
-                            append("\n同时会自动撤销该事项的定时闹钟提醒（误点也可在底部撤销恢复）。")
+                            append("\n同时会自动撤销该事项的定时闹钟提醒（误点可在底部撤销恢复）。")
                         }
                     },
                     fontSize = 13.sp
@@ -363,7 +363,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                         viewModel.toggleTaskCompleted(target)
                         coroutineScope.launch {
                             val result = snackbarHostState.showSnackbar(
-                                message = "已完成「${target.title}」",
+                                message = "已将「${target.title}」移入「已解决」文件夹",
                                 actionLabel = "撤销",
                                 duration = SnackbarDuration.Short
                             )
@@ -373,7 +373,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                         }
                     }
                 ) {
-                    Text("确认完成")
+                    Text("是，已解决")
                 }
             },
             dismissButton = {
@@ -422,13 +422,15 @@ private fun TaskListScreen(
     onOpenImport: () -> Unit,
     onPickScreenshots: () -> Unit
 ) {
-    var selectedFilter by remember { mutableStateOf("ALL") }
+    var selectedFilter by remember { mutableStateOf("ACTIVE") }
+    val activeCount = tasks.count { !it.isCompleted }
+    val resolvedCount = tasks.count { it.isCompleted }
     val filtered = remember(tasks, selectedFilter) {
         when (selectedFilter) {
             "URGENT" -> tasks.filter { !it.isCompleted && it.deadlineMillis != null }
             "PLACE" -> tasks.filter { !it.isCompleted && it.placeKeyword != null }
             "DONE" -> tasks.filter { it.isCompleted }
-            else -> tasks
+            else -> tasks.filter { !it.isCompleted }
         }
     }
     val urgentCount = tasks.count { !it.isCompleted && it.deadlineMillis != null }
@@ -483,10 +485,10 @@ private fun TaskListScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(
-                    "ALL" to "全部 (${tasks.size})",
+                    "ACTIVE" to "待办中 ($activeCount)",
                     "URGENT" to "有截止时间",
                     "PLACE" to "带顺路地点",
-                    "DONE" to "已完成"
+                    "DONE" to "📂 已解决 ($resolvedCount)"
                 ).forEach { (key, label) ->
                     FilterChip(
                         selected = selectedFilter == key,
