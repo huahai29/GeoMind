@@ -344,11 +344,11 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     confirmCompleteTask?.let { target ->
         AlertDialog(
             onDismissRequest = { confirmCompleteTask = null },
-            title = { Text("确认已解决？", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("是否已解决？", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     text = buildString {
-                        append("是否将「${target.title}」标记为已解决，并移入「📂 已解决」文件夹？")
+                        append("确认后「${target.title}」将移入「📂 已解决」文件夹。")
                         if (target.remindAtMillis != null) {
                             append("\n同时会自动撤销该事项的定时闹钟提醒（误点可在底部撤销恢复）。")
                         }
@@ -363,7 +363,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                         viewModel.toggleTaskCompleted(target)
                         coroutineScope.launch {
                             val result = snackbarHostState.showSnackbar(
-                                message = "已将「${target.title}」移入「已解决」文件夹",
+                                message = "已移入「已解决」文件夹",
                                 actionLabel = "撤销",
                                 duration = SnackbarDuration.Short
                             )
@@ -373,11 +373,11 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                         }
                     }
                 ) {
-                    Text("是，已解决")
+                    Text("已解决")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmCompleteTask = null }) { Text("取消") }
+                TextButton(onClick = { confirmCompleteTask = null }) { Text("暂未解决") }
             }
         )
     }
