@@ -119,6 +119,12 @@
    - **电脑测试**：直接将 `app-debug.apk` **拖进安卓模拟器**窗口即可自动安装运行；
    - **真机测试**：发送到 Android 8.0+ 手机上点击安装即可体验。
 
+### 高德 Key 和调试签名
+
+- GitHub Actions 的构建摘要会显示 APK 的包名、签名 SHA-1 和签名来源。遇到高德 `1008`，请在高德开放平台编辑该包使用的 **Android 平台 SDK** Key，核对包名 `com.geomind.app` 和实际 APK 的签名 SHA-1。
+- 团队需要长期使用同一 SHA-1 时，在仓库 Actions Secrets 中配置 `GEOMIND_DEBUG_KEYSTORE_BASE64`，内容为团队专用 Android 调试 keystore 的 Base64。使用标准调试别名 `androiddebugkey` 和调试密码 `android`，通过 Secrets 保存文件内容。未配置时，GitHub runner 使用自己的临时调试签名。
+- 本地需要生成同一签名的调试 APK 时，把环境变量 `GEOMIND_DEBUG_KEYSTORE` 指向同一份 keystore。签名不同的 APK 不能直接覆盖安装。
+
 ## 本地源码运行方式（可选）
 1. 复制根目录 [`secrets.properties.example`](./secrets.properties.example) 为 `secrets.properties`（已在 `.gitignore` 中忽略，切勿提交密钥），填入本地 `DEEPSEEK_API_KEY` 与 `AMAP_API_KEY`；
 2. 使用 **Android Studio (Ladybug / Jellyfish 及以上，JDK 17)** 打开本项目目录，等待 Gradle Sync 完成后即可编译运行至 Android 8.0+ 真机或模拟器；

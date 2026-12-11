@@ -16,11 +16,23 @@ val secretsProps = Properties().apply {
 val deepSeekApiKey = (secretsProps.getProperty("DEEPSEEK_API_KEY") ?: "").trim()
 val deepSeekModel = (secretsProps.getProperty("DEEPSEEK_MODEL") ?: "deepseek-chat").trim().ifEmpty { "deepseek-chat" }
 val amapApiKey = (secretsProps.getProperty("AMAP_API_KEY") ?: "").trim()
+val debugKeystorePath = providers.environmentVariable("GEOMIND_DEBUG_KEYSTORE").orNull
 
 android {
     namespace = "com.geomind.app"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
+
+    if (!debugKeystorePath.isNullOrBlank()) {
+        val keystore = rootProject.file(debugKeystorePath)
+        check(keystore.isFile) { "GEOMIND_DEBUG_KEYSTORE must point to a debug keystore file." }
+        signingConfigs.getByName("debug") {
+            storeFile = keystore
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
 
     defaultConfig {
         applicationId = "com.geomind.app"
