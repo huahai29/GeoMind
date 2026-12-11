@@ -59,8 +59,10 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
@@ -77,6 +79,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,6 +114,7 @@ import com.geomind.app.ui.theme.BrandRedSoft
 import com.geomind.app.ui.theme.SurfaceBg
 import com.geomind.app.viewmodel.GeoMindViewModel
 import com.geomind.app.viewmodel.PrivacyToggleState
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -144,7 +148,10 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     var currentTab by remember { mutableIntStateOf(0) }
     var showAddDialog by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
+    var confirmCompleteTask by remember { mutableStateOf<TaskEntity?>(null) }
+    var confirmDeleteTask by remember { mutableStateOf<TaskEntity?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(toastMsg) {
         toastMsg?.let {
@@ -227,9 +234,17 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     tasks = tasks,
                     revisions = revisions,
                     formatTime = viewModel::formatTime,
-                    onToggleComplete = viewModel::toggleTaskCompleted,
+                    onToggleComplete = { task ->
+                        if (!task.isCompleted) {
+                            // 未完成 -> 弹出防误触二次确认
+                            confirmCompleteTask = task
+                        } else {
+                            // 已完成 -> 直接允许恢复为未完成
+                            viewModel.toggleTaskCompleted(task)
+                        }
+                    },
                     onEdit = { editingTask = it },
-                    onDelete = viewModel::deleteTask,
+                    onDelete = { confirmDeleteTask = it },
                     onOpenImport = { showAddDialog = true },
                     onPickScreenshots = launchScreenshotPicker
                 )
@@ -322,6 +337,76 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                 )
             },
             onDismiss = { viewModel.dismissProposal(currentProposal) }
+        )
+    }
+
+    // 弹窗 3：防误触确认已完成（确认后底部附带 5 秒「撤销」按钮）
+    confirmCompleteTask?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmCompleteTask = null },
+            title = { Text("确认标记为已完成？", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = buildString {
+                        append("「${target.title}」将移入已完成列表。")
+                        if (target.remindAtMillis != null) {
+                            append("\n同时会自动撤销该事项的定时闹钟提醒（误点也可在底部撤销恢复）。")
+                        }
+                    },
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmCompleteTask = null
+                        viewModel.toggleTaskCompleted(target)
+                        coroutineScope.launch {
+                            val result = snackbarHostState.showSnackbar(
+                                message = "已完成「${target.title}」",
+                                actionLabel = "撤销",
+                                duration = SnackbarDuration.Short
+                            )
+                            if (result == SnackbarResult.ActionPerformed) {
+                                viewModel.toggleTaskCompleted(target.copy(isCompleted = true))
+                            }
+                        }
+                    }
+                ) {
+                    Text("确认完成")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCompleteTask = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // 弹窗 4：防误触确认删除
+    confirmDeleteTask?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteTask = null },
+            title = { Text("确认删除该事项？", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "删除「${target.title}」后无法恢复，对应定时闹钟也会一并撤销。",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandRed),
+                    onClick = {
+                        confirmDeleteTask = null
+                        viewModel.deleteTask(target)
+                    }
+                ) {
+                    Text("确认删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteTask = null }) { Text("取消") }
+            }
         )
     }
 }
