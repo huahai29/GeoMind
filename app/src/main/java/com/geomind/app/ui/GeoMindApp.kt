@@ -6,7 +6,6 @@ import android.content.Intent
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -132,17 +131,31 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     val isParsing by viewModel.isParsing.collectAsState()
     val parsingStatusText by viewModel.parsingStatusText.collectAsState()
 
+    // 兼容全机型及无 Google Play 服务的安卓模拟器：优先通用 GetMultipleContents，兜底 OpenMultipleDocuments
+    val openDocumentsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.analyzeScreenshotUris(uris, "相册截屏OCR")
+        }
+    }
     val screenshotPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(OcrBatchLimitPolicy.MAX_BATCH_IMAGES)
+        contract = ActivityResultContracts.GetMultipleContents()
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.analyzeScreenshotUris(uris, "相册截屏OCR")
         }
     }
     val launchScreenshotPicker: () -> Unit = {
-        screenshotPickerLauncher.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-        )
+        runCatching {
+            screenshotPickerLauncher.launch("image/*")
+        }.recoverCatching {
+            openDocumentsLauncher.launch(arrayOf("image/*"))
+        }.onFailure {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("当前设备未检测到系统图库/文件选择器，请先将截图放入相册或直接粘贴文本")
+            }
+        }
     }
 
     var currentTab by remember { mutableIntStateOf(0) }
@@ -1075,7 +1088,7 @@ private fun AddOrParseDialog(
                         onClick = onPickScreenshots,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("从相册批量选截屏离线识字（最多 ${OcrBatchLimitPolicy.MAX_BATCH_IMAGES} 张）")
+                        Text("🖼️ 选择截屏图片离线识字（最多 ${OcrBatchLimitPolicy.MAX_BATCH_IMAGES} 张）", fontSize = 13.sp)
                     }
                     Text("或粘贴文本 / 一键填入校园验收样例：", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = BrandBlue)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
