@@ -24,5 +24,16 @@
 - **Phase 3**：接入高德 Android SDK（底图、校园选点、北斗/GNSS 融合定位与围栏）+ 真机通知栏监听白名单（QQ/学习通/短信）。
 - **Phase 4**：10 人真机校园实测、真实指标统计与初赛交付。
 
-## 运行方式
+## 获取最新测试 APK（队友免配环境，直接安装体验）
+
+本项目已配置 **GitHub Actions 云端自动测试与打包**，每次推送至 `main` 分支后约 2~3 分钟会自动生成最新安装包，队友无需安装 Android Studio 或配置本地 SDK：
+
+1. 打开仓库顶部菜单的 **[Actions](https://github.com/huahai29/GeoMind/actions)** 页面；
+2. 点击最新一条状态为绿色 ✅ 的 **`Build GeoMind Debug APK`** 构建记录；
+3. 滑动到页面底部的 **Artifacts** 区域，点击 **`GeoMind-debug-apk`** 下载压缩包；
+4. 解压得到 `app-debug.apk` 后：
+   - **电脑测试**：直接将 `app-debug.apk` **拖进安卓模拟器**窗口即可自动安装运行；
+   - **真机测试**：发送到 Android 8.0+ 手机上点击安装即可体验。
+
+## 本地源码运行方式（可选）
 使用 **Android Studio (Ladybug / Jellyfish 及以上，JDK 17)** 打开本项目目录，等待 Gradle Sync 完成后即可编译运行至 Android 8.0+ 真机或模拟器，也可直接运行 `GeoMindCoreTest` 验证核心引擎单元测试。
