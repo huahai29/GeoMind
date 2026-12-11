@@ -3,16 +3,39 @@ package com.geomind.app.engine
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
 import java.util.Calendar
+import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+enum class RouteDistanceSource(val badgeLabel: String) {
+    /**
+     * 全部路段均来自高德真实步行路网（已绕行校园围墙/校门/河道）
+     */
+    AMAP_WALK_ROADNET("高德步行路网"),
+
+    /**
+     * 无步行路网或部分路段离线降级，按直线距离 × 曲折系数估算
+     */
+    OFFLINE_ESTIMATE("离线直线估算")
+}
+
 data class GeoPoint(
     val name: String,
     val latitude: Double,
     val longitude: Double
+)
+
+/**
+ * 单段步行路网指标（可由高德 WalkPath 填充，缺失时降级为离线估算）
+ */
+data class WalkLegMetrics(
+    val distanceMeters: Int,
+    val durationMinutes: Int,
+    val polylinePoints: List<GeoPoint> = emptyList(),
+    val isRoadNetwork: Boolean = true
 )
 
 data class PlannedStop(
@@ -21,7 +44,8 @@ data class PlannedStop(
     val legDistanceMeters: Int,
     val legWalkMinutes: Int,
     val arrivalMinuteOfDay: Int,
-    val closeWarning: String? = null
+    val closeWarning: String? = null,
+    val isRoadNetworkLeg: Boolean = false
 )
 
 data class RoutePlanResult(
@@ -34,25 +58,26 @@ data class RoutePlanResult(
     val totalWalkMinutes: Int,
     val directToDestMinutes: Int?,
     val detourMinutes: Int?, // 相对直接去“下一站”多绕行了多少分钟
-    val isAllFeasible: Boolean
+    val isAllFeasible: Boolean,
+    val distanceSource: RouteDistanceSource = RouteDistanceSource.OFFLINE_ESTIMATE,
+    val routePolyline: List<GeoPoint> = emptyList()
 )
 
 /**
- * 纯本地离线「自选待办 + 下一站」顺路路线规划引擎
- *
- * 特点：
- * - 100% 本地离线计算，不调用大模型，零网络延迟；
- * - 支持自由勾选本次出门想办的若干待办 + 可选终点“下一站”（如回宿舍/去三教）；
- * - 当勾选待办数 <= 7 时使用全排列精确求最优，同时纳入闭馆时间与截止紧迫度惩罚；
- * - 显式计算“绕行代价（detourMinutes）”与“关门前是否来得及”，告别伪顺路。
+ * 纯本地离线「自选待办 + 下一站」顺路路线规划引擎（支持 Phase 3A 真实步行路网矩阵注入）：
+ * - 100% 本地算法排序，绝不调用大模型；
+ * - 注入高德步行路网矩阵后，按真实校园围墙/校门步行距离与耗时排出最优顺序并输出真实步行轨迹；
+ * - 无网络或部分路段缺失时自动降级为直线曲折系数估算，且诚实标注 distanceSource = OFFLINE_ESTIMATE。
  */
 class RouteDetourEngine {
 
     companion object {
-        // 校园正常步行速度：约 1.25 m/s (75 m/min)，包含红绿灯/校园小路曲折系数 1.25
         private const val WALK_METERS_PER_MINUTE = 75.0
         private const val PATH_TORTUOSITY_FACTOR = 1.25
         private const val DEFAULT_TASK_STAY_MINUTES = 4
+
+        fun legKey(lat1: Double, lon1: Double, lat2: Double, lon2: Double): String =
+            String.format(Locale.US, "%.5f,%.5f->%.5f,%.5f", lat1, lon1, lat2, lon2)
     }
 
     fun planRoute(
@@ -61,18 +86,45 @@ class RouteDetourEngine {
         placeMap: Map<Long, PlaceEntity>,
         destination: PlaceEntity? = null,
         nowMillis: Long = System.currentTimeMillis()
+    ): RoutePlanResult = planRouteWithWalkMatrix(
+        start = start,
+        selectedTasks = selectedTasks,
+        placeMap = placeMap,
+        destination = destination,
+        walkMatrix = emptyMap(),
+        nowMillis = nowMillis
+    )
+
+    fun planRouteWithWalkMatrix(
+        start: GeoPoint,
+        selectedTasks: List<TaskEntity>,
+        placeMap: Map<Long, PlaceEntity>,
+        destination: PlaceEntity? = null,
+        walkMatrix: Map<String, WalkLegMetrics> = emptyMap(),
+        nowMillis: Long = System.currentTimeMillis()
     ): RoutePlanResult {
         val paired = selectedTasks.mapNotNull { task ->
             val place = task.placeId?.let { placeMap[it] } ?: return@mapNotNull null
             task to place
         }
 
-        val directDist = destination?.let {
-            walkDistanceMeters(start.latitude, start.longitude, it.latitude, it.longitude)
+        val directMetric = destination?.let {
+            resolveLeg(start.latitude, start.longitude, it.latitude, it.longitude, walkMatrix)
         }
-        val directMin = directDist?.let { toWalkMinutes(it) }
+        val directDist = directMetric?.distanceMeters
+        val directMin = directMetric?.durationMinutes
 
         if (paired.isEmpty()) {
+            val poly = directMetric?.polylinePoints?.takeIf { it.isNotEmpty() }
+                ?: listOfNotNull(
+                    start,
+                    destination?.let { GeoPoint(it.name, it.latitude, it.longitude) }
+                )
+            val source = if (directMetric != null && directMetric.isRoadNetwork) {
+                RouteDistanceSource.AMAP_WALK_ROADNET
+            } else {
+                RouteDistanceSource.OFFLINE_ESTIMATE
+            }
             return RoutePlanResult(
                 startPoint = start,
                 destination = destination,
@@ -83,7 +135,9 @@ class RouteDetourEngine {
                 totalWalkMinutes = directMin ?: 0,
                 directToDestMinutes = directMin,
                 detourMinutes = if (directMin != null) 0 else null,
-                isAllFeasible = true
+                isAllFeasible = true,
+                distanceSource = source,
+                routePolyline = poly
             )
         }
 
@@ -91,12 +145,29 @@ class RouteDetourEngine {
         val startMinuteOfDay = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
 
         val ordered = if (paired.size <= 7) {
-            findExactBestOrder(start, paired, destination, startMinuteOfDay, nowMillis)
+            findExactBestOrder(start, paired, destination, startMinuteOfDay, nowMillis, walkMatrix)
         } else {
-            findGreedyOrder(start, paired)
+            findGreedyOrder(start, paired, walkMatrix)
         }
 
-        return evaluateOrder(start, ordered, destination, startMinuteOfDay, directMin)
+        return evaluateOrder(start, ordered, destination, startMinuteOfDay, directMetric, walkMatrix)
+    }
+
+    private fun resolveLeg(
+        lat1: Double,
+        lon1: Double,
+        lat2: Double,
+        lon2: Double,
+        walkMatrix: Map<String, WalkLegMetrics>
+    ): WalkLegMetrics {
+        walkMatrix[legKey(lat1, lon1, lat2, lon2)]?.let { return it }
+        val estMeters = walkDistanceMeters(lat1, lon1, lat2, lon2)
+        return WalkLegMetrics(
+            distanceMeters = estMeters,
+            durationMinutes = toWalkMinutes(estMeters),
+            polylinePoints = listOf(GeoPoint("", lat1, lon1), GeoPoint("", lat2, lon2)),
+            isRoadNetwork = false
+        )
     }
 
     private fun findExactBestOrder(
@@ -104,14 +175,15 @@ class RouteDetourEngine {
         items: List<Pair<TaskEntity, PlaceEntity>>,
         destination: PlaceEntity?,
         startMinuteOfDay: Int,
-        nowMillis: Long
+        nowMillis: Long,
+        walkMatrix: Map<String, WalkLegMetrics>
     ): List<Pair<TaskEntity, PlaceEntity>> {
         var bestOrder = items
         var bestCost = Double.MAX_VALUE
 
         fun permute(current: MutableList<Pair<TaskEntity, PlaceEntity>>, used: BooleanArray) {
             if (current.size == items.size) {
-                val cost = computeOrderCost(start, current, destination, startMinuteOfDay, nowMillis)
+                val cost = computeOrderCost(start, current, destination, startMinuteOfDay, nowMillis, walkMatrix)
                 if (cost < bestCost) {
                     bestCost = cost
                     bestOrder = current.toList()
@@ -134,7 +206,8 @@ class RouteDetourEngine {
 
     private fun findGreedyOrder(
         start: GeoPoint,
-        items: List<Pair<TaskEntity, PlaceEntity>>
+        items: List<Pair<TaskEntity, PlaceEntity>>,
+        walkMatrix: Map<String, WalkLegMetrics>
     ): List<Pair<TaskEntity, PlaceEntity>> {
         val remaining = items.toMutableList()
         val result = mutableListOf<Pair<TaskEntity, PlaceEntity>>()
@@ -142,7 +215,7 @@ class RouteDetourEngine {
         var curLng = start.longitude
         while (remaining.isNotEmpty()) {
             val next = remaining.minByOrNull { (_, place) ->
-                walkDistanceMeters(curLat, curLng, place.latitude, place.longitude)
+                resolveLeg(curLat, curLng, place.latitude, place.longitude, walkMatrix).distanceMeters
             }!!
             result.add(next)
             remaining.remove(next)
@@ -157,7 +230,8 @@ class RouteDetourEngine {
         order: List<Pair<TaskEntity, PlaceEntity>>,
         destination: PlaceEntity?,
         startMinuteOfDay: Int,
-        nowMillis: Long
+        nowMillis: Long,
+        walkMatrix: Map<String, WalkLegMetrics>
     ): Double {
         var totalMeters = 0.0
         var elapsedMin = 0
@@ -166,10 +240,9 @@ class RouteDetourEngine {
         var curLng = start.longitude
 
         for ((task, place) in order) {
-            val d = walkDistanceMeters(curLat, curLng, place.latitude, place.longitude)
-            val walkMin = toWalkMinutes(d)
-            totalMeters += d
-            elapsedMin += walkMin
+            val leg = resolveLeg(curLat, curLng, place.latitude, place.longitude, walkMatrix)
+            totalMeters += leg.distanceMeters
+            elapsedMin += leg.durationMinutes
             val arrivalMin = startMinuteOfDay + elapsedMin
 
             // 闭馆时间硬惩罚：若到达时已超过关门时间，大幅加权以优先安排快关门的地点
@@ -192,7 +265,7 @@ class RouteDetourEngine {
         }
 
         if (destination != null) {
-            totalMeters += walkDistanceMeters(curLat, curLng, destination.latitude, destination.longitude)
+            totalMeters += resolveLeg(curLat, curLng, destination.latitude, destination.longitude, walkMatrix).distanceMeters
         }
         return totalMeters + penalty
     }
@@ -202,22 +275,27 @@ class RouteDetourEngine {
         order: List<Pair<TaskEntity, PlaceEntity>>,
         destination: PlaceEntity?,
         startMinuteOfDay: Int,
-        directMin: Int?
+        directMetric: WalkLegMetrics?,
+        walkMatrix: Map<String, WalkLegMetrics>
     ): RoutePlanResult {
         val stops = mutableListOf<PlannedStop>()
+        val combinedPolyline = mutableListOf<GeoPoint>()
         var curLat = start.latitude
         var curLng = start.longitude
         var totalMeters = 0
         var totalWalkMin = 0
         var elapsedMin = 0
         var allFeasible = true
+        var allRoadNetwork = (directMetric == null || directMetric.isRoadNetwork)
 
         for ((task, place) in order) {
-            val legMeters = walkDistanceMeters(curLat, curLng, place.latitude, place.longitude)
-            val legMin = toWalkMinutes(legMeters)
-            totalMeters += legMeters
-            totalWalkMin += legMin
-            elapsedMin += legMin
+            val leg = resolveLeg(curLat, curLng, place.latitude, place.longitude, walkMatrix)
+            if (!leg.isRoadNetwork) allRoadNetwork = false
+            appendPolyline(combinedPolyline, leg.polylinePoints)
+
+            totalMeters += leg.distanceMeters
+            totalWalkMin += leg.durationMinutes
+            elapsedMin += leg.durationMinutes
             val arrivalMin = startMinuteOfDay + elapsedMin
 
             var warning: String? = null
@@ -239,10 +317,11 @@ class RouteDetourEngine {
                 PlannedStop(
                     task = task,
                     place = place,
-                    legDistanceMeters = legMeters,
-                    legWalkMinutes = legMin,
+                    legDistanceMeters = leg.distanceMeters,
+                    legWalkMinutes = leg.durationMinutes,
                     arrivalMinuteOfDay = arrivalMin,
-                    closeWarning = warning
+                    closeWarning = warning,
+                    isRoadNetworkLeg = leg.isRoadNetwork
                 )
             )
             elapsedMin += DEFAULT_TASK_STAY_MINUTES
@@ -250,13 +329,20 @@ class RouteDetourEngine {
             curLng = place.longitude
         }
 
-        val finalLegMeters = destination?.let {
-            walkDistanceMeters(curLat, curLng, it.latitude, it.longitude)
-        } ?: 0
-        val finalLegMin = if (destination != null) toWalkMinutes(finalLegMeters) else 0
+        val finalLeg = destination?.let {
+            resolveLeg(curLat, curLng, it.latitude, it.longitude, walkMatrix)
+        }
+        if (finalLeg != null) {
+            if (!finalLeg.isRoadNetwork) allRoadNetwork = false
+            appendPolyline(combinedPolyline, finalLeg.polylinePoints)
+        }
+
+        val finalLegMeters = finalLeg?.distanceMeters ?: 0
+        val finalLegMin = finalLeg?.durationMinutes ?: 0
         totalMeters += finalLegMeters
         totalWalkMin += finalLegMin
 
+        val directMin = directMetric?.durationMinutes
         val detour = directMin?.let { (totalWalkMin - it).coerceAtLeast(0) }
 
         return RoutePlanResult(
@@ -269,8 +355,24 @@ class RouteDetourEngine {
             totalWalkMinutes = totalWalkMin,
             directToDestMinutes = directMin,
             detourMinutes = detour,
-            isAllFeasible = allFeasible
+            isAllFeasible = allFeasible,
+            distanceSource = if (allRoadNetwork) {
+                RouteDistanceSource.AMAP_WALK_ROADNET
+            } else {
+                RouteDistanceSource.OFFLINE_ESTIMATE
+            },
+            routePolyline = combinedPolyline
         )
+    }
+
+    private fun appendPolyline(target: MutableList<GeoPoint>, segment: List<GeoPoint>) {
+        if (segment.isEmpty()) return
+        for (pt in segment) {
+            val last = target.lastOrNull()
+            if (last == null || last.latitude != pt.latitude || last.longitude != pt.longitude) {
+                target.add(pt)
+            }
+        }
     }
 
     fun walkDistanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Int {

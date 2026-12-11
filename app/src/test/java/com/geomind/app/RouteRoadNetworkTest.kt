@@ -1,0 +1,96 @@
+package com.geomind.app
+
+import com.geomind.app.data.entity.PlaceEntity
+import com.geomind.app.data.entity.TaskEntity
+import com.geomind.app.engine.GeoPoint
+import com.geomind.app.engine.RouteDetourEngine
+import com.geomind.app.engine.RouteDistanceSource
+import com.geomind.app.engine.WalkLegMetrics
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Phase 3A 真实步行路网（绕行围墙/校门）与离线估算降级单元测试
+ */
+class RouteRoadNetworkTest {
+
+    @Test
+    fun testRoadNetworkMatrixOverridesCrowFliesOrderAroundCampusWall() {
+        val engine = RouteDetourEngine()
+        val start = GeoPoint("三教", 34.2450, 108.9120)
+        // A 直线距离更近，但假设隔着校园围墙，步行需绕校门 1200m；B 直线略远但顺校门仅 250m
+        val placeA = PlaceEntity(id = 1, name = "隔墙菜鸟点", latitude = 34.2453, longitude = 108.9122, closeHour = 22)
+        val placeB = PlaceEntity(id = 2, name = "校门打印店", latitude = 34.2465, longitude = 108.9135, closeHour = 22)
+        val dest = PlaceEntity(id = 3, name = "南区宿舍", latitude = 34.2480, longitude = 108.9150, isCommonDestination = true)
+
+        val tA = TaskEntity(id = 101, title = "取快递", placeId = 1, placeKeyword = placeA.name)
+        val tB = TaskEntity(id = 102, title = "打印报告", placeId = 2, placeKeyword = placeB.name)
+        val placeMap = mapOf(1L to placeA, 2L to placeB, 3L to dest)
+
+        // 1. 纯离线直线估算时，认为先去直线更近的 A
+        val offlinePlan = engine.planRoute(start, listOf(tA, tB), placeMap, dest)
+        assertEquals(RouteDistanceSource.OFFLINE_ESTIMATE, offlinePlan.distanceSource)
+        assertEquals("隔墙菜鸟点", offlinePlan.stops.first().place.name)
+
+        // 2. 注入高德步行路网矩阵（考虑围墙绕行）：start->B->A->dest 总长 700m 远短于 start->A->B->dest 1800m
+        val matrix = mapOf(
+            RouteDetourEngine.legKey(start.latitude, start.longitude, dest.latitude, dest.longitude) to
+                WalkLegMetrics(distanceMeters = 500, durationMinutes = 7, isRoadNetwork = true),
+            RouteDetourEngine.legKey(start.latitude, start.longitude, placeA.latitude, placeA.longitude) to
+                WalkLegMetrics(distanceMeters = 1200, durationMinutes = 16, isRoadNetwork = true),
+            RouteDetourEngine.legKey(start.latitude, start.longitude, placeB.latitude, placeB.longitude) to
+                WalkLegMetrics(
+                    distanceMeters = 250,
+                    durationMinutes = 3,
+                    polylinePoints = listOf(start, GeoPoint("校门", 34.2458, 108.9128), GeoPoint(placeB.name, placeB.latitude, placeB.longitude)),
+                    isRoadNetwork = true
+                ),
+            RouteDetourEngine.legKey(placeB.latitude, placeB.longitude, placeA.latitude, placeA.longitude) to
+                WalkLegMetrics(
+                    distanceMeters = 200,
+                    durationMinutes = 3,
+                    polylinePoints = listOf(GeoPoint(placeB.name, placeB.latitude, placeB.longitude), GeoPoint(placeA.name, placeA.latitude, placeA.longitude)),
+                    isRoadNetwork = true
+                ),
+            RouteDetourEngine.legKey(placeA.latitude, placeA.longitude, placeB.latitude, placeB.longitude) to
+                WalkLegMetrics(distanceMeters = 300, durationMinutes = 4, isRoadNetwork = true),
+            RouteDetourEngine.legKey(placeA.latitude, placeA.longitude, dest.latitude, dest.longitude) to
+                WalkLegMetrics(
+                    distanceMeters = 250,
+                    durationMinutes = 3,
+                    polylinePoints = listOf(GeoPoint(placeA.name, placeA.latitude, placeA.longitude), GeoPoint(dest.name, dest.latitude, dest.longitude)),
+                    isRoadNetwork = true
+                ),
+            RouteDetourEngine.legKey(placeB.latitude, placeB.longitude, dest.latitude, dest.longitude) to
+                WalkLegMetrics(distanceMeters = 300, durationMinutes = 4, isRoadNetwork = true)
+        )
+
+        val roadNetPlan = engine.planRouteWithWalkMatrix(start, listOf(tA, tB), placeMap, dest, matrix)
+        assertEquals(RouteDistanceSource.AMAP_WALK_ROADNET, roadNetPlan.distanceSource)
+        assertEquals("校门打印店", roadNetPlan.stops[0].place.name)
+        assertEquals("隔墙菜鸟点", roadNetPlan.stops[1].place.name)
+        assertEquals(700, roadNetPlan.totalDistanceMeters)
+        assertEquals(9, roadNetPlan.totalWalkMinutes)
+        assertEquals(2, roadNetPlan.detourMinutes)
+        assertTrue(roadNetPlan.routePolyline.size >= 4)
+    }
+
+    @Test
+    fun testPartialMissingWalkLegHonestFallbackToOfflineEstimate() {
+        val engine = RouteDetourEngine()
+        val start = GeoPoint("三教", 34.2450, 108.9120)
+        val placeA = PlaceEntity(id = 1, name = "打印店", latitude = 34.2459, longitude = 108.9136)
+        val dest = PlaceEntity(id = 2, name = "南区宿舍", latitude = 34.2485, longitude = 108.9162)
+        val tA = TaskEntity(id = 101, title = "打印", placeId = 1, placeKeyword = placeA.name)
+
+        // 只提供 start->A，缺少 A->dest 与 start->dest -> 必须诚实标注 OFFLINE_ESTIMATE
+        val partialMatrix = mapOf(
+            RouteDetourEngine.legKey(start.latitude, start.longitude, placeA.latitude, placeA.longitude) to
+                WalkLegMetrics(distanceMeters = 180, durationMinutes = 2, isRoadNetwork = true)
+        )
+        val plan = engine.planRouteWithWalkMatrix(start, listOf(tA), mapOf(1L to placeA, 2L to dest), dest, partialMatrix)
+        assertEquals(RouteDistanceSource.OFFLINE_ESTIMATE, plan.distanceSource)
+        assertEquals(180, plan.stops.first().legDistanceMeters)
+    }
+}

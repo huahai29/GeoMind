@@ -1,12 +1,15 @@
 package com.geomind.app.ui
 
+import android.Manifest
 import android.app.AlarmManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -101,6 +104,7 @@ import com.geomind.app.data.entity.TaskRevisionEntity
 import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
+import com.geomind.app.engine.RouteDistanceSource
 import com.geomind.app.engine.RoutePlanResult
 import com.geomind.app.ui.theme.BrandAmber
 import com.geomind.app.ui.theme.BrandAmberSoft
@@ -130,14 +134,54 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     val toastMsg by viewModel.toastMessage.collectAsState()
     val isParsing by viewModel.isParsing.collectAsState()
     val parsingStatusText by viewModel.parsingStatusText.collectAsState()
+    val isRefreshingRoute by viewModel.isRefreshingRoute.collectAsState()
+    val isLocating by viewModel.isLocating.collectAsState()
+    val currentLocation by viewModel.currentLocation.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
     var showAddDialog by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
     var confirmCompleteTask by remember { mutableStateOf<TaskEntity?>(null) }
     var confirmDeleteTask by remember { mutableStateOf<TaskEntity?>(null) }
+    var showPlacePickerDialog by remember { mutableStateOf(false) }
+    var placePickerTargetTask by remember { mutableStateOf<TaskEntity?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    val appContext = LocalContext.current
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            viewModel.refreshCurrentGpsLocation()
+        } else {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("未授予定位权限，将继续使用默认/模拟校园起点")
+            }
+        }
+    }
+    val requestLocateMe: () -> Unit = {
+        val hasFine = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (hasFine || hasCoarse) {
+            viewModel.refreshCurrentGpsLocation()
+        } else {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    LaunchedEffect(currentTab) {
+        if (currentTab == 1) {
+            viewModel.refreshWalkingRoadNetwork(silent = true)
+        }
+    }
 
     // 兼容全机型及无 Google Play 服务的安卓模拟器：优先通用 GetMultipleContents，兜底 OpenMultipleDocuments
     val openDocumentsLauncher = rememberLauncherForActivityResult(
@@ -269,8 +313,20 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     selectedTaskIds = selectedTaskIds,
                     selectedDestId = selectedDestId,
                     routePlan = routePlan,
+                    isRefreshingRoute = isRefreshingRoute,
+                    isLocating = isLocating,
                     onToggleSelectTask = viewModel::toggleSelectTaskForRoute,
                     onSelectDestination = viewModel::selectDestination,
+                    onLocateMe = requestLocateMe,
+                    onRefreshRoadNet = { viewModel.refreshWalkingRoadNetwork(silent = false) },
+                    onPickPlaceForTask = { task ->
+                        placePickerTargetTask = task
+                        showPlacePickerDialog = true
+                    },
+                    onAddNewCampusPlace = {
+                        placePickerTargetTask = null
+                        showPlacePickerDialog = true
+                    },
                     onSimulateArrive = viewModel::simulateArriveAtPlace
                 )
 
@@ -283,6 +339,30 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                 )
             }
         }
+    }
+
+    // 弹窗：高德地图一键选点建档（解决「新地点待选点」并立即重算顺路路线）
+    if (showPlacePickerDialog) {
+        AmapPlacePickerDialog(
+            initialPlaceName = placePickerTargetTask?.placeKeyword.orEmpty(),
+            initialCenter = currentLocation,
+            onDismiss = {
+                showPlacePickerDialog = false
+                placePickerTargetTask = null
+            },
+            onConfirm = { name, lat, lng, closeH, isCommonDest ->
+                viewModel.savePickedPlaceAndBindTask(
+                    targetTask = placePickerTargetTask,
+                    placeName = name,
+                    latitude = lat,
+                    longitude = lng,
+                    closeHour = closeH,
+                    isCommonDestination = isCommonDest
+                )
+                showPlacePickerDialog = false
+                placePickerTargetTask = null
+            }
+        )
     }
 
     // 弹窗 1：手动建清单 / 粘贴消息或选截屏（最多 9 张）离线 OCR 解析
@@ -646,16 +726,31 @@ private fun GeoRouteScreen(
     selectedTaskIds: Set<Long>,
     selectedDestId: Long?,
     routePlan: RoutePlanResult,
+    isRefreshingRoute: Boolean,
+    isLocating: Boolean,
     onToggleSelectTask: (Long) -> Unit,
     onSelectDestination: (Long?) -> Unit,
+    onLocateMe: () -> Unit,
+    onRefreshRoadNet: () -> Unit,
+    onPickPlaceForTask: (TaskEntity) -> Unit,
+    onAddNewCampusPlace: () -> Unit,
     onSimulateArrive: (PlaceEntity) -> Unit
 ) {
+    val isRoadNet = routePlan.distanceSource == RouteDistanceSource.AMAP_WALK_ROADNET
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. 路线汇总与绕行代价卡（未接入步行路网前明确标明「估算」）
+        // 0. Phase 3A 高德单校区实景底图与步行轨迹
+        item {
+            AmapRouteMapCard(
+                routePlan = routePlan,
+                isRefreshingRoadNet = isRefreshingRoute
+            )
+        }
+
+        // 1. 路线汇总与绕行代价卡（诚实区分高德真实步行路网 vs 离线直线估算）
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
@@ -663,8 +758,12 @@ private fun GeoRouteScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "纯本地离线顺路规划 · 直线曲折系数估算（未接步行路网）",
-                        color = Color(0xFF93C5FD),
+                        text = if (isRoadNet) {
+                            "纯本地排序 + 高德真实步行路网（已绕行围墙/校门）"
+                        } else {
+                            "纯本地离线顺路规划 · 直线曲折系数估算（未接步行路网）"
+                        },
+                        color = if (isRoadNet) Color(0xFF34D399) else Color(0xFF93C5FD),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -675,29 +774,64 @@ private fun GeoRouteScreen(
                         fontSize = 15.sp
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text("总步行估算：${routePlan.totalDistanceMeters}m / 约 ${routePlan.totalWalkMinutes} 分钟", color = Color(0xFFE2E8F0), fontSize = 13.sp)
+                        Text(
+                            text = if (isRoadNet) {
+                                "总步行：${routePlan.totalDistanceMeters}m / 约 ${routePlan.totalWalkMinutes} 分钟"
+                            } else {
+                                "总步行估算：${routePlan.totalDistanceMeters}m / 约 ${routePlan.totalWalkMinutes} 分钟"
+                            },
+                            color = Color(0xFFE2E8F0),
+                            fontSize = 13.sp
+                        )
                     }
                     routePlan.detourMinutes?.let { detour ->
                         val destName = routePlan.destination?.name ?: "下一站"
+                        val prefix = if (isRoadNet) "多绕行约" else "估算多绕行约"
                         Text(
-                            text = "相对直接去「$destName」估算多绕行约 $detour 分钟 · ${if (routePlan.isAllFeasible) "时间充裕 ✓" else "部分地点接近闭馆 ⚠"}",
+                            text = "相对直接去「$destName」$prefix $detour 分钟 · ${if (routePlan.isAllFeasible) "时间充裕 ✓" else "部分地点接近闭馆 ⚠"}",
                             color = if (routePlan.isAllFeasible) Color(0xFF34D399) else Color(0xFFFBBF24),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onLocateMe,
+                            enabled = !isLocating,
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandBlue)
+                        ) {
+                            Text(if (isLocating) "定位中..." else "📍 实时定位", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onRefreshRoadNet,
+                            enabled = !isRefreshingRoute,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                        ) {
+                            Text(if (isRefreshingRoute) "路网计算中..." else "🛣 路网重算", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onAddNewCampusPlace,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF93C5FD))
+                        ) {
+                            Text("+ 地图选点", fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         }
 
-        // 未建档新地点提醒（地点改到未建档楼时已清除旧坐标，不再错误参与顺路排序）
+        // 未建档新地点提醒（支持一键在地图上落针建档并立即重算顺路路线）
         if (unboundPlaceTasks.isNotEmpty()) {
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = BrandAmberSoft),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "⚠ 以下 ${unboundPlaceTasks.size} 项待办为「新地点待选点」（已移出旧坐标）",
                             fontWeight = FontWeight.Bold,
@@ -705,11 +839,21 @@ private fun GeoRouteScreen(
                             color = BrandAmber
                         )
                         unboundPlaceTasks.forEach { t ->
-                            Text(
-                                text = "• ${t.title} → ${t.placeKeyword}（新地点待选点）",
-                                fontSize = 12.sp,
-                                color = Color(0xFF78350F)
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "• ${t.title} → ${t.placeKeyword}",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF78350F),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { onPickPlaceForTask(t) }) {
+                                    Text("去地图选点", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
                 }

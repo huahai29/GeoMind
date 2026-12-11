@@ -15,6 +15,7 @@ val secretsProps = Properties().apply {
 }
 val deepSeekApiKey = (secretsProps.getProperty("DEEPSEEK_API_KEY") ?: "").trim()
 val deepSeekModel = (secretsProps.getProperty("DEEPSEEK_MODEL") ?: "deepseek-chat").trim().ifEmpty { "deepseek-chat" }
+val amapApiKey = (secretsProps.getProperty("AMAP_API_KEY") ?: "").trim()
 
 android {
     namespace = "com.geomind.app"
@@ -25,11 +26,17 @@ android {
         applicationId = "com.geomind.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.2.1-phase2b"
+        versionCode = 4
+        versionName = "0.3.0-phase3a"
 
         buildConfigField("String", "DEEPSEEK_API_KEY", "\"${deepSeekApiKey.replace("\"", "\\\"")}\"")
         buildConfigField("String", "DEEPSEEK_MODEL", "\"${deepSeekModel.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "AMAP_API_KEY", "\"${amapApiKey.replace("\"", "\\\"")}\"")
+        manifestPlaceholders["AMAP_API_KEY"] = amapApiKey
+
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+        }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -111,6 +118,10 @@ dependencies {
 
     // Phase 2B 端侧离线中文 OCR（随 APK 打包 bundled 版，国产机无需 Google Play Services 即可 100% 离线识字）
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+
+    // Phase 3A 高德 Android SDK（3dmap 9.8.2 已内置定位与围栏模块 + search 9.7.1 提供真实步行路网规划）
+    implementation("com.amap.api:3dmap:9.8.2")
+    implementation("com.amap.api:search:9.7.1")
 
     // 单元测试 + MockWebServer（拦截实际序列化后的 HTTP 请求体做隐私断言）
     testImplementation("junit:junit:4.13.2")

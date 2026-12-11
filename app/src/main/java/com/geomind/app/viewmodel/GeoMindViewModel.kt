@@ -26,6 +26,8 @@ import com.geomind.app.engine.RouteDetourEngine
 import com.geomind.app.engine.RoutePlanResult
 import com.geomind.app.engine.ScreenshotOcrEngine
 import com.geomind.app.engine.TaskUpdateEngine
+import com.geomind.app.engine.WalkLegMetrics
+import com.geomind.app.service.AmapWalkingRouteService
 import com.geomind.app.service.TaskReminderScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,6 +71,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     )
     private val screenshotOcrEngine = ScreenshotOcrEngine()
     private val routeEngine = RouteDetourEngine()
+    private val amapRouteService = AmapWalkingRouteService()
 
     val tasks: StateFlow<List<TaskEntity>> = taskDao.observeAllTasks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -99,22 +102,46 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     )
     val currentLocation: StateFlow<GeoPoint> = _currentLocation.asStateFlow()
 
-    // 实时计算的顺路路线结果
-    val routePlan: StateFlow<RoutePlanResult> = combine(
+    // Phase 3A：高德步行路网矩阵缓存与刷新状态
+    private val _walkMatrix = MutableStateFlow<Map<String, WalkLegMetrics>>(emptyMap())
+    private val _isRefreshingRoute = MutableStateFlow(false)
+    val isRefreshingRoute: StateFlow<Boolean> = _isRefreshingRoute.asStateFlow()
+
+    private val _isLocating = MutableStateFlow(false)
+    val isLocating: StateFlow<Boolean> = _isLocating.asStateFlow()
+
+    private data class RouteInputs(
+        val allTasks: List<TaskEntity>,
+        val allPlaces: List<PlaceEntity>,
+        val selectedIds: Set<Long>,
+        val destId: Long?,
+        val startPoint: GeoPoint
+    )
+
+    private val routeInputsFlow = combine(
         tasks,
         places,
         selectedTaskIds,
         selectedDestinationId,
         currentLocation
     ) { allTasks, allPlaces, selectedIds, destId, startPoint ->
-        val placeMap = allPlaces.associateBy { it.id }
-        val chosen = allTasks.filter { !it.isCompleted && it.id in selectedIds }
-        val destination = destId?.let { placeMap[it] }
-        routeEngine.planRoute(
-            start = startPoint,
+        RouteInputs(allTasks, allPlaces, selectedIds, destId, startPoint)
+    }
+
+    // 实时计算的顺路路线结果（优先使用高德步行路网矩阵，缺失路段自动降级并标注离线估算）
+    val routePlan: StateFlow<RoutePlanResult> = combine(
+        routeInputsFlow,
+        _walkMatrix
+    ) { inputs, walkMatrix ->
+        val placeMap = inputs.allPlaces.associateBy { it.id }
+        val chosen = inputs.allTasks.filter { !it.isCompleted && it.id in inputs.selectedIds }
+        val destination = inputs.destId?.let { placeMap[it] }
+        routeEngine.planRouteWithWalkMatrix(
+            start = inputs.startPoint,
             selectedTasks = chosen,
             placeMap = placeMap,
-            destination = destination
+            destination = destination,
+            walkMatrix = walkMatrix
         )
     }.stateIn(
         viewModelScope,
@@ -655,10 +682,125 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     fun toggleSelectTaskForRoute(taskId: Long) {
         val current = _selectedTaskIds.value
         _selectedTaskIds.value = if (taskId in current) current - taskId else current + taskId
+        refreshWalkingRoadNetwork(silent = true)
     }
 
     fun selectDestination(placeId: Long?) {
         _selectedDestinationId.value = placeId
+        refreshWalkingRoadNetwork(silent = true)
+    }
+
+    /**
+     * Phase 3A：调用高德步行路径规划刷新真实校园步行路网（绕行围墙/校门），失败时自动降级为离线估算
+     */
+    fun refreshWalkingRoadNetwork(silent: Boolean = false) {
+        if (!amapRouteService.isApiKeyConfigured) {
+            if (!silent) _toastMessage.value = "未配置高德 API Key，当前使用离线直线估算"
+            return
+        }
+        viewModelScope.launch {
+            _isRefreshingRoute.value = true
+            try {
+                val allPlaces = placeDao.getAllPlaces()
+                val placeMap = allPlaces.associateBy { it.id }
+                val selectedIds = _selectedTaskIds.value
+                val stopPlaces = tasks.value
+                    .filter { !it.isCompleted && it.id in selectedIds }
+                    .mapNotNull { t -> t.placeId?.let { placeMap[it] } }
+                val dest = _selectedDestinationId.value?.let { placeMap[it] }
+                val start = _currentLocation.value
+
+                if (stopPlaces.isEmpty() && dest == null) return@launch
+
+                val fetched = withContext(Dispatchers.IO) {
+                    amapRouteService.fetchWalkMatrixForPlan(
+                        context = getApplication(),
+                        start = start,
+                        stopPlaces = stopPlaces,
+                        destination = dest
+                    )
+                }
+                if (fetched.isNotEmpty()) {
+                    _walkMatrix.value = _walkMatrix.value + fetched
+                    if (!silent) _toastMessage.value = "已按高德真实步行路网重算顺路顺序"
+                } else if (!silent) {
+                    _toastMessage.value = "步行路网暂不可用，已自动降级为离线直线估算"
+                }
+            } finally {
+                _isRefreshingRoute.value = false
+            }
+        }
+    }
+
+    /**
+     * Phase 3A：调用高德北斗/GNSS 融合定位获取当前真实校园坐标，并立即按真实步行路网重算路线
+     */
+    fun refreshCurrentGpsLocation() {
+        viewModelScope.launch {
+            _isLocating.value = true
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    amapRouteService.fetchCurrentLocation(getApplication())
+                }
+                res.onSuccess { point ->
+                    _currentLocation.value = point
+                    _toastMessage.value = "已更新当前定位：${point.name}"
+                    refreshWalkingRoadNetwork(silent = true)
+                }.onFailure { err ->
+                    _toastMessage.value = err.message ?: "定位失败，可先使用下方模拟位置"
+                }
+            } finally {
+                _isLocating.value = false
+            }
+        }
+    }
+
+    /**
+     * Phase 3A：在高德底图选点建档，并立即绑定待办（解决「新地点待选点」并触发路线重算）
+     */
+    fun savePickedPlaceAndBindTask(
+        targetTask: TaskEntity?,
+        placeName: String,
+        latitude: Double,
+        longitude: Double,
+        closeHour: Int?,
+        isCommonDestination: Boolean
+    ) {
+        val trimmed = placeName.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val newPlaceId = placeDao.insert(
+                PlaceEntity(
+                    name = trimmed,
+                    aliases = trimmed,
+                    latitude = latitude,
+                    longitude = longitude,
+                    radiusMeters = 100f,
+                    closeHour = closeHour,
+                    isCommonDestination = isCommonDestination
+                )
+            )
+            if (targetTask != null) {
+                val updated = targetTask.copy(
+                    placeId = newPlaceId,
+                    placeKeyword = trimmed,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                taskDao.update(updated)
+                // 同时把其他未绑定但关键词一致的待办一并关联
+                val sameKeywordUnbound = taskDao.getActiveTasks().filter {
+                    it.id != targetTask.id && it.placeId == null && it.placeKeyword == targetTask.placeKeyword
+                }
+                sameKeywordUnbound.forEach { other ->
+                    taskDao.update(other.copy(placeId = newPlaceId, placeKeyword = trimmed, updatedAtMillis = System.currentTimeMillis()))
+                }
+                _selectedTaskIds.value = _selectedTaskIds.value + targetTask.id
+                _toastMessage.value = "已为「${targetTask.title}」绑定校园坐标：$trimmed，正在重算路线"
+            } else {
+                _toastMessage.value = "已新增校园地点：$trimmed"
+            }
+            refreshWalkingRoadNetwork(silent = true)
+        }
     }
 
     /**
@@ -666,6 +808,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
      */
     fun simulateArriveAtPlace(place: PlaceEntity) {
         _currentLocation.value = GeoPoint("当前位置 · ${place.name}附近", place.latitude, place.longitude)
+        refreshWalkingRoadNetwork(silent = true)
         val tasksAtPlace = tasks.value.filter { !it.isCompleted && it.placeId == place.id }
         if (tasksAtPlace.isEmpty()) {
             _toastMessage.value = "已移动到 ${place.name} 附近，当前该点无未完成待办"
