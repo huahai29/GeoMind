@@ -4,7 +4,8 @@
 > 第二十届全国大学生软件创新大赛 · 赛题 2「AI 融入日常」参赛作品（单手机端 Android 原生应用）
 
 详细架构设计、隐私脱敏协议与四阶段验收路线请见：[DESIGN.md](./DESIGN.md)  
-团队协同开发、分支提交、密钥安全与代码规范请必读：[CONTRIBUTING.md](./CONTRIBUTING.md)
+团队协同开发、分支提交、密钥安全与代码规范请必读：[CONTRIBUTING.md](./CONTRIBUTING.md)  
+当前 P0 待修复缺陷与加固清单（优先处理）：[BUGS.md](./BUGS.md)
 
 ---
 
