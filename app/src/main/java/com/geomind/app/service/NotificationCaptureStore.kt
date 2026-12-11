@@ -3,6 +3,7 @@ package com.geomind.app.service
 import android.app.PendingIntent
 import android.content.Context
 import android.os.Build
+import android.provider.Telephony
 import com.geomind.app.engine.AppGroup
 import com.geomind.app.engine.MonitoredAppCatalog
 import com.geomind.app.engine.NotificationWhitelistConfig
@@ -62,16 +63,24 @@ object NotificationCaptureStore {
     private val _sourceMetrics = MutableStateFlow<List<NotificationSourceMetrics>>(emptyList())
     val sourceMetrics: StateFlow<List<NotificationSourceMetrics>> = _sourceMetrics.asStateFlow()
 
+    private val _isListenerConnected = MutableStateFlow(false)
+    val isListenerConnected: StateFlow<Boolean> = _isListenerConnected.asStateFlow()
+
     private var initialized = false
 
     val currentDeviceLabel: String
         get() = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})"
 
+    fun setListenerConnected(connected: Boolean) {
+        _isListenerConnected.value = connected
+    }
+
     fun ensureLoaded(context: Context) {
         if (initialized) return
         synchronized(this) {
             if (initialized) return
-            val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val appContext = context.applicationContext
+            val prefs = appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             val master = prefs.getBoolean(KEY_MASTER, true)
             val groupNames = prefs.getStringSet(KEY_GROUPS, null)
             val groups = if (groupNames == null) {
@@ -81,11 +90,13 @@ object NotificationCaptureStore {
             }
             val apps = prefs.getStringSet(KEY_APPS, null) ?: MonitoredAppCatalog.defaultEnabledAppIds()
             val qqKeywords = prefs.getString(KEY_QQ_KEYWORDS, "通知,班,实验,课程,体测") ?: ""
+            val defaultSmsPkg = runCatching { Telephony.Sms.getDefaultSmsPackage(appContext) }.getOrNull()
             _config.value = NotificationWhitelistConfig(
                 masterListenEnabled = master,
                 enabledGroups = groups,
                 enabledAppIds = apps.toSet(),
-                qqGroupKeywordsRaw = qqKeywords
+                qqGroupKeywordsRaw = qqKeywords,
+                dynamicDefaultSmsPackage = defaultSmsPkg
             )
             initialized = true
         }

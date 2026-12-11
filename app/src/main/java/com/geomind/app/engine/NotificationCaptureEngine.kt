@@ -38,9 +38,13 @@ object MonitoredAppCatalog {
         "com.samsung.android.messaging",
         "com.coloros.mms",
         "com.oplus.mms",
+        "com.heytap.mms",
         "com.huawei.message",
+        "com.ohos.mms",
         "com.hihonor.mms",
         "com.vivo.message",
+        "com.vivo.mms",
+        "com.iqoo.mms",
         "com.miui.mms"
     )
 
@@ -64,8 +68,13 @@ object MonitoredAppCatalog {
         MonitoredAppDescriptor("alipay", "支付宝账单提醒（默认关闭）", AppGroup.BILL_LIFE, setOf("com.eg.android.AlipayGphone"), defaultEnabled = false)
     )
 
-    fun findByPackage(pkg: String): MonitoredAppDescriptor? =
-        allApps.firstOrNull { pkg in it.packages }
+    fun findByPackage(pkg: String, dynamicDefaultSmsPackage: String? = null): MonitoredAppDescriptor? {
+        allApps.firstOrNull { pkg in it.packages }?.let { return it }
+        if (!dynamicDefaultSmsPackage.isNullOrBlank() && pkg == dynamicDefaultSmsPackage) {
+            return allApps.firstOrNull { it.id == "sms" }
+        }
+        return null
+    }
 
     fun defaultEnabledAppIds(): Set<String> =
         allApps.filter { it.defaultEnabled }.map { it.id }.toSet()
@@ -85,7 +94,8 @@ data class NotificationWhitelistConfig(
     val masterListenEnabled: Boolean = true,
     val enabledGroups: Set<AppGroup> = MonitoredAppCatalog.defaultEnabledGroups(),
     val enabledAppIds: Set<String> = MonitoredAppCatalog.defaultEnabledAppIds(),
-    val qqGroupKeywordsRaw: String = "通知,班,实验,课程,体测"
+    val qqGroupKeywordsRaw: String = "通知,班,实验,课程,体测",
+    val dynamicDefaultSmsPackage: String? = null
 ) {
     val qqGroupKeywords: List<String>
         get() = qqGroupKeywordsRaw.split(",", "，", " ", "\n")
@@ -97,7 +107,7 @@ data class NotificationWhitelistConfig(
      */
     fun isPackageAllowed(packageName: String): Boolean {
         if (!masterListenEnabled) return false
-        val desc = MonitoredAppCatalog.findByPackage(packageName) ?: return false
+        val desc = MonitoredAppCatalog.findByPackage(packageName, dynamicDefaultSmsPackage) ?: return false
         if (desc.group !in enabledGroups) return false
         return desc.id in enabledAppIds
     }
@@ -171,7 +181,7 @@ object NotificationFourFieldExtractor {
         // 第 1 行硬守卫：未在白名单的 App 直接返回 null（零读取、零日志、零入库）
         if (!config.isPackageAllowed(input.packageName)) return null
 
-        val desc = MonitoredAppCatalog.findByPackage(input.packageName) ?: return null
+        val desc = MonitoredAppCatalog.findByPackage(input.packageName, config.dynamicDefaultSmsPackage) ?: return null
         val cleanTitle = input.title?.trim().orEmpty()
 
         // QQ 群名关键词过滤

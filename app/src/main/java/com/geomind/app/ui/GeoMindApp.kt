@@ -1306,6 +1306,12 @@ private fun PrivacyCenterScreen(
                         fontSize = 11.sp,
                         color = BrandBlue
                     )
+                    val listenerConnected by NotificationCaptureStore.isListenerConnected.collectAsState()
+                    Text(
+                        text = "监听服务状态：${if (listenerConnected) "已连接系统通知栏 ✓" else "等待绑定（若刚授权请重开一次通知使用权）"} · 默认短信包：${whitelistConfig.dynamicDefaultSmsPackage ?: "系统默认"}",
+                        fontSize = 11.sp,
+                        color = if (listenerConnected) BrandGreen else BrandAmber
+                    )
                     if (notificationMetrics.isEmpty()) {
                         Text(
                             text = "尚未收到白名单应用通知（开启上方通知使用权后，收到短信/QQ/学习通通知将自动记录分子/分母指标与耗时）。",

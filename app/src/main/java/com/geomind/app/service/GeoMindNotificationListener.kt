@@ -53,8 +53,20 @@ class GeoMindNotificationListener : NotificationListenerService() {
         NotificationCaptureStore.ensureLoaded(applicationContext)
     }
 
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        NotificationCaptureStore.ensureLoaded(applicationContext)
+        NotificationCaptureStore.setListenerConnected(true)
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        NotificationCaptureStore.setListenerConnected(false)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        NotificationCaptureStore.setListenerConnected(false)
         serviceScope.cancel()
     }
 
@@ -98,7 +110,8 @@ class GeoMindNotificationListener : NotificationListenerService() {
         )
 
         val extracted = NotificationFourFieldExtractor.extract(input, config) ?: return
-        val sourceMetricName = MonitoredAppCatalog.findByPackage(pkg)?.displayName?.substringBefore("（") ?: pkg
+        val sourceMetricName = MonitoredAppCatalog.findByPackage(pkg, config.dynamicDefaultSmsPackage)
+            ?.displayName?.substringBefore("（") ?: pkg
 
         when (extracted.outcome) {
             ExtractionOutcome.DROPPED_SENSITIVE_OTP,

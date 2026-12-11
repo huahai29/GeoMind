@@ -42,9 +42,23 @@ class NotificationCaptureEngineTest {
         )
         assertNull(wechatResult)
 
-        // 短信快递与学习通默认放行
+        // 短信快递与学习通默认放行（含 vivo 与动态默认短信包名适配）
         assertTrue(defaultConfig.isPackageAllowed("com.android.mms"))
+        assertTrue(defaultConfig.isPackageAllowed("com.vivo.mms"))
         assertTrue(defaultConfig.isPackageAllowed("com.chaoxing.mobile"))
+
+        val dynamicOemConfig = NotificationWhitelistConfig(dynamicDefaultSmsPackage = "com.custom.oem.sms")
+        assertTrue(dynamicOemConfig.isPackageAllowed("com.custom.oem.sms"))
+        val oemSmsResult = NotificationFourFieldExtractor.extract(
+            FourFieldNotificationInput(
+                packageName = "com.custom.oem.sms",
+                title = "13800138000",
+                text = "【菜鸟驿站】您的包裹已到达东区菜鸟驿站，凭取件码 3-2-104 领取",
+                bigText = null
+            ),
+            dynamicOemConfig
+        )
+        assertEquals(ExtractionOutcome.COMPLETE_BODY, oemSmsResult?.outcome)
     }
 
     @Test
