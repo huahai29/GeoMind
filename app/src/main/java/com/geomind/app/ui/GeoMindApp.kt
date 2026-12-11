@@ -131,6 +131,14 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     val isParsing by viewModel.isParsing.collectAsState()
     val parsingStatusText by viewModel.parsingStatusText.collectAsState()
 
+    var currentTab by remember { mutableIntStateOf(0) }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
+    var confirmCompleteTask by remember { mutableStateOf<TaskEntity?>(null) }
+    var confirmDeleteTask by remember { mutableStateOf<TaskEntity?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+
     // 兼容全机型及无 Google Play 服务的安卓模拟器：优先通用 GetMultipleContents，兜底 OpenMultipleDocuments
     val openDocumentsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -157,14 +165,6 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
             }
         }
     }
-
-    var currentTab by remember { mutableIntStateOf(0) }
-    var showAddDialog by remember { mutableStateOf(false) }
-    var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
-    var confirmCompleteTask by remember { mutableStateOf<TaskEntity?>(null) }
-    var confirmDeleteTask by remember { mutableStateOf<TaskEntity?>(null) }
-    val snackbarHostState = remember { SnackbarHostState() }
-    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(toastMsg) {
         toastMsg?.let {
