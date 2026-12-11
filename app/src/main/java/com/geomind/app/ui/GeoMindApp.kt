@@ -151,6 +151,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     val isParsing by viewModel.isParsing.collectAsState()
     val parsingStatusText by viewModel.parsingStatusText.collectAsState()
     val isRefreshingRoute by viewModel.isRefreshingRoute.collectAsState()
+    val routeNotice by viewModel.routeNotice.collectAsState()
     val isLocating by viewModel.isLocating.collectAsState()
     val currentLocation by viewModel.currentLocation.collectAsState()
 
@@ -352,6 +353,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     selectedDestId = selectedDestId,
                     routePlan = routePlan,
                     isRefreshingRoute = isRefreshingRoute,
+                    routeNotice = routeNotice,
                     isLocating = isLocating,
                     showNativeMap = !showPlacePickerDialog,
                     onToggleSelectTask = viewModel::toggleSelectTaskForRoute,
@@ -884,6 +886,7 @@ private fun GeoRouteScreen(
     selectedDestId: Long?,
     routePlan: RoutePlanResult,
     isRefreshingRoute: Boolean,
+    routeNotice: String?,
     isLocating: Boolean,
     showNativeMap: Boolean,
     onToggleSelectTask: (Long) -> Unit,
@@ -896,6 +899,7 @@ private fun GeoRouteScreen(
     onSimulateArrive: (PlaceEntity) -> Unit
 ) {
     val isRoadNet = routePlan.distanceSource == RouteDistanceSource.AMAP_WALK_ROADNET
+    val hasRoadLeg = routePlan.routeLegs.any { it.isRoadNetwork && it.distanceMeters > 0 }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
@@ -918,10 +922,11 @@ private fun GeoRouteScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = if (isRoadNet) {
-                            "纯本地排序 + 高德真实步行路网（已绕行围墙/校门）"
-                        } else {
-                            "纯本地离线顺路规划 · 直线曲折系数估算（未接步行路网）"
+                        text = when {
+                            isRoadNet -> "高德步行路网"
+                            hasRoadLeg -> "高德步行路网与直线估算"
+                            routePlan.routeLegs.isNotEmpty() -> "直线估算"
+                            else -> "选择地点规划步行路线"
                         },
                         color = if (isRoadNet) Color(0xFF34D399) else Color(0xFF93C5FD),
                         fontSize = 12.sp,
@@ -979,6 +984,9 @@ private fun GeoRouteScreen(
                         ) {
                             Text("+ 地图选点", fontSize = 12.sp)
                         }
+                    }
+                    routeNotice?.let { message ->
+                        Text(message, color = Color(0xFFE2E8F0), fontSize = 12.sp)
                     }
                 }
             }

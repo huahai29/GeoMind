@@ -26,8 +26,8 @@ android {
         applicationId = "com.geomind.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.3.2-phase3b"
+        versionCode = 7
+        versionName = "0.3.3-phase3b"
 
         buildConfigField("String", "DEEPSEEK_API_KEY", "\"${deepSeekApiKey.replace("\"", "\\\"")}\"")
         buildConfigField("String", "DEEPSEEK_MODEL", "\"${deepSeekModel.replace("\"", "\\\"")}\"")
@@ -119,7 +119,7 @@ dependencies {
     // Phase 2B 端侧离线中文 OCR（随 APK 打包 bundled 版，国产机无需 Google Play Services 即可 100% 离线识字）
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
-    // Phase 3A 高德 Android SDK（3dmap 9.8.2 已内置定位与围栏模块 + search 9.7.1 提供真实步行路网规划）
+    // 高德地图、定位和搜索合包，步行搜索使用 RouteSearchV2。
     implementation("com.amap.api:3dmap-location-search:11.3.100_loc11.3.101_sea9.8.1")
 
     // 单元测试 + MockWebServer（拦截实际序列化后的 HTTP 请求体做隐私断言）

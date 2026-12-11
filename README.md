@@ -9,7 +9,7 @@
 
 ---
 
-## 当前进度：Phase 1 ~ 3 全链路已落地（`v0.3.2-phase3b` · 试用候选包就绪）
+## 当前进度：Phase 1 ~ 3 全链路已落地（`v0.3.3-phase3b` · 试用候选包就绪）
 
 > 离线单元测试 **21 / 21 全部通过**（`GeoMindCoreTest` 9 + `DeepSeekL2ContractTest` 3 + `ScreenshotOcrProcessorTest` 3 + `RouteRoadNetworkTest` 2 + `NotificationCaptureEngineTest` 4）；首轮真实 DeepSeek (`deepseek-chat`) 12 条大学生场景样本实测：**变更识别 `7/7`（漏变更 `0`）、错合并率 `0/7`、外发序列化请求体隐私泄露 `0/12`**、单次均值 ~1.05s。
 
@@ -25,7 +25,7 @@
   - 集成 bundled 版 Google ML Kit 中文端侧 OCR（`text-recognition-chinese:16.0.1`），国产机无需 Google Play Services，图片 100% 端侧离线识字绝不上传；
   - 支持 App 内批量选图（≤9 张）及系统单图/多图分享（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`），自动过滤状态栏噪声并严格区分截图时间与消息发送时间。
 - **Phase 3A · 高德单校区主动顺路规划 + 地图一键选点**：
-  - 集成高德 Android 3D 地图（`3dmap:9.8.2`）+ 北斗/GNSS 定位 + 真实步行路网（`search:9.7.1`），≤4 站点查询完整两两步行矩阵以绕行校园围墙与校门，无路网时自动降级并诚实标注「离线直线估算」；
+  - 集成高德 Android 3D 地图、北斗/GNSS 定位和步行规划 V2。地图支持切换街道图与卫星图，真实步行轨迹用实线展示，缺少路网的路段用虚线估算。最多 4 个地点时查询双向步行矩阵，地点更多时查询已规划顺序的路段；
   - 教室改到未建档新楼时立即清除旧 `placeId`、移出当前路线并提示「新地点待选点」，支持直接在高德底图落针建档并即时重算路线。
 - **Phase 3B · 四字段通知监听 + 精细白名单 + 按 App 种类分组**：
   - `GeoMindNotificationListener` 严禁无障碍扫屏，未勾选 App 在代码第一行直接 `return` 零捕获；社交 App（QQ/微信）默认关闭，QQ 支持「仅关注群名关键词」过滤；

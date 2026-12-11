@@ -27,9 +27,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +68,7 @@ import com.geomind.app.ui.theme.BrandBlue
 import com.geomind.app.ui.theme.BrandGreen
 import com.geomind.app.ui.theme.BrandGreenSoft
 import java.util.Locale
+import kotlin.math.cos
 
 @Composable
 private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
@@ -170,6 +173,7 @@ fun AmapRouteMapCard(
     }
 
     var mapFailed by remember(context) { mutableStateOf(false) }
+    var satellite by rememberSaveable { mutableStateOf(false) }
     val mapView = if (mapFailed || !showNativeMap) null else rememberAmapView { mapFailed = true }
 
     if (mapView == null) {
@@ -186,6 +190,12 @@ fun AmapRouteMapCard(
         return
     }
 
+    LaunchedEffect(mapView, satellite) {
+        runCatching {
+            mapView.map?.mapType = if (satellite) AMap.MAP_TYPE_SATELLITE else AMap.MAP_TYPE_NORMAL
+        }.onFailure { Log.w("GeoMindMap", "Could not switch map layer", it) }
+    }
+
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -195,14 +205,17 @@ fun AmapRouteMapCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(240.dp)
+                .height(310.dp)
                 .clip(RoundedCornerShape(18.dp))
         ) {
             AndroidView(
                 factory = {
                     mapView.apply {
                         try {
-                            checkNotNull(map).uiSettings.apply {
+                            val aMap = checkNotNull(map)
+                            aMap.showBuildings(true)
+                            aMap.showMapText(true)
+                            aMap.uiSettings.apply {
                                 isZoomControlsEnabled = true
                                 isCompassEnabled = true
                                 isScaleControlsEnabled = true
@@ -227,8 +240,19 @@ fun AmapRouteMapCard(
                 modifier = Modifier.fillMaxSize()
             )
 
+            Surface(
+                color = Color.White.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+            ) {
+                TextButton(onClick = { satellite = !satellite }) {
+                    Text(if (satellite) "切换街道图" else "切换卫星图", fontSize = 12.sp)
+                }
+            }
+
             // 右上角诚实来源徽标：高德步行路网 vs 离线直线估算
             val isRoadNet = routePlan.distanceSource == RouteDistanceSource.AMAP_WALK_ROADNET
+            val hasRoadLeg = routePlan.routeLegs.any { it.isRoadNetwork && it.distanceMeters > 0 }
             Surface(
                 color = if (isRoadNet) BrandGreenSoft.copy(alpha = 0.94f) else BrandAmberSoft.copy(alpha = 0.94f),
                 shape = RoundedCornerShape(99.dp),
@@ -240,6 +264,8 @@ fun AmapRouteMapCard(
                     text = when {
                         isRefreshingRoadNet -> "高德步行路网计算中..."
                         isRoadNet -> "✓ 高德步行路网"
+                        hasRoadLeg -> "实线步行 · 虚线估算"
+                        routePlan.routeLegs.isEmpty() -> "选择路线地点"
                         else -> "⚠ 离线直线估算"
                     },
                     color = if (isRoadNet) BrandGreen else BrandAmber,
@@ -286,7 +312,7 @@ private fun FallbackCampusTopologyCard(
                 }
             }
 
-            // 简洁直观的校园节点相对位置连线示意
+            // 底图不可用时，仍按同一比例绘制路网轨迹与地点。
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -295,35 +321,42 @@ private fun FallbackCampusTopologyCard(
                     .background(Color(0xFFF1F5F9))
             ) {
                 Canvas(modifier = Modifier.fillMaxSize().padding(20.dp)) {
-                    if (allPoints.isEmpty()) return@Canvas
-                    val lats = allPoints.map { it.second.first }
-                    val lngs = allPoints.map { it.second.second }
-                    val minLat = lats.minOrNull() ?: 0.0
-                    val maxLat = lats.maxOrNull() ?: 0.0
-                    val minLng = lngs.minOrNull() ?: 0.0
-                    val maxLng = lngs.maxOrNull() ?: 0.0
-                    val spanLat = (maxLat - minLat).coerceAtLeast(0.0005)
-                    val spanLng = (maxLng - minLng).coerceAtLeast(0.0005)
+                    val coordinates = allPoints.map { it.second } +
+                        routePlan.routePolyline.map { it.latitude to it.longitude }
+                    val minLat = coordinates.minOf { it.first }
+                    val maxLat = coordinates.maxOf { it.first }
+                    val minLng = coordinates.minOf { it.second }
+                    val maxLng = coordinates.maxOf { it.second }
+                    val centerLat = (minLat + maxLat) / 2
+                    val centerLng = (minLng + maxLng) / 2
+                    val lngScale = cos(Math.toRadians(centerLat)).coerceAtLeast(0.01)
+                    val scale = minOf(
+                        size.width / ((maxLng - minLng) * lngScale).coerceAtLeast(0.0001),
+                        size.height / (maxLat - minLat).coerceAtLeast(0.0001)
+                    )
+                    fun project(lat: Double, lng: Double): Offset = Offset(
+                        size.width / 2 + ((lng - centerLng) * lngScale * scale).toFloat(),
+                        size.height / 2 - ((lat - centerLat) * scale).toFloat()
+                    )
 
-                    val offsets = allPoints.map { (_, coord) ->
-                        val x = ((coord.second - minLng) / spanLng).toFloat() * size.width
-                        val y = (1f - ((coord.first - minLat) / spanLat).toFloat()) * size.height
-                        Offset(x, y)
+                    val estimated = PathEffect.dashPathEffect(floatArrayOf(14f, 8f), 0f)
+                    routePlan.routeLegs.forEach { leg ->
+                        leg.polylinePoints.zipWithNext().forEach { (from, to) ->
+                            drawLine(
+                                color = if (leg.isRoadNetwork) BrandBlue else BrandAmber,
+                                start = project(from.latitude, from.longitude),
+                                end = project(to.latitude, to.longitude),
+                                strokeWidth = 6f,
+                                pathEffect = if (leg.isRoadNetwork) null else estimated
+                            )
+                        }
                     }
 
-                    for (i in 0 until offsets.lastIndex) {
-                        drawLine(
-                            color = BrandBlue,
-                            start = offsets[i],
-                            end = offsets[i + 1],
-                            strokeWidth = 6f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 8f), 0f)
-                        )
-                    }
-                    offsets.forEachIndexed { idx, pt ->
+                    allPoints.forEachIndexed { idx, (_, coord) ->
+                        val pt = project(coord.first, coord.second)
                         val dotColor = when (idx) {
                             0 -> BrandBlue
-                            offsets.lastIndex -> BrandGreen
+                            allPoints.lastIndex -> BrandGreen
                             else -> BrandAmber
                         }
                         drawCircle(color = dotColor, radius = 12f, center = pt)
@@ -384,18 +417,19 @@ private fun renderRouteOnMap(aMap: AMap, routePlan: RoutePlanResult, width: Int,
         boundsBuilder.include(destLatLng)
     }
 
-    // 4. 绘制步行轨迹（真实路网用蓝色实线；无路网估算用琥珀虚线）
-    val polyPoints = routePlan.routePolyline.map { LatLng(it.latitude, it.longitude) }
-    if (polyPoints.size >= 2) {
-        val isRoadNet = routePlan.distanceSource == RouteDistanceSource.AMAP_WALK_ROADNET
+    // 保留每段实际轨迹，只有缺少高德结果的路段才使用虚线。
+    for (leg in routePlan.routeLegs) {
+        val points = leg.polylinePoints.map { LatLng(it.latitude, it.longitude) }
+        if (points.size < 2 || points.all { it == points.first() }) continue
+        val isRoadNet = leg.isRoadNetwork
         aMap.addPolyline(
             PolylineOptions()
-                .addAll(polyPoints)
+                .addAll(points)
                 .width(if (isRoadNet) 14f else 10f)
                 .color(if (isRoadNet) AndroidColor.parseColor("#2563EB") else AndroidColor.parseColor("#D97706"))
                 .setDottedLine(!isRoadNet)
         )
-        polyPoints.forEach { boundsBuilder.include(it) }
+        points.forEach { boundsBuilder.include(it) }
     }
 
     // 地图布局完成后再计算视野，避免使用尚未测出的宽高。
@@ -404,7 +438,7 @@ private fun renderRouteOnMap(aMap: AMap, routePlan: RoutePlanResult, width: Int,
         val padding = (minOf(width, height) / 8).coerceAtMost(90)
         aMap.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds, width, height, padding))
     } else {
-        aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(startLatLng, 16.5f))
+        aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(startLatLng, 18f))
     }
 }
 
@@ -461,7 +495,9 @@ fun AmapPlacePickerDialog(
                                     runCatching {
                                         val aMap = checkNotNull(map)
                                         val center = LatLng(initialCenter.latitude, initialCenter.longitude)
-                                        aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(center, 16.5f))
+                                        aMap.showBuildings(true)
+                                        aMap.showMapText(true)
+                                        aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(center, 18f))
                                         aMap.setOnMapClickListener { latLng ->
                                             latInput = latLng.latitude.toString()
                                             lngInput = latLng.longitude.toString()

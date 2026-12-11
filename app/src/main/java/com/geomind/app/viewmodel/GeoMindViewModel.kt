@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -112,6 +113,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     private val _isRefreshingRoute = MutableStateFlow(false)
     private var roadNetworkRefresh: Job? = null
     val isRefreshingRoute: StateFlow<Boolean> = _isRefreshingRoute.asStateFlow()
+    private val _routeNotice = MutableStateFlow<String?>(null)
+    val routeNotice: StateFlow<String?> = _routeNotice.asStateFlow()
 
     private val _isLocating = MutableStateFlow(false)
     val isLocating: StateFlow<Boolean> = _isLocating.asStateFlow()
@@ -149,7 +152,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             destination = destination,
             walkMatrix = walkMatrix
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         RoutePlanResult(
@@ -722,39 +725,53 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
      */
     fun refreshWalkingRoadNetwork(silent: Boolean = false) {
         if (!amapRouteService.isApiKeyConfigured) {
-            if (!silent) _toastMessage.value = "未配置高德 API Key，当前使用离线直线估算"
+            _routeNotice.value = "当前安装包未配置高德 Android Key，路线使用直线估算"
             return
         }
         roadNetworkRefresh?.cancel()
         roadNetworkRefresh = viewModelScope.launch {
             _isRefreshingRoute.value = true
+            _routeNotice.value = null
             try {
                 val allPlaces = placeDao.getAllPlaces()
                 val placeMap = allPlaces.associateBy { it.id }
                 val selectedIds = _selectedTaskIds.value
-                val stopPlaces = taskDao.getActiveTasks()
-                    .filter { it.id in selectedIds }
-                    .mapNotNull { t -> t.placeId?.let { placeMap[it] } }
+                val tasksToVisit = taskDao.getActiveTasks()
+                    .filter { it.id in selectedIds && it.placeId in placeMap }
                 val dest = _selectedDestinationId.value?.let { placeMap[it] }
                 val start = _currentLocation.value
 
-                if (stopPlaces.isEmpty() && dest == null) return@launch
+                if (tasksToVisit.isEmpty() && dest == null) {
+                    _routeNotice.value = "先选一个「下一站」或勾选已绑定地点的待办，再重算步行路线"
+                    return@launch
+                }
+
+                val previousLegs = _walkMatrix.value
+                val planned = withContext(Dispatchers.Default) {
+                    routeEngine.planRouteWithWalkMatrix(start, tasksToVisit, placeMap, dest, previousLegs)
+                }
 
                 val fetched = amapRouteService.fetchWalkMatrixForPlan(
                     context = getApplication(),
                     start = start,
-                    stopPlaces = stopPlaces,
-                    destination = dest
+                    stopPlaces = planned.stops.map { it.place },
+                    destination = dest,
+                    forceRefresh = !silent
                 )
-                if (fetched.isNotEmpty()) {
-                    _walkMatrix.value = _walkMatrix.value + fetched
-                    if (!silent) _toastMessage.value = "已按高德真实步行路网重算顺路顺序"
-                } else if (!silent) {
-                    _toastMessage.value = "步行路网暂不可用，已自动降级为离线直线估算"
+                _walkMatrix.value = _walkMatrix.value + fetched.legs
+                val reason = fetched.failureHint()
+                _routeNotice.value = when {
+                    fetched.requestedLegs == 0 -> "路线点坐标相同，无需步行"
+                    reason != null && fetched.legs.isEmpty() -> "$reason，已显示直线估算"
+                    reason != null && fetched.legs.size < fetched.requestedLegs ->
+                        "$reason，缺失的路段使用直线估算"
+                    reason != null -> "$reason，保留上次可用的路线"
+                    !silent -> "已更新步行路线"
+                    else -> null
                 }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
-                if (!silent) _toastMessage.value = "路网查询异常，已降级为离线估算"
+                _routeNotice.value = "路线查询异常，请重试。地图会保留可用路线并估算缺失路段"
             } finally {
                 if (isActive) _isRefreshingRoute.value = false
             }

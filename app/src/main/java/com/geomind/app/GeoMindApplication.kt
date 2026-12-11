@@ -22,6 +22,7 @@ class GeoMindApplication : Application() {
         runCatching {
             ServiceSettings.updatePrivacyShow(this, true, true)
             ServiceSettings.updatePrivacyAgree(this, true)
+            ServiceSettings.getInstance().setProtocol(ServiceSettings.HTTPS)
         }
         runCatching {
             val clazz = Class.forName("com.amap.api.location.AMapLocationClient")

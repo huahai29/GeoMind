@@ -10,6 +10,7 @@ import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import com.amap.api.location.AMapLocation
@@ -19,11 +20,11 @@ import com.amap.api.location.CoordinateConverter
 import com.amap.api.location.DPoint
 import com.amap.api.services.core.AMapException
 import com.amap.api.services.core.LatLonPoint
-import com.amap.api.services.route.BusRouteResult
-import com.amap.api.services.route.DriveRouteResult
-import com.amap.api.services.route.RideRouteResult
-import com.amap.api.services.route.RouteSearch
-import com.amap.api.services.route.WalkRouteResult
+import com.amap.api.services.route.BusRouteResultV2
+import com.amap.api.services.route.DriveRouteResultV2
+import com.amap.api.services.route.RideRouteResultV2
+import com.amap.api.services.route.RouteSearchV2
+import com.amap.api.services.route.WalkRouteResultV2
 import com.geomind.app.BuildConfig
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.engine.GeoPoint
@@ -31,6 +32,9 @@ import com.geomind.app.engine.RouteDetourEngine
 import com.geomind.app.engine.WalkLegMetrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -38,6 +42,29 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
+
+data class WalkMatrixResult(
+    val legs: Map<String, WalkLegMetrics>,
+    val requestedLegs: Int,
+    val errorCodes: Set<Int>
+) {
+    fun failureHint(): String? = when {
+        1001 in errorCodes || 1008 in errorCodes ->
+            "高德签名校验失败，请核对 APK 签名 SHA-1 和包名"
+        errorCodes.any { it in setOf(1002, 1003, 1009, 1012, 1013) } ->
+            "当前高德 Android Key 无法调用步行服务"
+        errorCodes.any { it in setOf(1004, 1005, 1010) } ->
+            "高德步行接口已限流，请稍后重试"
+        3003 in errorCodes -> "有路段超过高德步行算路范围，请核对起终点"
+        3001 in errorCodes -> "地点附近无可用步行道路，请将落针校正到出入口附近"
+        errorCodes.any { it in setOf(1102, 1103, 1802, 1804, 1806) } ->
+            "高德步行服务网络异常或超时"
+        3002 in errorCodes -> "高德未返回完整步行轨迹"
+        errorCodes.isNotEmpty() -> "高德步行查询失败"
+        else -> null
+    }?.let { "$it（${errorCodes.sorted().joinToString("、")}）" }
+}
+
 
 /**
  * Phase 3A 高德单校区北斗/GNSS 定位 + 真实步行路网服务：
@@ -226,130 +253,132 @@ class AmapWalkingRouteService {
         GeoPoint(label, point.latitude, point.longitude)
     }.getOrNull()
 
-    /**
-     * 为当前选中的校园待办与下一站批量查询高德真实步行路网矩阵
-     */
+    /** 少量地点查询双向矩阵，较多地点只查询规划顺序所需的路段。 */
     suspend fun fetchWalkMatrixForPlan(
         context: Context,
         start: GeoPoint,
         stopPlaces: List<PlaceEntity>,
-        destination: PlaceEntity?
-    ): Map<String, WalkLegMetrics> {
-        if (!isApiKeyConfigured) return emptyMap()
+        destination: PlaceEntity?,
+        forceRefresh: Boolean
+    ): WalkMatrixResult = coroutineScope {
         val uniqueStops = stopPlaces.distinctBy { it.id }
-        val pairs = LinkedHashSet<Pair<GeoPoint, GeoPoint>>()
-
-        val stopPoints = uniqueStops.map { GeoPoint(it.name, it.latitude, it.longitude) }
         val destPoint = destination?.let { GeoPoint(it.name, it.latitude, it.longitude) }
+        val requests = linkedMapOf<String, Pair<GeoPoint, GeoPoint>>()
 
-        if (destPoint != null) {
-            pairs.add(start to destPoint)
+        fun addLeg(from: GeoPoint, to: GeoPoint) {
+            if (from.latitude == to.latitude && from.longitude == to.longitude) return
+            val key = RouteDetourEngine.legKey(from.latitude, from.longitude, to.latitude, to.longitude)
+            requests.putIfAbsent(key, Pair(from, to))
         }
 
-        if (stopPoints.size <= 4) {
-            for (s in stopPoints) {
-                pairs.add(start to s)
-                if (destPoint != null) {
-                    pairs.add(s to destPoint)
-                }
+        // 优先查询已规划路线实际经过的路段，再补充用于比较顺序的候选路段。
+        val orderedStops = stopPlaces.map { GeoPoint(it.name, it.latitude, it.longitude) }
+        val waypoints = listOf(start) + orderedStops + listOfNotNull(destPoint)
+        waypoints.zipWithNext().forEach { (from, to) -> addLeg(from, to) }
+        destPoint?.let { addLeg(start, it) }
+        if (uniqueStops.size <= RouteDetourEngine.MAX_MATRIX_STOPS) {
+            val stopPoints = uniqueStops.map { GeoPoint(it.name, it.latitude, it.longitude) }
+            stopPoints.forEach { from ->
+                addLeg(start, from)
+                destPoint?.let { addLeg(from, it) }
+                stopPoints.forEach { to -> addLeg(from, to) }
             }
-            for (i in stopPoints.indices) {
-                for (j in stopPoints.indices) {
-                    if (i != j) {
-                        pairs.add(stopPoints[i] to stopPoints[j])
+        }
+
+        val result = mutableMapOf<String, WalkLegMetrics>()
+        val errors = mutableSetOf<Int>()
+        for (key in requests.keys) {
+            walkLegCache[key]?.let { result[key] = it }
+        }
+        val pending = requests.filterKeys { forceRefresh || it !in result }
+        val appContext = context.applicationContext
+        val completed = withTimeoutOrNull(20_000L) {
+            for (batch in pending.entries.chunked(3)) {
+                val responses = batch.map { (key, pair) ->
+                    async { key to querySingleWalkLeg(appContext, pair.first, pair.second) }
+                }.awaitAll()
+                for ((key, response) in responses) {
+                    response.leg?.let {
+                        walkLegCache[key] = it
+                        result[key] = it
+                    }
+                    response.errorCode?.let { errors.add(it) }
+                }
+                if (errors.any { it in 1001..1005 || it in 1008..1013 }) break
+            }
+            true
+        }
+        if (completed == null) errors.add(AMapException.CODE_AMAP_CLIENT_SOCKET_TIMEOUT_EXCEPTION)
+        if (errors.isNotEmpty()) Log.w("GeoMindRoute", "Walking route error codes: $errors")
+        WalkMatrixResult(result, requests.size, errors)
+    }
+
+    private data class WalkLegResponse(val leg: WalkLegMetrics? = null, val errorCode: Int? = null)
+
+    private suspend fun querySingleWalkLeg(context: Context, from: GeoPoint, to: GeoPoint): WalkLegResponse =
+        withContext(Dispatchers.Main.immediate) {
+            withTimeoutOrNull(8_000L) {
+                suspendCancellableCoroutine<WalkLegResponse> { cont ->
+                    try {
+                        val routeSearch = RouteSearchV2(context)
+                        routeSearch.setRouteSearchListener(object : RouteSearchV2.OnRouteSearchListener {
+                            override fun onWalkRouteSearched(result: WalkRouteResultV2?, errorCode: Int) {
+                                mainHandler.post {
+                                    if (!cont.isActive) return@post
+                                    val response = if (errorCode == AMapException.CODE_AMAP_SUCCESS) {
+                                        val leg = runCatching { readWalkLeg(result) }.getOrNull()
+                                        if (leg == null) {
+                                            WalkLegResponse(errorCode = AMapException.CODE_AMAP_ROUTE_FAIL)
+                                        } else {
+                                            WalkLegResponse(leg = leg)
+                                        }
+                                    } else {
+                                        WalkLegResponse(errorCode = errorCode)
+                                    }
+                                    cont.resume(response)
+                                }
+                            }
+
+                            override fun onBusRouteSearched(result: BusRouteResultV2?, errorCode: Int) = Unit
+                            override fun onDriveRouteSearched(result: DriveRouteResultV2?, errorCode: Int) = Unit
+                            override fun onRideRouteSearched(result: RideRouteResultV2?, errorCode: Int) = Unit
+                        })
+                        val fromAndTo = RouteSearchV2.FromAndTo(
+                            LatLonPoint(from.latitude, from.longitude),
+                            LatLonPoint(to.latitude, to.longitude)
+                        )
+                        val query = RouteSearchV2.WalkRouteQuery(fromAndTo).apply {
+                            showFields = RouteSearchV2.ShowFields.COST or RouteSearchV2.ShowFields.POLINE
+                        }
+                        routeSearch.calculateWalkRouteAsyn(query)
+                    } catch (t: Exception) {
+                        if (t is CancellationException) throw t
+                        val code = (t as? AMapException)?.errorCode ?: AMapException.CODE_AMAP_CLIENT_UNKNOWN_ERROR
+                        if (cont.isActive) cont.resume(WalkLegResponse(errorCode = code))
                     }
                 }
-            }
-        } else {
-            var prev = start
-            for (s in stopPoints) {
-                pairs.add(prev to s)
-                prev = s
-            }
-            if (destPoint != null) {
-                pairs.add(prev to destPoint)
-            }
+            } ?: WalkLegResponse(errorCode = AMapException.CODE_AMAP_CLIENT_SOCKET_TIMEOUT_EXCEPTION)
         }
 
-        val result = HashMap<String, WalkLegMetrics>()
-        val appContext = context.applicationContext
-        for ((from, to) in pairs) {
-            val key = RouteDetourEngine.legKey(from.latitude, from.longitude, to.latitude, to.longitude)
-            val cached = walkLegCache[key]
-            if (cached != null) {
-                result[key] = cached
-                continue
-            }
-            val queried = querySingleWalkLeg(appContext, from, to)
-            if (queried != null) {
-                walkLegCache[key] = queried
-                result[key] = queried
-            }
-        }
-        return result
-    }
-
-    /**
-     * 在主线程安全构造 RouteSearch（内部 calculateWalkRouteAsyn 为异步请求，不阻塞 UI）
-     */
-    private suspend fun querySingleWalkLeg(
-        context: Context,
-        from: GeoPoint,
-        to: GeoPoint,
-        timeoutMillis: Long = 4500L
-    ): WalkLegMetrics? = withContext(Dispatchers.Main.immediate) {
-        withTimeoutOrNull(timeoutMillis) {
-            suspendCancellableCoroutine { cont ->
-                try {
-                    val routeSearch = RouteSearch(context)
-                    routeSearch.setRouteSearchListener(object : RouteSearch.OnRouteSearchListener {
-                        override fun onWalkRouteSearched(result: WalkRouteResult?, errorCode: Int) {
-                            mainHandler.post {
-                                if (!cont.isActive) return@post
-                                val leg = if (errorCode == AMapException.CODE_AMAP_SUCCESS) {
-                                    readWalkLeg(result, from, to)
-                                } else {
-                                    null
-                                }
-                                cont.resume(leg)
-                            }
-                        }
-
-                        override fun onBusRouteSearched(p0: BusRouteResult?, p1: Int) = Unit
-                        override fun onDriveRouteSearched(p0: DriveRouteResult?, p1: Int) = Unit
-                        override fun onRideRouteSearched(p0: RideRouteResult?, p2: Int) = Unit
-                    })
-                    val fromAndTo = RouteSearch.FromAndTo(
-                        LatLonPoint(from.latitude, from.longitude),
-                        LatLonPoint(to.latitude, to.longitude)
-                    )
-                    routeSearch.calculateWalkRouteAsyn(RouteSearch.WalkRouteQuery(fromAndTo))
-                } catch (t: Throwable) {
-                    if (t is CancellationException) throw t
-                    if (cont.isActive) cont.resume(null)
-                }
-            }
-        }
-    }
-
-    private fun readWalkLeg(result: WalkRouteResult?, from: GeoPoint, to: GeoPoint): WalkLegMetrics? {
+    private fun readWalkLeg(result: WalkRouteResultV2?): WalkLegMetrics? {
         val path = result?.paths?.firstOrNull() ?: return null
         val distance = path.distance.takeIf { it.isFinite() && it >= 0 } ?: return null
         val distanceMeters = distance.roundToInt()
         val minimumMinutes = if (distanceMeters <= 15) 0 else 1
-        val points = path.steps.orEmpty().flatMap { step ->
-            step?.polyline.orEmpty().mapNotNull { point ->
-                if (point == null || point.latitude !in -90.0..90.0 || point.longitude !in -180.0..180.0) {
-                    null
-                } else {
-                    GeoPoint("", point.latitude, point.longitude)
-                }
+        val points = path.polyline.orEmpty().ifEmpty {
+            path.steps.orEmpty().flatMap { it?.polyline.orEmpty() }
+        }.mapNotNull { point ->
+            if (point == null || point.latitude !in -90.0..90.0 || point.longitude !in -180.0..180.0) {
+                null
+            } else {
+                GeoPoint("", point.latitude, point.longitude)
             }
         }
+        if (points.size < 2 || points.none { it != points.first() }) return null
         return WalkLegMetrics(
             distanceMeters = distanceMeters,
             durationMinutes = (path.duration / 60.0).roundToInt().coerceAtLeast(minimumMinutes),
-            polylinePoints = points.ifEmpty { listOf(from, to) },
+            polylinePoints = points,
             isRoadNetwork = true
         )
     }

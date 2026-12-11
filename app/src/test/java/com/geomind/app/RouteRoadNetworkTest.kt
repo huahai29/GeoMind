@@ -6,6 +6,7 @@ import com.geomind.app.engine.GeoPoint
 import com.geomind.app.engine.RouteDetourEngine
 import com.geomind.app.engine.RouteDistanceSource
 import com.geomind.app.engine.WalkLegMetrics
+import com.geomind.app.service.WalkMatrixResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -92,5 +93,36 @@ class RouteRoadNetworkTest {
         val plan = engine.planRouteWithWalkMatrix(start, listOf(tA), mapOf(1L to placeA, 2L to dest), dest, partialMatrix)
         assertEquals(RouteDistanceSource.OFFLINE_ESTIMATE, plan.distanceSource)
         assertEquals(180, plan.stops.first().legDistanceMeters)
+        assertEquals(listOf(true, false), plan.routeLegs.map { it.isRoadNetwork })
+    }
+
+    @Test
+    fun largerRouteUsesTheSameStopOrderWhenOnlyThatOrderWasQueried() {
+        val engine = RouteDetourEngine()
+        val start = GeoPoint("起点", 34.245, 108.912)
+        val places = (1L..5L).map { id ->
+            PlaceEntity(id = id, name = "地点$id", latitude = 34.245, longitude = 108.912 + id * 0.001)
+        }
+        val placeMap = places.associateBy { it.id }
+        val tasks = places.map { TaskEntity(id = it.id, title = it.name, placeId = it.id) }.reversed()
+        val expected = engine.planRoute(start, tasks, placeMap).stops.map { it.place }
+        val points = listOf(start) + expected.map { GeoPoint(it.name, it.latitude, it.longitude) }
+        val matrix = points.zipWithNext { from, to ->
+            RouteDetourEngine.legKey(from.latitude, from.longitude, to.latitude, to.longitude) to
+                WalkLegMetrics(3_000, 40, listOf(from, to))
+        }.toMap()
+
+        val online = engine.planRouteWithWalkMatrix(start, tasks, placeMap, walkMatrix = matrix)
+
+        assertEquals(expected, online.stops.map { it.place })
+        assertEquals(RouteDistanceSource.AMAP_WALK_ROADNET, online.distanceSource)
+        assertEquals(5, online.routeLegs.size)
+    }
+
+    @Test
+    fun routeFailureIncludesTheSigningErrorCode() {
+        val result = WalkMatrixResult(emptyMap(), 1, setOf(1008))
+        assertTrue(result.failureHint().orEmpty().contains("SHA-1"))
+        assertTrue(result.failureHint().orEmpty().contains("1008"))
     }
 }
