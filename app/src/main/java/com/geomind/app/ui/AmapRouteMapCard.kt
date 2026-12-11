@@ -1,7 +1,9 @@
 package com.geomind.app.ui
 
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -62,10 +64,80 @@ import com.geomind.app.ui.theme.BrandGreen
 import com.geomind.app.ui.theme.BrandGreenSoft
 import java.util.Locale
 
+@Composable
+private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var view by remember(context, lifecycle) { mutableStateOf<TextureMapView?>(null) }
+
+    DisposableEffect(context, lifecycle) {
+        fun reportFailure(error: Throwable) {
+            Log.w("GeoMindMap", "AMap view unavailable", error)
+            onFailure()
+        }
+
+        var mapView: TextureMapView? = null
+        var resumed = false
+
+        fun pause() {
+            if (resumed) {
+                resumed = false
+                runCatching { mapView?.onPause() }.onFailure(::reportFailure)
+            }
+        }
+
+        fun release() {
+            pause()
+            val current = mapView
+            mapView = null
+            runCatching { current?.onDestroy() }
+                .onFailure { Log.w("GeoMindMap", "Could not release AMap view", it) }
+        }
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    val current = mapView
+                    if (current != null && !resumed) {
+                        runCatching { current.onResume() }
+                            .onSuccess { resumed = true }
+                            .onFailure(::reportFailure)
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> pause()
+                Lifecycle.Event.ON_DESTROY -> release()
+                else -> Unit
+            }
+        }
+
+        runCatching {
+            check(lifecycle.currentState != Lifecycle.State.DESTROYED)
+            // AMap 9.8.2 does not package a 32-bit x86 renderer.
+            check(Build.SUPPORTED_ABIS.any { it in setOf("arm64-v8a", "armeabi-v7a", "armeabi", "x86_64") }) {
+                "AMap has no renderer for this device ABI"
+            }
+            MapsInitializer.updatePrivacyShow(context, true, true)
+            MapsInitializer.updatePrivacyAgree(context, true)
+            val current = TextureMapView(context)
+            mapView = current
+            current.onCreate(Bundle())
+            view = current
+            lifecycle.addObserver(observer)
+        }.onFailure(::reportFailure)
+
+        onDispose {
+            lifecycle.removeObserver(observer)
+            release()
+        }
+    }
+
+    return view
+}
+
 /**
  * Phase 3A 高德单校区主动顺路底图卡片：
- * - 使用 TextureMapView 替代 GLSurfaceView 形式的 MapView，彻底解决 LazyColumn / 圆角裁切崩溃问题；
- * - 全链路 Throwable 兜底：若部分模拟器缺少 OpenGL/原生架构支持，自动降级为纯 Compose 校园拓扑路线图，绝不闪退。
+ * - 使用 TextureMapView 替代 GLSurfaceView 形式的 MapView，适配 LazyColumn 与圆角裁切；
+ * - 设备架构不支持或地图 SDK 调用失败时，展示 Compose 校园路线示意图。
  */
 @Composable
 fun AmapRouteMapCard(
@@ -74,7 +146,6 @@ fun AmapRouteMapCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
 
     if (BuildConfig.AMAP_API_KEY.isBlank()) {
         FallbackCampusTopologyCard(
@@ -86,50 +157,17 @@ fun AmapRouteMapCard(
         return
     }
 
-    val mapInitResult = remember(context) {
-        try {
-            MapsInitializer.updatePrivacyShow(context, true, true)
-            MapsInitializer.updatePrivacyAgree(context, true)
-            val mv = TextureMapView(context)
-            mv.onCreate(Bundle())
-            mv to null
-        } catch (t: Throwable) {
-            null to "${t.javaClass.simpleName}: ${t.message ?: "高德地图渲染引擎在当前设备初始化失败"}"
-        }
-    }
+    var mapFailed by remember(context) { mutableStateOf(false) }
+    val mapView = if (mapFailed) null else rememberAmapView { mapFailed = true }
 
-    val mapView = mapInitResult.first
-    val initError = mapInitResult.second
-    var runtimeError by remember { mutableStateOf<String?>(null) }
-
-    if (mapView == null || initError != null || runtimeError != null) {
+    if (mapView == null) {
         FallbackCampusTopologyCard(
             routePlan = routePlan,
-            bannerTitle = "当前设备已自动切换为轻量校园拓扑视图（防闪退保护）",
-            bannerSubtitle = initError ?: runtimeError ?: "建议使用真机查看高德 3D 地图底图，步行路网与顺路排序照常可用。",
+            bannerTitle = "校园路线示意图",
+            bannerSubtitle = if (mapFailed) "高德底图无法加载，仍可查看路线与地点。" else "正在加载高德底图。",
             modifier = modifier
         )
         return
-    }
-
-    DisposableEffect(lifecycleOwner, mapView) {
-        runCatching { mapView.onResume() }
-        val observer = LifecycleEventObserver { _, event ->
-            runCatching {
-                when (event) {
-                    Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                    Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                    Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
-                    else -> Unit
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            runCatching { mapView.onPause() }
-            runCatching { mapView.onDestroy() }
-        }
     }
 
     Card(
@@ -148,23 +186,23 @@ fun AmapRouteMapCard(
                 factory = {
                     mapView.apply {
                         try {
-                            map?.uiSettings?.apply {
+                            checkNotNull(map).uiSettings.apply {
                                 isZoomControlsEnabled = true
                                 isCompassEnabled = true
                                 isScaleControlsEnabled = true
                             }
                         } catch (t: Throwable) {
-                            runtimeError = "${t.javaClass.simpleName}: ${t.message}"
+                            Log.w("GeoMindMap", "Could not configure route map", t)
+                            mapFailed = true
                         }
                     }
                 },
                 update = { mv ->
                     try {
-                        mv.map?.let { aMap ->
-                            renderRouteOnMap(aMap, routePlan)
-                        }
+                        renderRouteOnMap(checkNotNull(mv.map), routePlan)
                     } catch (t: Throwable) {
-                        runtimeError = "${t.javaClass.simpleName}: ${t.message}"
+                        Log.w("GeoMindMap", "Could not render route map", t)
+                        mapFailed = true
                     }
                 },
                 modifier = Modifier.fillMaxSize()
@@ -196,7 +234,7 @@ fun AmapRouteMapCard(
 }
 
 /**
- * 纯 Compose 轻量校园拓扑降级卡片（当模拟器不支持高德 3D OpenGL 或未配 Key 时自动展示，确保 0 闪退）
+ * 纯 Compose 轻量校园拓扑降级卡片（当模拟器不支持高德 3D OpenGL 或未配 Key 时自动展示）
  */
 @Composable
 private fun FallbackCampusTopologyCard(
@@ -356,7 +394,7 @@ private fun renderRouteOnMap(aMap: AMap, routePlan: RoutePlanResult) {
 }
 
 /**
- * 校园高德地图一键选点建档弹窗（支持 TextureMapView + 模拟器降级坐标微调，绝不闪退）
+ * 校园高德地图一键选点建档弹窗（支持 TextureMapView + 模拟器降级坐标微调）
  */
 @Composable
 fun AmapPlacePickerDialog(
@@ -366,7 +404,6 @@ fun AmapPlacePickerDialog(
     onConfirm: (name: String, lat: Double, lng: Double, closeHour: Int?, isCommonDestination: Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
 
     var placeName by remember(initialPlaceName) { mutableStateOf(initialPlaceName) }
     var closeHourText by remember { mutableStateOf("22") }
@@ -377,44 +414,11 @@ fun AmapPlacePickerDialog(
     var latInput by remember(initialCenter) { mutableStateOf(String.format(Locale.US, "%.5f", initialCenter.latitude)) }
     var lngInput by remember(initialCenter) { mutableStateOf(String.format(Locale.US, "%.5f", initialCenter.longitude)) }
 
-    val mapInitResult = remember(context) {
-        if (BuildConfig.AMAP_API_KEY.isBlank()) {
-            null to "未配置高德 Key，可手动微调坐标建档"
-        } else {
-            try {
-                MapsInitializer.updatePrivacyShow(context, true, true)
-                MapsInitializer.updatePrivacyAgree(context, true)
-                val mv = TextureMapView(context)
-                mv.onCreate(Bundle())
-                mv to null
-            } catch (t: Throwable) {
-                null to "当前设备不支持 3D 地图渲染（${t.javaClass.simpleName}），可直接输入/微调坐标建档"
-            }
-        }
-    }
-    val mapView = mapInitResult.first
-    val mapError = mapInitResult.second
-
-    if (mapView != null) {
-        DisposableEffect(lifecycleOwner, mapView) {
-            runCatching { mapView.onResume() }
-            val observer = LifecycleEventObserver { _, event ->
-                runCatching {
-                    when (event) {
-                        Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                        Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                        Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
-                        else -> Unit
-                    }
-                }
-            }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose {
-                lifecycleOwner.lifecycle.removeObserver(observer)
-                runCatching { mapView.onPause() }
-                runCatching { mapView.onDestroy() }
-            }
-        }
+    var mapFailed by remember(context) { mutableStateOf(false) }
+    val mapView = if (BuildConfig.AMAP_API_KEY.isBlank() || mapFailed) {
+        null
+    } else {
+        rememberAmapView { mapFailed = true }
     }
 
     AlertDialog(
@@ -439,19 +443,22 @@ fun AmapPlacePickerDialog(
                             factory = {
                                 mapView.apply {
                                     runCatching {
-                                        val aMap = map ?: return@runCatching
+                                        val aMap = checkNotNull(map)
                                         aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(pickedLatLng, 16.5f))
                                         aMap.setOnMapClickListener { latLng ->
                                             pickedLatLng = latLng
                                             latInput = String.format(Locale.US, "%.5f", latLng.latitude)
                                             lngInput = String.format(Locale.US, "%.5f", latLng.longitude)
                                         }
+                                    }.onFailure {
+                                        Log.w("GeoMindMap", "Place picker map unavailable", it)
+                                        mapFailed = true
                                     }
                                 }
                             },
                             update = { mv ->
                                 runCatching {
-                                    val aMap = mv.map ?: return@runCatching
+                                    val aMap = checkNotNull(mv.map)
                                     aMap.clear()
                                     aMap.addMarker(
                                         MarkerOptions()
@@ -459,6 +466,9 @@ fun AmapPlacePickerDialog(
                                             .title(placeName.ifBlank { "已选位置" })
                                             .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_RED))
                                     )
+                                }.onFailure {
+                                    Log.w("GeoMindMap", "Place picker map unavailable", it)
+                                    mapFailed = true
                                 }
                             },
                             modifier = Modifier.fillMaxSize()
@@ -467,7 +477,7 @@ fun AmapPlacePickerDialog(
                 } else {
                     Surface(color = BrandAmberSoft, shape = RoundedCornerShape(10.dp)) {
                         Text(
-                            text = mapError ?: "可手动输入坐标建档",
+                            text = "可手动输入坐标建档",
                             fontSize = 11.sp,
                             color = Color(0xFF78350F),
                             modifier = Modifier.padding(10.dp)
@@ -536,7 +546,9 @@ fun AmapPlacePickerDialog(
         },
         confirmButton = {
             Button(
-                enabled = placeName.isNotBlank(),
+                enabled = placeName.isNotBlank() &&
+                    latInput.toDoubleOrNull()?.let { it in -90.0..90.0 } == true &&
+                    lngInput.toDoubleOrNull()?.let { it in -180.0..180.0 } == true,
                 onClick = {
                     val closeH = closeHourText.toIntOrNull()?.takeIf { it in 0..23 }
                     onConfirm(

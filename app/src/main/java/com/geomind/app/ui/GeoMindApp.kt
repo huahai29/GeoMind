@@ -2,9 +2,11 @@ package com.geomind.app.ui
 
 import android.Manifest
 import android.app.AlarmManager
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -113,6 +115,7 @@ import com.geomind.app.engine.TaskAppGroupClassifier
 import com.geomind.app.service.IncompleteNotificationCard
 import com.geomind.app.service.NotificationCaptureStore
 import com.geomind.app.service.NotificationSourceMetrics
+import com.geomind.app.service.TaskReminderScheduler
 import com.geomind.app.ui.theme.BrandAmber
 import com.geomind.app.ui.theme.BrandAmberSoft
 import com.geomind.app.ui.theme.BrandBlue
@@ -158,6 +161,25 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val appContext = LocalContext.current
+
+    val reminderPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("请在「隐私与感知」开启提醒通知，闹钟到点才能提醒。")
+            }
+        }
+    }
+    val requestReminderPermission: (Long?) -> Unit = { remindAt ->
+        if (remindAt != null && remindAt > System.currentTimeMillis() &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            reminderPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -395,6 +417,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     deadlineHoursFromNow = hours,
                     customRemindAtMillis = remindMillis
                 )
+                requestReminderPermission(remindMillis)
                 showAddDialog = false
             },
             onAnalyzeText = { text, source, ts ->
@@ -424,6 +447,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     explicitPlaceId = explicitPlaceId,
                     newRemindAtMillis = newRemindAtMillis
                 )
+                requestReminderPermission(newRemindAtMillis)
                 editingTask = null
             }
         )
@@ -442,6 +466,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     chosenRemindAtMillis = chosenRemindMillis,
                     hasExplicitRemindChoice = hasExplicitChoice
                 )
+                requestReminderPermission(chosenRemindMillis)
             },
             onDismiss = { viewModel.dismissProposal(currentProposal) }
         )
@@ -1135,6 +1160,19 @@ private fun PrivacyCenterScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    fun reminderSoundEnabled(): Boolean {
+        val channel = notificationManager.getNotificationChannel(TaskReminderScheduler.CHANNEL_REMINDER)
+        return notificationManager.areNotificationsEnabled() &&
+            channel != null && channel.importance >= NotificationManager.IMPORTANCE_DEFAULT &&
+            channel.sound != null
+    }
+
+    var fullScreenAlarmAllowed by remember {
+        mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+            notificationManager.canUseFullScreenIntent())
+    }
+    var reminderEnabled by remember { mutableStateOf(reminderSoundEnabled()) }
     var notifEnabled by remember {
         mutableStateOf(
             NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
@@ -1153,6 +1191,10 @@ private fun PrivacyCenterScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                reminderEnabled = reminderSoundEnabled()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    fullScreenAlarmAllowed = notificationManager.canUseFullScreenIntent()
+                }
                 notifEnabled = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
                 val nowExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms()
@@ -1204,11 +1246,44 @@ private fun PrivacyCenterScreen(
                     )
                     HorizontalDivider()
                     PermissionRow(
+                        title = "本应用的提醒通知与铃声",
+                        granted = reminderEnabled,
+                        onAction = {
+                            val manageReminder = Intent(
+                                if (notificationManager.areNotificationsEnabled()) {
+                                    Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS
+                                } else {
+                                    Settings.ACTION_APP_NOTIFICATION_SETTINGS
+                                }
+                            ).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                .putExtra(Settings.EXTRA_CHANNEL_ID, TaskReminderScheduler.CHANNEL_REMINDER)
+                            context.startActivity(manageReminder)
+                        }
+                    )
+                    HorizontalDivider()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        PermissionRow(
+                            title = "锁屏全屏闹钟",
+                            granted = fullScreenAlarmAllowed,
+                            onAction = {
+                                val settingsIntent = Intent(
+                                    Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                    Uri.fromParts("package", context.packageName, null)
+                                )
+                                context.startActivity(settingsIntent)
+                            }
+                        )
+                        HorizontalDivider()
+                    }
+                    PermissionRow(
                         title = "Android 精确闹钟权限（防漏定时提醒）",
                         granted = exactAlarmAllowed,
                         onAction = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
+                                context.startActivity(
+                                    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                        Uri.fromParts("package", context.packageName, null))
+                                )
                             }
                         }
                     )

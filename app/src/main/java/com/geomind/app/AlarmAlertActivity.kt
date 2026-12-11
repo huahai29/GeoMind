@@ -91,8 +91,6 @@ class AlarmAlertActivity : ComponentActivity() {
         val detail = intent.getStringExtra(EXTRA_DETAIL) ?: "请及时处理该事项"
         val place = intent.getStringExtra(EXTRA_PLACE)
 
-        // 进入全屏闹钟后，先停掉通知栏自带声音避免双声道重叠，由本页统一掌控循环闹钟声+震动
-        cancelAlarmNotification()
         startAlarmRingAndVibrate()
 
         setContent {
@@ -141,26 +139,32 @@ class AlarmAlertActivity : ComponentActivity() {
     }
 
     private fun startAlarmRingAndVibrate() {
-        // 1. 独立闹钟声道循环响铃（即使媒体音量静音也能响）
+        val alarmUri = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_RINGTONE)
+            ?: RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_NOTIFICATION)
+            ?: return
+
         runCatching {
-            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            if (alarmUri != null) {
-                mediaPlayer = MediaPlayer().apply {
-                    setDataSource(this@AlarmAlertActivity, alarmUri)
-                    setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ALARM)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build()
-                    )
-                    isLooping = true
-                    prepare()
-                    start()
-                }
-            }
+            val player = MediaPlayer()
+            mediaPlayer = player
+            player.setDataSource(this, alarmUri)
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            player.isLooping = true
+            player.prepare()
+            player.start()
+        }.onFailure {
+            runCatching { mediaPlayer?.release() }
+            mediaPlayer = null
+            return
         }
+
+        // 只有全屏页开始响铃后，才停掉通知渠道的备用铃声。
+        cancelAlarmNotification()
 
         // 2. 闹钟节奏持续震动
         runCatching {
