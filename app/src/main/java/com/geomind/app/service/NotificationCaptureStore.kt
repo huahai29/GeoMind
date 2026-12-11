@@ -11,6 +11,8 @@ import com.geomind.app.engine.ParsedProposalItem
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 
 /**
  * 残缺/被截断通知引导卡片（保留系统原通知 contentIntent，支持一键打开原群并截屏补全）
@@ -117,23 +119,18 @@ object NotificationCaptureStore {
 
     fun pushIncomingProposals(proposals: List<ParsedProposalItem>) {
         if (proposals.isEmpty()) return
-        _incomingProposals.value = _incomingProposals.value + proposals
+        _incomingProposals.update { it + proposals }
     }
 
-    fun consumeIncomingProposals(): List<ParsedProposalItem> {
-        val current = _incomingProposals.value
-        if (current.isNotEmpty()) {
-            _incomingProposals.value = emptyList()
-        }
-        return current
-    }
+    fun consumeIncomingProposals(): List<ParsedProposalItem> =
+        _incomingProposals.getAndUpdate { emptyList() }
 
     fun addIncompleteCard(card: IncompleteNotificationCard) {
-        _incompleteCards.value = (listOf(card) + _incompleteCards.value).take(5)
+        _incompleteCards.update { (listOf(card) + it).take(5) }
     }
 
     fun dismissIncompleteCard(id: Long) {
-        _incompleteCards.value = _incompleteCards.value.filterNot { it.id == id }
+        _incompleteCards.update { cards -> cards.filterNot { it.id == id } }
     }
 
     fun recordMetric(
@@ -144,31 +141,18 @@ object NotificationCaptureStore {
         latencyMs: Long = 0L
     ) {
         val device = currentDeviceLabel
-        val current = _sourceMetrics.value.toMutableList()
-        val idx = current.indexOfFirst { it.deviceModel == device && it.sourceName == sourceName }
-        if (idx >= 0) {
-            val old = current[idx]
-            current[idx] = old.copy(
+        _sourceMetrics.update { metrics ->
+            val idx = metrics.indexOfFirst { it.deviceModel == device && it.sourceName == sourceName }
+            val old = metrics.getOrNull(idx) ?: NotificationSourceMetrics(device, sourceName)
+            val updated = old.copy(
                 receivedCount = old.receivedCount + 1,
                 completeBodyCount = old.completeBodyCount + if (isCompleteBody) 1 else 0,
                 emptyShellCount = old.emptyShellCount + if (isEmptyShell) 1 else 0,
                 truncatedCount = old.truncatedCount + if (isTruncated) 1 else 0,
                 totalLatencyMs = old.totalLatencyMs + if (isCompleteBody) latencyMs else 0L
             )
-        } else {
-            current.add(
-                NotificationSourceMetrics(
-                    deviceModel = device,
-                    sourceName = sourceName,
-                    receivedCount = 1,
-                    completeBodyCount = if (isCompleteBody) 1 else 0,
-                    emptyShellCount = if (isEmptyShell) 1 else 0,
-                    truncatedCount = if (isTruncated) 1 else 0,
-                    totalLatencyMs = if (isCompleteBody) latencyMs else 0L
-                )
-            )
+            if (idx < 0) metrics + updated else metrics.toMutableList().apply { this[idx] = updated }
         }
-        _sourceMetrics.value = current
     }
 
     fun clearMetricsAndPending() {

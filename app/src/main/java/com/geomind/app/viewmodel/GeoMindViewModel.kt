@@ -475,7 +475,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     _toastMessage.value = result.fallbackReason
                         ?: "未识别到可执行的日程或变更事项（已过滤闲聊）"
                 } else {
-                    _pendingProposals.value = result.proposals
+                    _pendingProposals.value = _pendingProposals.value + result.proposals
                     if (result.fallbackReason != null) {
                         _toastMessage.value = "L2 暂不可用，已自动降级为 L1 本地解析"
                     }
