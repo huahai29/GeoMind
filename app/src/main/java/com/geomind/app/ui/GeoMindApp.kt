@@ -261,8 +261,9 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     if (showAddDialog) {
         AddOrParseDialog(
             places = places,
+            formatTime = viewModel::formatTime,
             onDismiss = { showAddDialog = false },
-            onAddManual = { title, detail, cat, placeId, customPlace, hours, minutes ->
+            onAddManual = { title, detail, cat, placeId, customPlace, hours, remindMillis ->
                 viewModel.addManualTask(
                     title = title,
                     detail = detail,
@@ -270,7 +271,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     placeId = placeId,
                     placeKeywordOverride = customPlace,
                     deadlineHoursFromNow = hours,
-                    remindMinutesFromNow = minutes
+                    customRemindAtMillis = remindMillis
                 )
                 showAddDialog = false
             },
@@ -285,36 +286,41 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
         )
     }
 
-    // 弹窗 1.5：手动编辑事项（支持 Phase 1 锁屏验收：只改教室保留原提醒并重挂 / 分钟级改期 / 改到未建档楼）
+    // 弹窗 1.5：手动编辑事项（默认保留原状态，支持月历+滚轮自由设置/编辑/关闭闹钟）
     editingTask?.let { target ->
         EditTaskDialog(
             task = target,
             places = places,
             formatTime = viewModel::formatTime,
             onDismiss = { editingTask = null },
-            onSave = { title, detail, placeKw, explicitPlaceId, keepReminder, remindMins ->
+            onSave = { title, detail, placeKw, explicitPlaceId, newRemindAtMillis ->
                 viewModel.editTask(
                     task = target,
                     newTitle = title,
                     newDetail = detail,
                     newPlaceKeyword = placeKw,
                     explicitPlaceId = explicitPlaceId,
-                    keepOriginalReminder = keepReminder,
-                    remindMinutesFromNow = remindMins
+                    newRemindAtMillis = newRemindAtMillis
                 )
                 editingTask = null
             }
         )
     }
 
-    // 弹窗 2：变更 Diff 并排确认弹窗（核心亮点）
+    // 弹窗 2：变更 Diff 并排确认弹窗（默认不擅自设闹钟，支持按需点选闹钟时间）
     val currentProposal = proposals.firstOrNull()
     if (currentProposal != null) {
         ProposalDiffConfirmDialog(
             proposal = currentProposal,
             remainingCount = proposals.size,
             formatTime = viewModel::formatTime,
-            onConfirm = { viewModel.confirmProposal(currentProposal) },
+            onConfirm = { chosenRemindMillis, hasExplicitChoice ->
+                viewModel.confirmProposal(
+                    proposal = currentProposal,
+                    chosenRemindAtMillis = chosenRemindMillis,
+                    hasExplicitRemindChoice = hasExplicitChoice
+                )
+            },
             onDismiss = { viewModel.dismissProposal(currentProposal) }
         )
     }
@@ -901,8 +907,9 @@ private fun PrivacyCenterScreen(
 @Composable
 private fun AddOrParseDialog(
     places: List<PlaceEntity>,
+    formatTime: (Long?) -> String,
     onDismiss: () -> Unit,
-    onAddManual: (String, String, TaskCategory, Long?, String?, Int?, Int?) -> Unit,
+    onAddManual: (String, String, TaskCategory, Long?, String?, Int?, Long?) -> Unit,
     onAnalyzeText: (String, String, Long?) -> Unit,
     onPickScreenshots: () -> Unit
 ) {
@@ -911,8 +918,10 @@ private fun AddOrParseDialog(
     var detail by remember { mutableStateOf("") }
     var selectedPlaceId by remember { mutableStateOf(places.firstOrNull()?.id) }
     var customPlaceKeyword by remember { mutableStateOf("") }
-    var remindMinutes by remember { mutableStateOf("3") }
     var deadlineHours by remember { mutableStateOf("") }
+    // 默认不设闹钟，用户点击按钮通过月历+双滚轮自选时间
+    var selectedRemindAtMillis by remember { mutableStateOf<Long?>(null) }
+    var showAlarmPicker by remember { mutableStateOf(false) }
 
     var inputText by remember { mutableStateOf("") }
     var sourceName by remember { mutableStateOf("QQ · 软件2301通知群") }
@@ -932,17 +941,20 @@ private fun AddOrParseDialog(
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("事项标题") }, singleLine = true)
                     OutlinedTextField(value = detail, onValueChange = { detail = it }, label = { Text("备注（取件码/必带物品）") })
                     OutlinedTextField(
-                        value = remindMinutes,
-                        onValueChange = { remindMinutes = it },
-                        label = { Text("几分钟后提醒（锁屏实测，如 3；留空按截止时间算）") },
-                        singleLine = true
-                    )
-                    OutlinedTextField(
                         value = deadlineHours,
                         onValueChange = { deadlineHours = it },
-                        label = { Text("几小时后截止（可选）") },
+                        label = { Text("几小时后截止（可选，仅记录不自动响铃）") },
                         singleLine = true
                     )
+
+                    // 可选闹钟设置区（默认未设置）
+                    AlarmPickerControlRow(
+                        remindAtMillis = selectedRemindAtMillis,
+                        formatTime = formatTime,
+                        onOpenPicker = { showAlarmPicker = true },
+                        onClear = { selectedRemindAtMillis = null }
+                    )
+
                     Text("绑定顺路地点（或下方输入未建档新地点）：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
@@ -1020,20 +1032,37 @@ private fun AddOrParseDialog(
                         selectedPlaceId,
                         customPlaceKeyword.takeIf { it.isNotBlank() },
                         deadlineHours.toIntOrNull(),
-                        remindMinutes.toIntOrNull()
+                        selectedRemindAtMillis
                     )
                 } else {
                     val ts = if (simulateStaleOldMsg) System.currentTimeMillis() - 48L * 3600_000L else System.currentTimeMillis()
                     onAnalyzeText(inputText, sourceName, ts)
                 }
             }) {
-                Text(if (modeTab == 0) "保存并设提醒" else "开始本地解析")
+                Text(
+                    when {
+                        modeTab == 1 -> "开始解析"
+                        selectedRemindAtMillis != null -> "保存并设闹钟"
+                        else -> "保存事项"
+                    }
+                )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
+
+    if (showAlarmPicker) {
+        DateTimeWheelPickerDialog(
+            initialMillis = selectedRemindAtMillis,
+            onDismiss = { showAlarmPicker = false },
+            onConfirm = { millis ->
+                selectedRemindAtMillis = millis
+                showAlarmPicker = false
+            }
+        )
+    }
 }
 
 @Composable
@@ -1042,14 +1071,14 @@ private fun EditTaskDialog(
     places: List<PlaceEntity>,
     formatTime: (Long?) -> String,
     onDismiss: () -> Unit,
-    onSave: (String, String, String?, Long?, Boolean, Int?) -> Unit
+    onSave: (String, String, String?, Long?, Long?) -> Unit
 ) {
     var title by remember(task.id) { mutableStateOf(task.title) }
     var detail by remember(task.id) { mutableStateOf(task.detail) }
     var placeKeyword by remember(task.id) { mutableStateOf(task.placeKeyword.orEmpty()) }
     var selectedPlaceId by remember(task.id) { mutableStateOf(task.placeId) }
-    var keepOriginalReminder by remember(task.id) { mutableStateOf(true) }
-    var newRemindMinutes by remember(task.id) { mutableStateOf("5") }
+    var selectedRemindAtMillis by remember(task.id) { mutableStateOf(task.remindAtMillis) }
+    var showAlarmPicker by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1080,25 +1109,12 @@ private fun EditTaskDialog(
                     }
                 }
                 HorizontalDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("保留原提醒时间（仅按新版本重挂）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text("当前提醒：${formatTime(task.remindAtMillis)}", fontSize = 11.sp, color = Color.Gray)
-                    }
-                    Switch(checked = keepOriginalReminder, onCheckedChange = { keepOriginalReminder = it })
-                }
-                if (!keepOriginalReminder) {
-                    OutlinedTextField(
-                        value = newRemindMinutes,
-                        onValueChange = { newRemindMinutes = it },
-                        label = { Text("改期：几分钟后提醒（留空取消闹钟）") },
-                        singleLine = true
-                    )
-                }
+                AlarmPickerControlRow(
+                    remindAtMillis = selectedRemindAtMillis,
+                    formatTime = formatTime,
+                    onOpenPicker = { showAlarmPicker = true },
+                    onClear = { selectedRemindAtMillis = null }
+                )
             }
         },
         confirmButton = {
@@ -1108,17 +1124,81 @@ private fun EditTaskDialog(
                     detail,
                     placeKeyword.takeIf { it.isNotBlank() },
                     selectedPlaceId,
-                    keepOriginalReminder,
-                    newRemindMinutes.toIntOrNull()
+                    selectedRemindAtMillis
                 )
             }) {
-                Text("保存并重挂闹钟")
+                Text(
+                    when {
+                        selectedRemindAtMillis != null && selectedRemindAtMillis == task.remindAtMillis -> "保存并重挂闹钟"
+                        selectedRemindAtMillis != null -> "保存并设闹钟"
+                        task.remindAtMillis != null -> "保存并关闭闹钟"
+                        else -> "保存修改"
+                    }
+                )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
+
+    if (showAlarmPicker) {
+        DateTimeWheelPickerDialog(
+            initialMillis = selectedRemindAtMillis,
+            onDismiss = { showAlarmPicker = false },
+            onConfirm = { millis ->
+                selectedRemindAtMillis = millis
+                showAlarmPicker = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun AlarmPickerControlRow(
+    remindAtMillis: Long?,
+    formatTime: (Long?) -> String,
+    onOpenPicker: () -> Unit,
+    onClear: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (remindAtMillis != null) BrandBlueSoft.copy(alpha = 0.55f) else Color(0xFFF1F5F9)
+        ),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (remindAtMillis != null) "🔔 闹钟提醒已开启" else "🔕 闹钟提醒（默认未设置）",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (remindAtMillis != null) BrandBlue else Color(0xFF334155)
+                )
+                Text(
+                    text = if (remindAtMillis != null) "响铃时间：${formatTime(remindAtMillis)}" else "不主动响铃打扰，按需点击设置",
+                    fontSize = 11.sp,
+                    color = Color(0xFF64748B)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (remindAtMillis != null) {
+                    TextButton(onClick = onClear) {
+                        Text("关闭", fontSize = 12.sp, color = BrandRed)
+                    }
+                }
+                OutlinedButton(onClick = onOpenPicker) {
+                    Text(if (remindAtMillis != null) "编辑闹钟" else "设置闹钟", fontSize = 12.sp)
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1126,9 +1206,18 @@ private fun ProposalDiffConfirmDialog(
     proposal: ParsedProposalItem,
     remainingCount: Int,
     formatTime: (Long?) -> String,
-    onConfirm: () -> Unit,
+    onConfirm: (Long?, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
+    // CREATE 默认不设闹钟；UPDATE 默认沿用原事项闹钟状态（原无则无）
+    var chosenRemindAtMillis by remember(proposal) {
+        mutableStateOf(
+            if (proposal.action == ProposalAction.UPDATE) proposal.targetTask?.remindAtMillis else null
+        )
+    }
+    var hasExplicitChoice by remember(proposal) { mutableStateOf(false) }
+    var showAlarmPicker by remember { mutableStateOf(false) }
+
     val badgeTitle = when (proposal.action) {
         ProposalAction.CREATE -> "✨ 发现新事项（共 $remainingCount 条待核对）"
         ProposalAction.UPDATE -> "🔄 检测到原事项变更（确认后自动撤旧闹钟）"
@@ -1176,15 +1265,33 @@ private fun ProposalDiffConfirmDialog(
                             }
                         }
                     }
+                    AlarmPickerControlRow(
+                        remindAtMillis = chosenRemindAtMillis,
+                        formatTime = formatTime,
+                        onOpenPicker = { showAlarmPicker = true },
+                        onClear = {
+                            chosenRemindAtMillis = null
+                            hasExplicitChoice = true
+                        }
+                    )
                 } else if (proposal.action == ProposalAction.CREATE) {
                     Text("标题：${proposal.patch.title ?: "-"}", fontWeight = FontWeight.Bold)
                     Text("细节：${proposal.patch.detailAppend ?: "无"}", fontSize = 13.sp)
                     Text("地点：${proposal.patch.placeKeyword ?: "未指定"}", fontSize = 13.sp)
                     Text(
-                        text = "时间：${formatTime(proposal.patch.deadlineMillis)}" +
+                        text = "截止/开始：${formatTime(proposal.patch.deadlineMillis)}" +
                             if (proposal.timeUncertain) "（⚠ 原文未写明具体时刻，请确认后手动补充）" else "",
                         fontSize = 13.sp,
                         color = if (proposal.timeUncertain) BrandAmber else Color(0xFF0F172A)
+                    )
+                    AlarmPickerControlRow(
+                        remindAtMillis = chosenRemindAtMillis,
+                        formatTime = formatTime,
+                        onOpenPicker = { showAlarmPicker = true },
+                        onClear = {
+                            chosenRemindAtMillis = null
+                            hasExplicitChoice = true
+                        }
                     )
                 } else {
                     Text(proposal.changeSummary ?: "", fontSize = 13.sp, color = Color(0xFF334155))
@@ -1199,12 +1306,12 @@ private fun ProposalDiffConfirmDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onConfirm) {
+            Button(onClick = { onConfirm(chosenRemindAtMillis, hasExplicitChoice) }) {
                 Text(
                     when (proposal.action) {
-                        ProposalAction.UPDATE -> "确认更新并撤旧闹钟"
+                        ProposalAction.UPDATE -> if (chosenRemindAtMillis != null) "确认更新并重挂闹钟" else "确认更新"
                         ProposalAction.STALE_SOURCE -> "知道了（保留新安排）"
-                        else -> "确认写入清单"
+                        else -> if (chosenRemindAtMillis != null) "确认写入并设闹钟" else "确认写入清单"
                     }
                 )
             }
@@ -1213,6 +1320,18 @@ private fun ProposalDiffConfirmDialog(
             TextButton(onClick = onDismiss) { Text("忽略此条") }
         }
     )
+
+    if (showAlarmPicker) {
+        DateTimeWheelPickerDialog(
+            initialMillis = chosenRemindAtMillis,
+            onDismiss = { showAlarmPicker = false },
+            onConfirm = { millis ->
+                chosenRemindAtMillis = millis
+                hasExplicitChoice = true
+                showAlarmPicker = false
+            }
+        )
+    }
 }
 
 @Composable

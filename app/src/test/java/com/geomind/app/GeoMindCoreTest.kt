@@ -366,4 +366,47 @@ class GeoMindCoreTest {
         assertEquals(1, staleCheck.size)
         assertEquals(ProposalAction.STALE_SOURCE, staleCheck.first().action)
     }
+
+    @Test
+    fun testOptInAlarmRemainsNullOnUpdateUnlessUserEnablesAndCancelOnDisable() {
+        val now = 1_796_970_000_000L
+        val taskWithoutAlarm = TaskEntity(
+            id = 40L,
+            title = "高数作业",
+            deadlineMillis = now + 10 * 3600_000L,
+            remindAtMillis = null,
+            alarmRequestCode = 4001,
+            version = 1
+        )
+        val deadlineProposal = ParsedProposalItem(
+            action = ProposalAction.UPDATE,
+            targetTask = taskWithoutAlarm,
+            patch = TaskPatch(deadlineMillis = now + 24 * 3600_000L),
+            evidenceQuote = "高数作业延期到明晚",
+            sourceApp = "QQ群",
+            sourceTimestampMillis = now
+        )
+
+        // 1. 原事项未开闹钟时，改期后仍保持不设闹钟（绝不擅自帮用户开闹钟）
+        val resNoAlarm = TaskUpdateEngine.applyProposalUpdate(
+            old = taskWithoutAlarm,
+            proposal = deadlineProposal,
+            knownPlaces = emptyList(),
+            nowMillis = now
+        )
+        assertNull(resNoAlarm.updatedTask.remindAtMillis)
+        assertFalse(resNoAlarm.shouldScheduleNewAlarm)
+
+        // 2. 用户在弹窗中主动关闭已有闹钟：必须撤销旧闹钟且不挂新闹钟
+        val taskWithAlarm = taskWithoutAlarm.copy(remindAtMillis = now + 3600_000L, version = 2)
+        val resDisabled = TaskUpdateEngine.applyManualEdit(
+            old = taskWithAlarm,
+            newRemindAtMillis = null,
+            knownPlaces = emptyList(),
+            nowMillis = now
+        )
+        assertTrue(resDisabled.shouldCancelOldAlarm)
+        assertFalse(resDisabled.shouldScheduleNewAlarm)
+        assertNull(resDisabled.updatedTask.remindAtMillis)
+    }
 }

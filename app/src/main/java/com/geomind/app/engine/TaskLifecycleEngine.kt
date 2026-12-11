@@ -160,17 +160,22 @@ object TaskUpdateEngine {
         old: TaskEntity,
         proposal: ParsedProposalItem,
         knownPlaces: List<PlaceEntity>,
-        nowMillis: Long
+        nowMillis: Long,
+        overrideRemindAtMillis: Long? = null,
+        useOverrideRemindAt: Boolean = false
     ): TaskUpdateResult {
         val patch = proposal.patch
         val deadlineChanged = patch.deadlineMillis != null && patch.deadlineMillis != old.deadlineMillis
         val newDeadline = if (deadlineChanged) patch.deadlineMillis else old.deadlineMillis
 
-        // 只改教室不改时间时严格保留原 remindAtMillis；只有截止时间真的变更时才重算提醒时间
-        val newRemindAt = if (deadlineChanged) {
-            computeDefaultRemindAt(newDeadline, nowMillis)
-        } else {
-            old.remindAtMillis
+        // 闹钟默认可选：
+        // - 若用户在确认弹窗中显式设置了/关闭了闹钟（useOverrideRemindAt == true），以用户选择为准；
+        // - 否则仅在原事项原本已开启闹钟时保留或跟随新截止时间重算，未开闹钟的事项绝不擅自打开。
+        val newRemindAt = when {
+            useOverrideRemindAt -> overrideRemindAtMillis
+            old.remindAtMillis == null -> null
+            deadlineChanged -> computeDefaultRemindAt(newDeadline, nowMillis)
+            else -> old.remindAtMillis
         }
 
         val (newPlaceId, newPlaceKeyword, bindingCleared) = resolveUpdatedPlace(
