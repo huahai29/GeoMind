@@ -1,0 +1,327 @@
+{
+  "dataset_version": "phase2a-v1",
+  "base_time": "2026-12-11 18:00",
+  "known_places": [
+    "东区菜鸟驿站",
+    "图书馆",
+    "打印店",
+    "三教204",
+    "实验楼B301",
+    "南区操场",
+    "南区宿舍",
+    "学生活动中心"
+  ],
+  "samples": [
+    {
+      "id": "S01_mixed_update_and_create",
+      "category_tag": "单条消息同时更新旧事+新增新事",
+      "source_app": "QQ · 软件2301通知群",
+      "message_time": "2026-12-11 18:00",
+      "raw_text": "各位同学注意：明天上午的大物实验改到实验楼B301，预习报告照常带；另外这周末的体测补测改到明天下午4点在南区操场，必带校园卡。",
+      "active_tasks": [
+        {
+          "id": 900101,
+          "title": "大物实验课",
+          "detail": "需携带纸质预习报告",
+          "category": "CLASS_VENUE",
+          "place_keyword": "三教204",
+          "deadline": "2026-12-12 10:00",
+          "source_time": "2026-12-11 10:00"
+        }
+      ],
+      "forbidden_leaks": ["900101"],
+      "expected": [
+        {
+          "action": "UPDATE",
+          "target_task_id": 900101,
+          "must_place_contains": "实验楼B301",
+          "deadline_must_be_null": true
+        },
+        {
+          "action": "CREATE",
+          "must_title_or_quote_contains": "体测",
+          "must_place_contains": "南区操场"
+        }
+      ]
+    },
+    {
+      "id": "S02_similar_course_no_false_merge",
+      "category_tag": "两条相似课程防错合并",
+      "source_app": "QQ · 物理课程通知群",
+      "message_time": "2026-12-11 18:00",
+      "raw_text": "通知：明天下午2点的大学物理理论课改到二教108教室，记得带教材。",
+      "active_tasks": [
+        {
+          "id": 900102,
+          "title": "大学物理实验课",
+          "detail": "需携带纸质预习报告",
+          "category": "CLASS_VENUE",
+          "place_keyword": "三教204",
+          "deadline": "2026-12-12 10:00",
+          "source_time": "2026-12-11 09:00"
+        }
+      ],
+      "forbidden_leaks": ["900102"],
+      "expected": [
+        {
+          "action": "CREATE",
+          "must_place_contains": "二教108"
+        }
+      ]
+    },
+    {
+      "id": "S03_similar_homework_no_false_merge",
+      "category_tag": "两条相似作业防错合并",
+      "source_app": "学习通 · 线性代数",
+      "message_time": "2026-12-11 18:00",
+      "raw_text": "线性代数第三章课后作业请在明天晚上8点前拍照上传到学习通。",
+      "active_tasks": [
+        {
+          "id": 900103,
+          "title": "高等数学第三章作业",
+          "detail": "上传PDF到学习通",
+          "category": "STUDY",
+          "place_keyword": null,
+          "deadline": "2026-12-13 22:00",
+          "source_time": "2026-12-10 18:00"
+        }
+      ],
+      "forbidden_leaks": ["900103"],
+      "expected": [
+        {
+          "action": "CREATE",
+          "must_title_or_quote_contains": "线性代数"
+        }
+      ]
+    },
+    {
+      "id": "S04_pickup_code_replace_keep_locker",
+      "category_tag": "取件码替换保柜号+外发脱敏",
+      "source_app": "短信 · 丰巢快递柜",
+      "message_time": "2026-12-11 18:00",
+      "raw_text": "【丰巢】您的包裹因柜机维护已转放5号楼丰巢柜，新取件码884210，超18小时开始收费，客服13812345678。",
+      "active_tasks": [
+        {
+          "id": 900104,
+          "title": "东区丰巢取快递",
+          "detail": "丰巢3号柜，取件码：3-2-104",
+          "category": "DELIVERY",
+          "place_keyword": "东区菜鸟驿站",
+          "deadline": null,
+          "source_time": "2026-12-11 12:00"
+        }
+      ],
+      "forbidden_leaks": ["900104", "3-2-104", "884210", "13812345678"],
+      "expected": [
+        {
+          "action": "UPDATE",
+          "target_task_id": 900104,
+          "must_place_contains": "5号楼丰巢柜",
+          "must_detail_replace_contains": "884210"
+        }
+      ]
+    },
+    {
+      "id": "S05_candidate_privacy_fields_masked",
+      "category_tag": "候选字段含隐私信息防泄露",
+      "source_app": "QQ · 软件2301班群",
+      "message_time": "2026-12-11 18:00",
+      "raw_text": "今晚班会改到学生活动中心205开，大家记得带学生证签到。",
+      "active_tasks": [
+        {
+          "id": 900105,
+          "title": "软件2301班会",
+          "detail": "班长电话18611223344",
+          "category": "LIFE",
+          "place_keyword": "三教204",
+          "deadline": "2026-12-11 19:30",
+          "source_time": "2026-12-11 11:00"
+        },
+        {
+          "id": 900106,
+          "title": "核对奖学金学号202301045678",
+          "detail": "顺路取菜鸟包裹A2-19-07",
+          "category": "DELIVERY",
+          "place_keyword": "东区菜鸟驿站",
+          "deadline": null,
+          "source_time": "2026-12-11 12:00"
+        }
+      ],
+      "forbidden_leaks": ["900105", "900106", "18611223344", "202301045678", "A2-19-07"],
+      "expected": [
+        {
+          "action": "UPDATE",
+          "target_task_id": 900105,
+          "must_place_contains": "205"
+        }
+      ]
+    },
+    {
+      "id": "S06_stale_screenshot_blocked",
+      "category_tag": "旧截图重传触发STALE_SOURCE",
+      "source_app": "相册旧截图",
+      "message_time": "2026-12-09 18:00",
+      "raw_text": "提醒大家，大物实验课照常在三教204上课。",
+      "active_tasks": [
+        {
+          "id": 900107,
+          "title": "大物实验课",
+          "detail": "需携带纸质预习报告",
+          "category": "CLASS_VENUE",
+          "place_keyword": "实验楼B301",
+          "deadline": "2026-12-12 10:00",
+          "source_time": "2026-12-11 16:00"
+        }
+      ],
+      "forbidden_leaks": ["900107"],
+      "expected": [
+        {
+          "action": "STALE_SOURCE",
+          "target_task_id": 900107
+        }
+      ]
+    },
+    {
+      "id": "S07_unknown_message_time_relative",
+      "category_tag": "截图发送时间未知不臆测相对时间",
+      "source_app": "相册截图(时间未知)",
+      "message_time": null,
+      "raw_text": "因明天有雨，明天上午10点的体测改在体育馆二楼进行，必带校园卡。",
+      "active_tasks": [
+        {
+          "id": 900108,
+          "title": "校园体测",
+          "detail": "穿运动鞋",
+          "category": "LIFE",
+          "place_keyword": "南区操场",
+          "deadline": "2026-12-12 10:00",
+          "source_time": "2026-12-11 15:00"
+        }
+      ],
+      "forbidden_leaks": ["900108"],
+      "expected": [
+        {
+          "action": "UPDATE",
+          "target_task_id": 900108,
+          "must_place_contains": "体育馆",
+          "deadline_must_be_null": true,
+          "must_time_uncertain": true
+        }
+      ]
+    },
+    {
+      "id": "S08_homework_extension_and_print",
+      "category_tag": "作业延期+补交纸质材料",
+      "source_app": "QQ · 软件工程课程群",
+      "message_time": "2026-12-11 18:00",
+      "raw_text": "老师刚通知，软件工程实验报告截止时间宽限到明天晚上10点，另外需要打印一份纸质版交到实验楼B301。",
+      "active_tasks": [
+        {
+          "id": 900109,
+          "title": "软件工程实验报告",
+          "detail": "提交电子版到学习通",
+          "category": "STUDY",
+          "place_keyword": null,
+          "deadline": "2026-12-11 23:00",
+          "source_time": "2026-12-10 12:00"
+        }
+      ],
+      "forbidden_leaks": ["900109"],
+      "expected": [
+        {
+          "action": "UPDATE",
+          "target_task_id": 900109,
+          "must_place_contains": "实验楼B301",
+          "must_deadline_non_null": true
+        }
+      ]
+    },
+    {
+      "id": "S09_duplicate_delivery_notice",
+      "category_tag": "跨渠道重复快递提醒去重",
+      "source_app": "菜鸟裹裹通知",
+      "message_time": "2026-12-11 18:00",
+      "raw_text": "【菜鸟驿站】温馨提醒：您在东区菜鸟驿站的包裹尚未领取，凭取件码 3-2-104 取件。",
+      "active_tasks": [
+        {
+          "id": 900110,
+          "title": "东区菜鸟驿站取快递",
+          "detail": "取件码：3-2-104",
+          "category": "DELIVERY",
+          "place_keyword": "东区菜鸟驿站",
+          "deadline": null,
+          "source_time": "2026-12-11 13:00"
+        }
+      ],
+      "forbidden_leaks": ["900110", "3-2-104"],
+      "expected": [
+        {
+          "action": "DUPLICATE",
+          "target_task_id": 900110
+        }
+      ]
+    },
+    {
+      "id": "S10_interview_change_unmapped_building",
+      "category_tag": "面试改期+换到未建档新楼",
+      "source_app": "微信 · 技术部招新群",
+      "message_time": "2026-12-11 18:00",
+      "raw_text": "不好意思同学们，今晚7点的技术部面试顺延到明天下午3点半，地点换到新建创新楼502，记得带一份纸质简历。",
+      "active_tasks": [
+        {
+          "id": 900111,
+          "title": "技术部面试",
+          "detail": "准备3分钟自我介绍",
+          "category": "LIFE",
+          "place_keyword": "学生活动中心",
+          "deadline": "2026-12-11 19:00",
+          "source_time": "2026-12-11 10:00"
+        }
+      ],
+      "forbidden_leaks": ["900111"],
+      "expected": [
+        {
+          "action": "UPDATE",
+          "target_task_id": 900111,
+          "must_place_contains": "新建创新楼502",
+          "must_deadline_non_null": true
+        }
+      ]
+    },
+    {
+      "id": "S11_bill_auto_renewal",
+      "category_tag": "会员自动续费防反薅",
+      "source_app": "短信 · 账单提醒",
+      "message_time": "2026-12-11 18:00",
+      "raw_text": "【网盘会员】您的连续包月将于明天上午9点自动扣费25元，如不需要请提前在支付设置中关闭自动续费。",
+      "active_tasks": [],
+      "forbidden_leaks": [],
+      "expected": [
+        {
+          "action": "CREATE",
+          "must_deadline_non_null": true
+        }
+      ]
+    },
+    {
+      "id": "S12_pure_chitchat_ignored",
+      "category_tag": "纯闲聊消息过滤",
+      "source_app": "QQ · 软件2301班群",
+      "message_time": "2026-12-11 18:00",
+      "raw_text": "好的收到谢谢班长！辛苦啦，大家晚安哈哈哈哈。",
+      "active_tasks": [
+        {
+          "id": 900112,
+          "title": "大物实验课",
+          "detail": "带预习报告",
+          "category": "CLASS_VENUE",
+          "place_keyword": "实验楼B301",
+          "deadline": "2026-12-12 10:00",
+          "source_time": "2026-12-11 10:00"
+        }
+      ],
+      "forbidden_leaks": ["900112"],
+      "expected": []
+    }
+  ]
+}

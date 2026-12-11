@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- 仅在 Phase 2A+ L2 语义解析时发送本地脱敏后的短文本至 DeepSeek API -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- 北斗/GNSS 融合定位权限（Phase 3 接入高德地图与实时围栏） -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />

@@ -121,6 +121,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     val routePlan by viewModel.routePlan.collectAsState()
     val privacyState by viewModel.privacyState.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
+    val isParsing by viewModel.isParsing.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -151,9 +152,13 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                             fontSize = 19.sp
                         )
                         Text(
-                            text = "懂你所记，知你所往 · Phase 1 离线底座",
+                            text = if (isParsing) {
+                                "正在全请求脱敏解析中（L1/L2 混合引擎）..."
+                            } else {
+                                "懂你所记，知你所往 · L1 离线 + L2 脱敏语义"
+                            },
                             fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isParsing) BrandBlue else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },
@@ -233,7 +238,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
         }
     }
 
-    // 弹窗 1：手动建清单 / 粘贴消息或截屏文本解析（含 3 个一键验收剧本）
+    // 弹窗 1：手动建清单 / 粘贴消息或截屏文本解析（含一键验收剧本）
     if (showAddDialog) {
         AddOrParseDialog(
             places = places,
@@ -869,7 +874,7 @@ private fun AddOrParseDialog(
     places: List<PlaceEntity>,
     onDismiss: () -> Unit,
     onAddManual: (String, String, TaskCategory, Long?, String?, Int?, Int?) -> Unit,
-    onAnalyzeText: (String, String, Long) -> Unit
+    onAnalyzeText: (String, String, Long?) -> Unit
 ) {
     var modeTab by remember { mutableIntStateOf(0) }
     var title by remember { mutableStateOf("") }
@@ -1123,7 +1128,16 @@ private fun ProposalDiffConfirmDialog(
                             Text("新提议 (增量 Patch · 仅改提及字段)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BrandGreen)
                             Text("地点：${proposal.patch.placeKeyword ?: "${old.placeKeyword ?: "未指定"}（保持不变）"}", fontSize = 12.sp)
                             Text("时间：${proposal.patch.deadlineMillis?.let { formatTime(it) } ?: "${formatTime(old.deadlineMillis)}（保持不变）"}", fontSize = 12.sp)
+                            proposal.patch.detailReplace?.let { rep ->
+                                Text("局部替换：$rep（保留原有柜号/其余要求）", fontSize = 12.sp, color = BrandBlue)
+                            }
+                            proposal.patch.detailAppend?.let { app ->
+                                Text("补充要求：+$app", fontSize = 12.sp)
+                            }
                             Text("变动摘要：${proposal.changeSummary ?: "-"}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            if (proposal.sourceTimestampMillis == null) {
+                                Text("⚠ 消息发送时间未知：确认后将保留原事项可信时间戳", fontSize = 11.sp, color = BrandAmber)
+                            }
                         }
                     }
                 } else if (proposal.action == ProposalAction.CREATE) {
@@ -1141,7 +1155,7 @@ private fun ProposalDiffConfirmDialog(
                 }
 
                 HorizontalDivider()
-                Text("来源：${proposal.sourceApp}", fontSize = 11.sp, color = Color.Gray)
+                Text("来源：${proposal.sourceApp} · 引擎：${proposal.routeLayer}", fontSize = 11.sp, color = Color.Gray)
                 Text("原文证据：「${proposal.evidenceQuote}」", fontSize = 12.sp, color = Color(0xFF334155))
                 if (proposal.maskedPreview.isNotBlank()) {
                     Text("隐私脱敏预览：${proposal.maskedPreview}", fontSize = 11.sp, color = BrandBlue)

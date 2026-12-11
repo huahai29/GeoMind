@@ -3,6 +3,7 @@ package com.geomind.app.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.geomind.app.BuildConfig
 import com.geomind.app.GeoMindApplication
 import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.data.entity.PlaceEntity
@@ -11,7 +12,10 @@ import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskRevisionEntity
 import com.geomind.app.data.entity.UserFeedbackAction
+import com.geomind.app.engine.DeepSeekConfig
+import com.geomind.app.engine.DeepSeekL2Parser
 import com.geomind.app.engine.GeoPoint
+import com.geomind.app.engine.HybridTaskParseRouter
 import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.PrivacyMasker
@@ -20,6 +24,7 @@ import com.geomind.app.engine.RouteDetourEngine
 import com.geomind.app.engine.RoutePlanResult
 import com.geomind.app.engine.TaskUpdateEngine
 import com.geomind.app.service.TaskReminderScheduler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -50,6 +56,14 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
 
     private val masker = PrivacyMasker()
     private val localParser = LocalTaskParser(masker)
+    private val deepSeekConfig = DeepSeekConfig(
+        apiKey = BuildConfig.DEEPSEEK_API_KEY,
+        model = BuildConfig.DEEPSEEK_MODEL
+    )
+    private val hybridRouter = HybridTaskParseRouter(
+        localParser = localParser,
+        l2Parser = if (deepSeekConfig.isConfigured) DeepSeekL2Parser(deepSeekConfig, masker) else null
+    )
     private val routeEngine = RouteDetourEngine()
 
     val tasks: StateFlow<List<TaskEntity>> = taskDao.observeAllTasks()
@@ -120,6 +134,9 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _isParsing = MutableStateFlow(false)
+    val isParsing: StateFlow<Boolean> = _isParsing.asStateFlow()
 
     init {
         seedCampusDemoDataIfNeeded()
@@ -388,7 +405,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * 解析导入的文本或截屏（支持自定义消息产生时间以验收“防旧截图倒覆盖”守卫）
+     * 解析导入的文本或截屏（支持 L1 本地正则 + 全请求脱敏 L2 DeepSeek 自动分层路由与降级）
      */
     fun analyzeIncomingText(
         rawText: String,
@@ -396,19 +413,30 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         messageTimestampMillis: Long? = System.currentTimeMillis()
     ) {
         viewModelScope.launch {
-            val active = taskDao.getActiveTasks()
-            val allPlaces = placeDao.getAllPlaces()
-            val proposals = localParser.parse(
-                rawText = rawText,
-                sourceApp = sourceApp,
-                messageTimestampMillis = messageTimestampMillis,
-                activeTasks = active,
-                knownPlaces = allPlaces
-            )
-            if (proposals.isEmpty()) {
-                _toastMessage.value = "L1 离线正则未命中固定格式（Phase 2 接入 DeepSeek L2 后将处理复杂口语）"
-            } else {
-                _pendingProposals.value = proposals
+            _isParsing.value = true
+            try {
+                val active = taskDao.getActiveTasks()
+                val allPlaces = placeDao.getAllPlaces()
+                val result = withContext(Dispatchers.IO) {
+                    hybridRouter.parse(
+                        rawText = rawText,
+                        sourceApp = sourceApp,
+                        messageTimestampMillis = messageTimestampMillis,
+                        activeTasks = active,
+                        knownPlaces = allPlaces
+                    )
+                }
+                if (result.proposals.isEmpty()) {
+                    _toastMessage.value = result.fallbackReason
+                        ?: "未识别到可执行的日程或变更事项（已过滤闲聊）"
+                } else {
+                    _pendingProposals.value = result.proposals
+                    if (result.fallbackReason != null) {
+                        _toastMessage.value = "L2 暂不可用，已自动降级为 L1 本地解析"
+                    }
+                }
+            } finally {
+                _isParsing.value = false
             }
         }
     }

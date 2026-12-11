@@ -1,0 +1,361 @@
+package com.geomind.app.engine
+
+import com.geomind.app.data.entity.PlaceEntity
+import com.geomind.app.data.entity.TaskCategory
+import com.geomind.app.data.entity.TaskEntity
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+data class DeepSeekConfig(
+    val apiKey: String,
+    val model: String = "deepseek-chat",
+    val endpointUrl: String = DEFAULT_ENDPOINT,
+    val timeoutSeconds: Long = 20L
+) {
+    val isConfigured: Boolean
+        get() = apiKey.isNotBlank()
+
+    companion object {
+        const val DEFAULT_ENDPOINT = "https://api.deepseek.com/chat/completions"
+    }
+}
+
+/**
+ * DeepSeek L2 语义解析器（严格遵守 DESIGN.md v2.3 第 5 节协议）：
+ * 1. 全请求统一脱敏：新消息 + 最多 6 条候选事项全字段脱敏 + 临时编号 T1..Tn；
+ * 2. 逐条 Item 增量 Patch：一条消息可拆多条 CREATE/UPDATE/DUPLICATE，UPDATE 仅填明确改动字段；
+ * 3. detail_replace 局部替换旧取件码保柜号，detail_append 用于追加要求；
+ * 4. 截图时间与消息时间解耦：messageTimestampMillis == null 时传 null，禁止臆测相对时间；
+ * 5. 本地三道硬防错守卫：强制 STALE_SOURCE 单调时间拦截、未知时间兜底、无效目标保护。
+ */
+class DeepSeekL2Parser(
+    private val config: DeepSeekConfig,
+    private val masker: PrivacyMasker = PrivacyMasker(),
+    private val client: OkHttpClient = defaultHttpClient(config.timeoutSeconds)
+) {
+
+    @Throws(IOException::class)
+    fun parse(
+        rawText: String,
+        sourceApp: String,
+        messageTimestampMillis: Long?,
+        activeTasks: List<TaskEntity>,
+        knownPlaces: List<PlaceEntity>
+    ): List<ParsedProposalItem> {
+        if (!config.isConfigured) {
+            throw IOException("DeepSeek API Key 未配置")
+        }
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return emptyList()
+
+        val bundle = masker.buildMaskedBundle(trimmed, activeTasks)
+        val requestJson = buildChatCompletionsRequestBody(
+            bundle = bundle,
+            sourceApp = sourceApp,
+            messageTimestampMillis = messageTimestampMillis,
+            knownPlaces = knownPlaces
+        )
+
+        val request = Request.Builder()
+            .url(config.endpointUrl)
+            .header("Authorization", "Bearer ${config.apiKey}")
+            .header("Content-Type", "application/json")
+            .post(requestJson.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val responseBodyText = client.newCall(request).execute().use { response ->
+            val bodyStr = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IOException("DeepSeek HTTP ${response.code}: ${bodyStr.take(240)}")
+            }
+            bodyStr
+        }
+
+        val contentJson = extractAssistantContentJson(responseBodyText)
+        return parseModelItems(
+            contentJson = contentJson,
+            bundle = bundle,
+            sourceApp = sourceApp,
+            messageTimestampMillis = messageTimestampMillis
+        )
+    }
+
+    internal fun buildChatCompletionsRequestBody(
+        bundle: PrivacyMasker.MaskedRequestBundle,
+        sourceApp: String,
+        messageTimestampMillis: Long?,
+        knownPlaces: List<PlaceEntity>
+    ): JSONObject {
+        val userPayload = JSONObject().apply {
+            put("source_app", sourceApp)
+            if (messageTimestampMillis != null) {
+                put("message_time", formatDateTimeWithWeekday(messageTimestampMillis))
+            } else {
+                put("message_time", JSONObject.NULL)
+            }
+            put("known_places", JSONArray(knownPlaces.map { it.name }))
+
+            val candidateArray = JSONArray()
+            for (c in bundle.candidates) {
+                candidateArray.put(
+                    JSONObject().apply {
+                        put("temp_id", c.tempId)
+                        put("title", c.maskedTitle)
+                        put("detail", c.maskedDetail)
+                        put("category", c.category.name)
+                        if (c.maskedPlace != null) {
+                            put("place", c.maskedPlace)
+                        } else {
+                            put("place", JSONObject.NULL)
+                        }
+                        if (c.deadlineMillis != null) {
+                            put("deadline", formatDateTime(c.deadlineMillis))
+                        } else {
+                            put("deadline", JSONObject.NULL)
+                        }
+                    }
+                )
+            }
+            put("candidate_tasks", candidateArray)
+            put("masked_text", bundle.maskedText)
+        }
+
+        val messages = JSONArray().apply {
+            put(
+                JSONObject().apply {
+                    put("role", "system")
+                    put("content", SYSTEM_PROMPT)
+                }
+            )
+            put(
+                JSONObject().apply {
+                    put("role", "user")
+                    put("content", userPayload.toString())
+                }
+            )
+        }
+
+        return JSONObject().apply {
+            put("model", config.model)
+            put("temperature", 0.1)
+            put("response_format", JSONObject().put("type", "json_object"))
+            put("messages", messages)
+        }
+    }
+
+    private fun extractAssistantContentJson(responseBodyText: String): JSONObject {
+        val root = JSONObject(responseBodyText)
+        val choices = root.optJSONArray("choices")
+            ?: throw IOException("DeepSeek 响应缺少 choices 字段")
+        if (choices.length() == 0) {
+            throw IOException("DeepSeek 响应 choices 为空")
+        }
+        val content = choices.getJSONObject(0)
+            .getJSONObject("message")
+            .getString("content")
+            .trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        return JSONObject(content)
+    }
+
+    private fun parseModelItems(
+        contentJson: JSONObject,
+        bundle: PrivacyMasker.MaskedRequestBundle,
+        sourceApp: String,
+        messageTimestampMillis: Long?
+    ): List<ParsedProposalItem> {
+        val itemsArr = contentJson.optJSONArray("items") ?: return emptyList()
+        val session = bundle.session
+        val results = mutableListOf<ParsedProposalItem>()
+
+        for (i in 0 until itemsArr.length()) {
+            val obj = itemsArr.optJSONObject(i) ?: continue
+            val rawAction = obj.optString("action", "IGNORE").uppercase(Locale.ROOT)
+            val parsedAction = when (rawAction) {
+                "CREATE" -> ProposalAction.CREATE
+                "UPDATE" -> ProposalAction.UPDATE
+                "DUPLICATE" -> ProposalAction.DUPLICATE
+                else -> ProposalAction.IGNORE
+            }
+            if (parsedAction == ProposalAction.IGNORE) continue
+
+            val targetTempId = obj.optNullableString("target_temp_id")
+            val targetTask = session.resolveTask(targetTempId)
+
+            // 防错守卫 1：UPDATE / DUPLICATE 必须能映射回候选事项
+            if ((parsedAction == ProposalAction.UPDATE || parsedAction == ProposalAction.DUPLICATE) && targetTask == null) {
+                continue
+            }
+
+            val rawQuote = obj.optNullableString("evidence_quote") ?: bundle.maskedText
+            val restoredQuote = session.restore(rawQuote)
+            val maskedPreview = rawQuote
+
+            // 防错守卫 2：时间戳单调保护（仅当新消息具有可信发送时间且早于已确认版本时强制拦截为 STALE_SOURCE）
+            if (targetTask != null &&
+                messageTimestampMillis != null &&
+                messageTimestampMillis < targetTask.sourceTimestampMillis
+            ) {
+                results.add(
+                    ParsedProposalItem(
+                        action = ProposalAction.STALE_SOURCE,
+                        targetTask = targetTask,
+                        patch = TaskPatch(),
+                        timeUncertain = false,
+                        changeSummary = "检测到旧时间戳消息（早于当前已确认版本），已自动拦截防止倒覆盖",
+                        evidenceQuote = restoredQuote,
+                        sourceApp = sourceApp,
+                        sourceTimestampMillis = messageTimestampMillis,
+                        routeLayer = ROUTE_LAYER_L2,
+                        maskedPreview = maskedPreview
+                    )
+                )
+                continue
+            }
+
+            val patchObj = obj.optJSONObject("patch") ?: JSONObject()
+            val title = session.restoreNullable(patchObj.optNullableString("title"))
+            val detailAppend = session.restoreNullable(patchObj.optNullableString("detail_append"))
+            val detailReplace = session.restoreNullable(patchObj.optNullableString("detail_replace"))
+            val placeKeyword = session.restoreNullable(patchObj.optNullableString("place_keyword"))
+            val category = patchObj.optNullableString("category")?.let { catName ->
+                runCatching { TaskCategory.valueOf(catName.uppercase(Locale.ROOT)) }.getOrNull()
+            }
+
+            val deadlineStr = patchObj.optNullableString("deadline")
+            var deadlineMillis = parseDateTimeMillis(deadlineStr)
+            var timeUncertain = obj.optBoolean("time_uncertain", false)
+
+            // 防错守卫 3：消息发送时间未知时，若原文仅含相对日期（不含明确年月日/月日），禁止采信模型臆测的日期
+            if (messageTimestampMillis == null && deadlineMillis != null && !EXPLICIT_DATE_REGEX.containsMatchIn(restoredQuote)) {
+                deadlineMillis = null
+                timeUncertain = true
+            }
+            if (messageTimestampMillis == null && RELATIVE_DATE_HINT_REGEX.containsMatchIn(restoredQuote)) {
+                timeUncertain = true
+            }
+
+            val changeSummary = session.restoreNullable(obj.optNullableString("change_summary"))
+
+            val finalAction = if (parsedAction == ProposalAction.UPDATE &&
+                title == null &&
+                detailAppend == null &&
+                detailReplace == null &&
+                deadlineMillis == null &&
+                placeKeyword == null
+            ) {
+                ProposalAction.DUPLICATE
+            } else {
+                parsedAction
+            }
+
+            results.add(
+                ParsedProposalItem(
+                    action = finalAction,
+                    targetTask = targetTask,
+                    patch = TaskPatch(
+                        title = title,
+                        detailAppend = detailAppend,
+                        detailReplace = detailReplace,
+                        category = category,
+                        deadlineMillis = deadlineMillis,
+                        placeKeyword = placeKeyword
+                    ),
+                    timeUncertain = timeUncertain,
+                    changeSummary = changeSummary,
+                    evidenceQuote = restoredQuote,
+                    sourceApp = sourceApp,
+                    sourceTimestampMillis = messageTimestampMillis,
+                    routeLayer = ROUTE_LAYER_L2,
+                    maskedPreview = maskedPreview
+                )
+            )
+        }
+        return results
+    }
+
+    private fun JSONObject.optNullableString(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        val v = optString(key, "").trim()
+        return if (v.isEmpty() || v.equals("null", ignoreCase = true)) null else v
+    }
+
+    private fun formatDateTime(millis: Long): String =
+        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(millis))
+
+    private fun formatDateTimeWithWeekday(millis: Long): String =
+        SimpleDateFormat("yyyy-MM-dd HH:mm (EEE)", Locale.CHINA).format(Date(millis))
+
+    private fun parseDateTimeMillis(text: String?): Long? {
+        if (text.isNullOrBlank()) return null
+        val patterns = listOf("yyyy-MM-dd HH:mm", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm:ss")
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                SimpleDateFormat(pattern, Locale.CHINA).apply { isLenient = false }.parse(text.trim())?.time
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+
+    companion object {
+        const val ROUTE_LAYER_L2 = "L2_DEEPSEEK"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val EXPLICIT_DATE_REGEX = Regex("""(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}|\d{1,2}月\d{1,2}[日号])""")
+        private val RELATIVE_DATE_HINT_REGEX = Regex("""今天|明天|明早|明晚|后天|本周|这周|下周|今晚|明上午""")
+
+        fun defaultHttpClient(timeoutSeconds: Long = 20L): OkHttpClient =
+            OkHttpClient.Builder()
+                .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                .build()
+
+        private val SYSTEM_PROMPT = """
+你是校园个人事务助手「知途 GeoMind」的增量变更解析引擎。你的任务是将用户收到的脱敏校园通知/快递/账单短文本，与本地初筛的已有未完成候选事项列表（使用临时编号 T1..Tn）进行比对，输出严格 JSON 对象：{"items": [...]}。
+
+必须严格遵守以下规则：
+1. 【多事项拆分】一条群消息可能同时包含“修改已有事项”和“新增另一件事”，请拆成多条独立 item，每条 item 独立决定 action（CREATE / UPDATE / DUPLICATE / IGNORE）。
+2. 【严格防错合并】只有当新消息明确指向某条候选事项（同一门课/同一件快递/同一场活动）时，才使用 UPDATE 或 DUPLICATE 并填 target_temp_id（如 "T1"）。两门相似但不同的课（例如“大学物理实验课”与“大学物理理论课”，“高等数学作业”与“线性代数作业”）绝不能合并，应新建 CREATE。
+3. 【增量 Patch，保留未提及字段】当 action 为 UPDATE 时，patch 中只填写本次消息明确改动的字段；本次消息未提及或声明“照常/不变”的字段一律返回 null，绝不覆写原值。
+4. 【detail_replace 与 detail_append 区分】
+   - 换柜/改取件码等需要替换旧值的场景，把新值放入 detail_replace（例如 "取件码：<CODE_2>"），不要把旧码拼在后面；
+   - 新增携带物品/补充要求/超时预警等追加信息，放入 detail_append（例如 "必带校园卡"、"超时收费预警"）。
+5. 【严格保留脱敏占位符】输入中的 <PHONE_1>、<CODE_1>、<ID_1> 等脱敏占位符必须原样保留在输出对应字段中，不要改写或猜测真实值。
+6. 【时间锚定与未知时间兜底】
+   - 若 message_time 非 null 且原文有具体钟点（如“明天上午9点”→次日 09:00、“明天下午3点半”→次日 15:30、“明天晚上10点”→次日 22:00），严格以 message_time 为基准计算并输出 deadline 格式 "yyyy-MM-dd HH:mm"；
+   - 仅当原文没有具体钟点（如只说“明天上午”“这周末”），或 message_time 为 null（消息发送时间未知）且原文只有相对日期时，绝不瞎编时刻：deadline 必须返回 null，且 time_uncertain 设为 true。
+7. 【分类枚举】CREATE 时 category 仅限：CLASS_VENUE（调课/教室/实验楼）、DELIVERY（快递/驿站/丰巢）、STUDY（作业/报告/考试DDL）、BILL（会员自动续费/账单）、LIFE（体测/面试/班会/讲座/日常）。
+8. 【闲聊过滤】纯闲聊、表情、无行动项的通知返回 {"items": []}。
+
+每条 item 的固定 JSON 结构：
+{
+  "action": "CREATE | UPDATE | DUPLICATE | IGNORE",
+  "target_temp_id": "T1 或 null",
+  "patch": {
+    "title": "字符串或 null",
+    "detail_append": "字符串或 null",
+    "detail_replace": "字符串或 null",
+    "category": "CLASS_VENUE | DELIVERY | STUDY | BILL | LIFE 或 null",
+    "deadline": "yyyy-MM-dd HH:mm 或 null",
+    "place_keyword": "字符串或 null"
+  },
+  "time_uncertain": false,
+  "change_summary": "一句话变更/去重摘要或 null",
+  "evidence_quote": "触发该条目的原文片段（保留占位符）"
+}
+""".trimIndent()
+    }
+}

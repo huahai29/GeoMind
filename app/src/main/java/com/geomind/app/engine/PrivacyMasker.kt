@@ -1,15 +1,16 @@
 package com.geomind.app.engine
 
+import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 
 /**
- * 全请求统一隐私脱敏网关（DESIGN.md v2.1 核心隐私工程）
+ * 全请求统一隐私脱敏网关（DESIGN.md v2.3 核心隐私工程）
  *
  * 原则：
  * 1. 先在本地初筛最多 6 条相关候选事项，绝不把全库发送上云；
  * 2. 使用同一份 MaskSession 映射表，对本次解析的新消息文本与候选事项的
- *    title / detail / placeKeyword 统一脱敏，并用临时编号 T1..Tn 替代真实数据库 ID；
- * 3. 解析返回后在本地通过 restore() 无损还原真实取件码/手机号/目标 ID。
+ *    title / detail / placeKeyword 全部字段统一脱敏，并用临时编号 T1..Tn 替代真实数据库 ID；
+ * 3. 解析返回后在本地通过 restore() 无损还原真实取件码/手机号/长编号与目标 ID。
  */
 class PrivacyMasker {
 
@@ -18,6 +19,7 @@ class PrivacyMasker {
         val maskedTitle: String,
         val maskedDetail: String,
         val maskedPlace: String?,
+        val category: TaskCategory,
         val deadlineMillis: Long?
     )
 
@@ -31,6 +33,7 @@ class PrivacyMasker {
         private val tokenToOriginal = LinkedHashMap<String, String>()
         private val originalToToken = LinkedHashMap<String, String>()
         private val tempIdToTaskId = LinkedHashMap<String, Long>()
+        private val tempIdToTask = LinkedHashMap<String, TaskEntity>()
 
         private var phoneCount = 0
         private var codeCount = 0
@@ -42,24 +45,31 @@ class PrivacyMasker {
             out = PHONE_REGEX.replace(out) { m ->
                 getOrCreateToken(m.value, "PHONE") { ++phoneCount }
             }
-            // 2. 快递取件码脱敏（如 3-2-104、A2-18、884210）
-            out = PICKUP_CODE_REGEX.replace(out) { m ->
-                val code = m.groupValues[2]
+            // 2. 带前缀的快递取件码/取货码/新码脱敏（如 取件码：3-2-104、新码884210、凭 662918）
+            out = PREFIXED_PICKUP_CODE_REGEX.replace(out) { m ->
                 val prefix = m.groupValues[1]
+                val code = m.groupValues[2]
                 prefix + getOrCreateToken(code, "CODE") { ++codeCount }
             }
-            // 3. 学号/证件长数字脱敏（10~18位连续数字）
+            // 3. 无前缀的三段式货架取件码脱敏（如 3-2-104、A2-19-07）
+            out = STANDALONE_HYPHEN_CODE_REGEX.replace(out) { m ->
+                getOrCreateToken(m.value, "CODE") { ++codeCount }
+            }
+            // 4. 学号/证件/运单长数字脱敏（10~18位连续数字）
             out = LONG_ID_REGEX.replace(out) { m ->
                 getOrCreateToken(m.value, "ID") { ++cardCount }
             }
             return out
         }
 
-        fun registerTaskMapping(tempId: String, realTaskId: Long) {
-            tempIdToTaskId[tempId] = realTaskId
+        fun registerTaskMapping(tempId: String, task: TaskEntity) {
+            tempIdToTaskId[tempId] = task.id
+            tempIdToTask[tempId] = task
         }
 
         fun resolveTaskId(tempId: String?): Long? = tempId?.let { tempIdToTaskId[it] }
+
+        fun resolveTask(tempId: String?): TaskEntity? = tempId?.let { tempIdToTask[it] }
 
         fun restore(masked: String): String {
             var out = masked
@@ -68,6 +78,8 @@ class PrivacyMasker {
             }
             return out
         }
+
+        fun restoreNullable(masked: String?): String? = masked?.let { restore(it) }
 
         fun maskedSummaryCount(): Int = tokenToOriginal.size
 
@@ -94,12 +106,13 @@ class PrivacyMasker {
         val maskedText = session.maskText(rawText)
         val maskedCandidates = selected.mapIndexed { index, task ->
             val tempId = "T${index + 1}"
-            session.registerTaskMapping(tempId, task.id)
+            session.registerTaskMapping(tempId, task)
             MaskedCandidate(
                 tempId = tempId,
                 maskedTitle = session.maskText(task.title),
                 maskedDetail = session.maskText(task.detail),
                 maskedPlace = task.placeKeyword?.let { session.maskText(it) },
+                category = task.category,
                 deadlineMillis = task.deadlineMillis
             )
         }
@@ -117,15 +130,19 @@ class PrivacyMasker {
     ): List<TaskEntity> {
         if (activeTasks.size <= limit) return activeTasks
         val lower = rawText.lowercase()
+        val isDeliveryMsg = DELIVERY_HINT.containsMatchIn(rawText)
         return activeTasks.sortedByDescending { task ->
             var score = 0
-            // 简单词元重叠打分，优先送出最可能发生变更/重复的候选事项
             task.title.windowed(size = 2, step = 1, partialWindows = false).forEach { bigram ->
                 if (lower.contains(bigram.lowercase())) score += 3
             }
             task.placeKeyword?.let { pk ->
-                if (lower.contains(pk.lowercase())) score += 2
+                if (lower.contains(pk.lowercase())) score += 4
+                pk.windowed(size = 2, step = 1, partialWindows = false).forEach { bg ->
+                    if (lower.contains(bg.lowercase())) score += 1
+                }
             }
+            if (isDeliveryMsg && task.category == TaskCategory.DELIVERY) score += 5
             if (task.deadlineMillis != null) score += 1
             score
         }.take(limit)
@@ -133,7 +150,13 @@ class PrivacyMasker {
 
     companion object {
         private val PHONE_REGEX = Regex("""(?<!\d)1[3-9]\d{9}(?!\d)""")
-        private val PICKUP_CODE_REGEX = Regex("""(取件码[为是：:\s]*|凭\s*)([A-Za-z0-9]{1,3}-[A-Za-z0-9]{1,3}-[A-Za-z0-9]{2,5}|\d{6,8})""")
+        private val PREFIXED_PICKUP_CODE_REGEX = Regex(
+            """((?:新?取件码|取货码|提货码|新码|验证码)[为是：:\s]*|凭\s*)([A-Za-z0-9]{1,3}-[A-Za-z0-9]{1,3}-[A-Za-z0-9]{2,5}|[A-Za-z]\d{1,2}-\d{2,5}|\d{6,8})"""
+        )
+        private val STANDALONE_HYPHEN_CODE_REGEX = Regex(
+            """(?<![A-Za-z0-9-])([A-Za-z]?\d{1,2}-\d{1,3}-\d{2,5})(?![A-Za-z0-9-])"""
+        )
         private val LONG_ID_REGEX = Regex("""(?<!\d)\d{10,18}(?!\d)""")
+        private val DELIVERY_HINT = Regex("""取件码|菜鸟|丰巢|驿站|快递|包裹|滞留|快递柜""")
     }
 }

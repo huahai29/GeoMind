@@ -1,9 +1,20 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
 }
+
+val secretsProps = Properties().apply {
+    val f = rootProject.file("secrets.properties")
+    if (f.exists()) {
+        f.inputStream().use { load(it) }
+    }
+}
+val deepSeekApiKey = (secretsProps.getProperty("DEEPSEEK_API_KEY") ?: "").trim()
+val deepSeekModel = (secretsProps.getProperty("DEEPSEEK_MODEL") ?: "deepseek-chat").trim().ifEmpty { "deepseek-chat" }
 
 android {
     namespace = "com.geomind.app"
@@ -14,8 +25,11 @@ android {
         applicationId = "com.geomind.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0-phase1"
+        versionCode = 2
+        versionName = "0.2.0-phase2a"
+
+        buildConfigField("String", "DEEPSEEK_API_KEY", "\"${deepSeekApiKey.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "DEEPSEEK_MODEL", "\"${deepSeekModel.replace("\"", "\\\"")}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -44,6 +58,19 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
+    }
+
+    testOptions {
+        unitTests.all {
+            it.systemProperty(
+                "runLiveDeepSeekEval",
+                System.getProperty("runLiveDeepSeekEval") ?: "false"
+            )
+            it.testLogging {
+                showStandardStreams = true
+            }
+        }
     }
 
     packaging {
@@ -79,8 +106,13 @@ dependencies {
     // Kotlin Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
-    // 单元测试
+    // 网络请求（Phase 2A DeepSeek L2 解析，仅发送本地脱敏后的短文本 JSON）
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // 单元测试 + MockWebServer（拦截实际序列化后的 HTTP 请求体做隐私断言）
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
