@@ -490,15 +490,22 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                         append("单次上限 ${OcrBatchLimitPolicy.MAX_BATCH_IMAGES} 张，已处理前 ${OcrBatchLimitPolicy.MAX_BATCH_IMAGES} 张；")
                     }
                     append("完成 ${ocrSummary.successCount}/${ocrSummary.items.size} 张端侧识字")
+                    if (ocrSummary.failedCount > 0) {
+                        val firstErr = ocrSummary.items.firstOrNull { it.errorMessage != null }?.errorMessage
+                        append("（${ocrSummary.failedCount} 张失败：${firstErr ?: "读取异常"}）")
+                    }
                     if (allProposals.isNotEmpty()) {
                         append("，提取 ${allProposals.size} 条待核对事项")
-                    } else {
+                    } else if (ocrSummary.failedCount == 0) {
                         append("，未发现可执行日程或变更")
                     }
                     if (anyFallback) {
                         append("（部分已自动降级L1）")
                     }
                 }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                _toastMessage.value = "批量截屏处理失败(${t.javaClass.simpleName})：${t.message ?: "请重试或改用真机测试"}"
             } finally {
                 _isParsing.value = false
                 _parsingStatusText.value = null

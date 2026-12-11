@@ -1,11 +1,14 @@
 package com.geomind.app.engine
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Calendar
 import kotlin.coroutines.resume
@@ -194,7 +197,31 @@ class ScreenshotOcrEngine {
             return BatchOcrSummary(emptyList(), limited.totalRequested, limited.truncatedCount, 0, 0, 0)
         }
 
-        val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+        val recognizer = try {
+            TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            val total = limited.accepted.size
+            val failedItems = limited.accepted.mapIndexed { idx, uri ->
+                SingleScreenshotOcrItem(
+                    indexOneBased = idx + 1,
+                    totalInBatch = total,
+                    uriString = uri.toString(),
+                    processed = null,
+                    elapsedMs = 0L,
+                    errorMessage = "离线中文OCR引擎初始化失败(${t.javaClass.simpleName}): ${t.message ?: "请检查设备架构或真机运行"}"
+                )
+            }
+            return BatchOcrSummary(
+                items = failedItems,
+                totalRequested = limited.totalRequested,
+                truncatedCount = limited.truncatedCount,
+                successCount = 0,
+                emptyCount = 0,
+                failedCount = total
+            )
+        }
+
         val results = mutableListOf<SingleScreenshotOcrItem>()
         var successCount = 0
         var emptyCount = 0
@@ -205,8 +232,14 @@ class ScreenshotOcrEngine {
             limited.accepted.forEachIndexed { idx, uri ->
                 onProgress(idx + 1, total)
                 val startNs = System.nanoTime()
+                var bitmap: Bitmap? = null
                 try {
-                    val image = InputImage.fromFilePath(context, uri)
+                    bitmap = decodeSampledBitmap(context, uri, maxSidePx = 1920)
+                    val image = if (bitmap != null) {
+                        InputImage.fromBitmap(bitmap, 0)
+                    } else {
+                        InputImage.fromFilePath(context, uri)
+                    }
                     val visionText = recognizer.recognizeSuspend(image)
                     val orderedLines = extractOrderedLines(visionText)
                     val processed = OcrChatTextProcessor.cleanAndExtract(orderedLines)
@@ -225,7 +258,8 @@ class ScreenshotOcrEngine {
                             elapsedMs = elapsedMs
                         )
                     )
-                } catch (e: Exception) {
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
                     failedCount++
                     val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
                     results.add(
@@ -235,13 +269,15 @@ class ScreenshotOcrEngine {
                             uriString = uri.toString(),
                             processed = null,
                             elapsedMs = elapsedMs,
-                            errorMessage = e.message ?: "图片读取或离线识字失败"
+                            errorMessage = "${t.javaClass.simpleName}: ${t.message ?: "图片读取或离线识字失败"}"
                         )
                     )
+                } finally {
+                    bitmap?.let { if (!it.isRecycled) it.recycle() }
                 }
             }
         } finally {
-            recognizer.close()
+            runCatching { recognizer.close() }
         }
 
         return BatchOcrSummary(
@@ -252,6 +288,32 @@ class ScreenshotOcrEngine {
             emptyCount = emptyCount,
             failedCount = failedCount
         )
+    }
+
+    /**
+     * 安全降采样解码，避免批量导入多张高清长截屏时在模拟器/中低端机触发 OOM 闪退
+     */
+    private fun decodeSampledBitmap(context: Context, uri: Uri, maxSidePx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        } ?: return null
+
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sampleSize = 1
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        while (maxDim / sampleSize > maxSidePx) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        }
     }
 
     private fun extractOrderedLines(visionText: Text): List<String> {
