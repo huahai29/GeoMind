@@ -7,7 +7,8 @@ plugins {
 
 android {
     namespace = "com.geomind.app"
-    compileSdk = 34
+    compileSdk = 35
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "com.geomind.app"

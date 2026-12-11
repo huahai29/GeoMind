@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -66,6 +67,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -78,11 +80,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskCategory
@@ -119,6 +124,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
 
     var currentTab by remember { mutableIntStateOf(0) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(toastMsg) {
@@ -199,12 +205,14 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     revisions = revisions,
                     formatTime = viewModel::formatTime,
                     onToggleComplete = viewModel::toggleTaskCompleted,
+                    onEdit = { editingTask = it },
                     onDelete = viewModel::deleteTask,
                     onOpenImport = { showAddDialog = true }
                 )
 
                 1 -> GeoRouteScreen(
-                    tasks = tasks.filter { !it.isCompleted && it.placeId != null },
+                    boundTasks = tasks.filter { !it.isCompleted && it.placeId != null },
+                    unboundPlaceTasks = tasks.filter { !it.isCompleted && it.placeId == null && !it.placeKeyword.isNullOrBlank() },
                     places = places,
                     selectedTaskIds = selectedTaskIds,
                     selectedDestId = selectedDestId,
@@ -218,6 +226,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     privacyState = privacyState,
                     logs = logs,
                     onUpdatePrivacy = viewModel::updatePrivacy,
+                    onRescheduleReminders = viewModel::rescheduleAllRemindersNow,
                     onClearAll = viewModel::clearAllLocalData
                 )
             }
@@ -229,13 +238,43 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
         AddOrParseDialog(
             places = places,
             onDismiss = { showAddDialog = false },
-            onAddManual = { title, detail, cat, placeId, hours ->
-                viewModel.addManualTask(title, detail, cat, placeId, hours)
+            onAddManual = { title, detail, cat, placeId, customPlace, hours, minutes ->
+                viewModel.addManualTask(
+                    title = title,
+                    detail = detail,
+                    category = cat,
+                    placeId = placeId,
+                    placeKeywordOverride = customPlace,
+                    deadlineHoursFromNow = hours,
+                    remindMinutesFromNow = minutes
+                )
                 showAddDialog = false
             },
             onAnalyzeText = { text, source, ts ->
                 viewModel.analyzeIncomingText(text, source, ts)
                 showAddDialog = false
+            }
+        )
+    }
+
+    // 弹窗 1.5：手动编辑事项（支持 Phase 1 锁屏验收：只改教室保留原提醒并重挂 / 分钟级改期 / 改到未建档楼）
+    editingTask?.let { target ->
+        EditTaskDialog(
+            task = target,
+            places = places,
+            formatTime = viewModel::formatTime,
+            onDismiss = { editingTask = null },
+            onSave = { title, detail, placeKw, explicitPlaceId, keepReminder, remindMins ->
+                viewModel.editTask(
+                    task = target,
+                    newTitle = title,
+                    newDetail = detail,
+                    newPlaceKeyword = placeKw,
+                    explicitPlaceId = explicitPlaceId,
+                    keepOriginalReminder = keepReminder,
+                    remindMinutesFromNow = remindMins
+                )
+                editingTask = null
             }
         )
     }
@@ -259,6 +298,7 @@ private fun TaskListScreen(
     revisions: List<TaskRevisionEntity>,
     formatTime: (Long?) -> String,
     onToggleComplete: (TaskEntity) -> Unit,
+    onEdit: (TaskEntity) -> Unit,
     onDelete: (TaskEntity) -> Unit,
     onOpenImport: () -> Unit
 ) {
@@ -337,6 +377,7 @@ private fun TaskListScreen(
                 task = task,
                 formatTime = formatTime,
                 onToggle = { onToggleComplete(task) },
+                onEdit = { onEdit(task) },
                 onDelete = { onDelete(task) }
             )
         }
@@ -380,6 +421,7 @@ private fun TaskCard(
     task: TaskEntity,
     formatTime: (Long?) -> String,
     onToggle: () -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     Card(
@@ -414,6 +456,9 @@ private fun TaskCard(
                         Text(text = task.detail, fontSize = 13.sp, color = Color(0xFF334155))
                     }
                 }
+                IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.Edit, contentDescription = "编辑/改期/改教室", tint = BrandBlue)
+                }
                 IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = Color(0xFF94A3B8))
                 }
@@ -425,10 +470,17 @@ private fun TaskCard(
             ) {
                 BadgePill(task.category.label, Color(0xFFF1F5F9), Color(0xFF475569))
                 task.placeKeyword?.let {
-                    BadgePill("📍 $it", BrandGreenSoft, BrandGreen)
+                    if (task.placeId != null) {
+                        BadgePill("📍 $it", BrandGreenSoft, BrandGreen)
+                    } else {
+                        BadgePill("📍 $it · 新地点待选点", BrandAmberSoft, BrandAmber)
+                    }
+                }
+                task.remindAtMillis?.takeIf { !task.isCompleted }?.let {
+                    BadgePill("🔔 提醒 ${formatTime(it)}", BrandBlueSoft, BrandBlue)
                 }
                 task.deadlineMillis?.let {
-                    BadgePill("⏰ ${formatTime(it)}", BrandAmberSoft, BrandAmber)
+                    BadgePill("⏰ 截止 ${formatTime(it)}", BrandAmberSoft, BrandAmber)
                 }
                 task.sourceApp?.let {
                     BadgePill("来源: $it", BrandBlueSoft, BrandBlue)
@@ -448,7 +500,8 @@ private fun TaskCard(
 
 @Composable
 private fun GeoRouteScreen(
-    tasks: List<TaskEntity>,
+    boundTasks: List<TaskEntity>,
+    unboundPlaceTasks: List<TaskEntity>,
     places: List<PlaceEntity>,
     selectedTaskIds: Set<Long>,
     selectedDestId: Long?,
@@ -462,7 +515,7 @@ private fun GeoRouteScreen(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. 路线汇总与绕行代价卡
+        // 1. 路线汇总与绕行代价卡（未接入步行路网前明确标明「估算」）
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
@@ -470,7 +523,7 @@ private fun GeoRouteScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "纯本地离线顺路路线规划（零 AI 滥用）",
+                        text = "纯本地离线顺路规划 · 直线曲折系数估算（未接步行路网）",
                         color = Color(0xFF93C5FD),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
@@ -482,16 +535,42 @@ private fun GeoRouteScreen(
                         fontSize = 15.sp
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text("总步行：${routePlan.totalDistanceMeters}m / 约 ${routePlan.totalWalkMinutes} 分钟", color = Color(0xFFE2E8F0), fontSize = 13.sp)
+                        Text("总步行估算：${routePlan.totalDistanceMeters}m / 约 ${routePlan.totalWalkMinutes} 分钟", color = Color(0xFFE2E8F0), fontSize = 13.sp)
                     }
                     routePlan.detourMinutes?.let { detour ->
                         val destName = routePlan.destination?.name ?: "下一站"
                         Text(
-                            text = "相对直接去「$destName」仅多绕行约 $detour 分钟 · ${if (routePlan.isAllFeasible) "时间充裕 ✓" else "部分地点接近闭馆 ⚠"}",
+                            text = "相对直接去「$destName」估算多绕行约 $detour 分钟 · ${if (routePlan.isAllFeasible) "时间充裕 ✓" else "部分地点接近闭馆 ⚠"}",
                             color = if (routePlan.isAllFeasible) Color(0xFF34D399) else Color(0xFFFBBF24),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
+                    }
+                }
+            }
+        }
+
+        // 未建档新地点提醒（地点改到未建档楼时已清除旧坐标，不再错误参与顺路排序）
+        if (unboundPlaceTasks.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = BrandAmberSoft),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "⚠ 以下 ${unboundPlaceTasks.size} 项待办为「新地点待选点」（已移出旧坐标）",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = BrandAmber
+                        )
+                        unboundPlaceTasks.forEach { t ->
+                            Text(
+                                text = "• ${t.title} → ${t.placeKeyword}（新地点待选点）",
+                                fontSize = 12.sp,
+                                color = Color(0xFF78350F)
+                            )
+                        }
                     }
                 }
             }
@@ -525,7 +604,7 @@ private fun GeoRouteScreen(
             Text("② 勾选本次出门想顺手办的待办（已选 ${selectedTaskIds.size} 项）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }
 
-        items(tasks, key = { it.id }) { task ->
+        items(boundTasks, key = { it.id }) { task ->
             val checked = task.id in selectedTaskIds
             Card(
                 colors = CardDefaults.cardColors(containerColor = if (checked) BrandBlueSoft.copy(alpha = 0.45f) else Color.White),
@@ -650,18 +729,43 @@ private fun PrivacyCenterScreen(
     privacyState: PrivacyToggleState,
     logs: List<CaptureLogEntity>,
     onUpdatePrivacy: ((PrivacyToggleState) -> PrivacyToggleState) -> Unit,
+    onRescheduleReminders: () -> Unit,
     onClearAll: () -> Unit
 ) {
     val context = LocalContext.current
-    val notifEnabled = remember {
-        NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var notifEnabled by remember {
+        mutableStateOf(
+            NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+        )
     }
-    val exactAlarmAllowed = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms()
-        } else {
-            true
+    var exactAlarmAllowed by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms()
+            } else {
+                true
+            }
+        )
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notifEnabled = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+                val nowExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms()
+                } else {
+                    true
+                }
+                if (nowExact != exactAlarmAllowed) {
+                    exactAlarmAllowed = nowExact
+                    onRescheduleReminders()
+                }
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LazyColumn(
@@ -764,14 +868,16 @@ private fun PrivacyCenterScreen(
 private fun AddOrParseDialog(
     places: List<PlaceEntity>,
     onDismiss: () -> Unit,
-    onAddManual: (String, String, TaskCategory, Long?, Int?) -> Unit,
+    onAddManual: (String, String, TaskCategory, Long?, String?, Int?, Int?) -> Unit,
     onAnalyzeText: (String, String, Long) -> Unit
 ) {
-    var modeTab by remember { mutableIntStateOf(1) } // 默认展示一键解析与变更测试
+    var modeTab by remember { mutableIntStateOf(0) }
     var title by remember { mutableStateOf("") }
     var detail by remember { mutableStateOf("") }
     var selectedPlaceId by remember { mutableStateOf(places.firstOrNull()?.id) }
-    var deadlineHours by remember { mutableStateOf("6") }
+    var customPlaceKeyword by remember { mutableStateOf("") }
+    var remindMinutes by remember { mutableStateOf("3") }
+    var deadlineHours by remember { mutableStateOf("") }
 
     var inputText by remember { mutableStateOf("") }
     var sourceName by remember { mutableStateOf("QQ · 软件2301通知群") }
@@ -790,16 +896,43 @@ private fun AddOrParseDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("事项标题") }, singleLine = true)
                     OutlinedTextField(value = detail, onValueChange = { detail = it }, label = { Text("备注（取件码/必带物品）") })
-                    OutlinedTextField(value = deadlineHours, onValueChange = { deadlineHours = it }, label = { Text("几小时后截止（留空不设闹钟）") }, singleLine = true)
-                    Text("绑定顺路地点：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(
+                        value = remindMinutes,
+                        onValueChange = { remindMinutes = it },
+                        label = { Text("几分钟后提醒（锁屏实测，如 3；留空按截止时间算）") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = deadlineHours,
+                        onValueChange = { deadlineHours = it },
+                        label = { Text("几小时后截止（可选）") },
+                        singleLine = true
+                    )
+                    Text("绑定顺路地点（或下方输入未建档新地点）：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = selectedPlaceId == null,
+                            onClick = { selectedPlaceId = null },
+                            label = { Text("不选/自定义", fontSize = 11.sp) }
+                        )
                         places.forEach { p ->
                             FilterChip(
                                 selected = selectedPlaceId == p.id,
-                                onClick = { selectedPlaceId = p.id },
+                                onClick = {
+                                    selectedPlaceId = p.id
+                                    customPlaceKeyword = ""
+                                },
                                 label = { Text(p.name, fontSize = 11.sp) }
                             )
                         }
+                    }
+                    if (selectedPlaceId == null) {
+                        OutlinedTextField(
+                            value = customPlaceKeyword,
+                            onValueChange = { customPlaceKeyword = it },
+                            label = { Text("自定义地点（未建档楼会标“新地点待选点”）") },
+                            singleLine = true
+                        )
                     }
                 }
             } else {
@@ -839,13 +972,106 @@ private fun AddOrParseDialog(
         confirmButton = {
             Button(onClick = {
                 if (modeTab == 0) {
-                    onAddManual(title, detail, TaskCategory.LIFE, selectedPlaceId, deadlineHours.toIntOrNull())
+                    onAddManual(
+                        title,
+                        detail,
+                        TaskCategory.LIFE,
+                        selectedPlaceId,
+                        customPlaceKeyword.takeIf { it.isNotBlank() },
+                        deadlineHours.toIntOrNull(),
+                        remindMinutes.toIntOrNull()
+                    )
                 } else {
                     val ts = if (simulateStaleOldMsg) System.currentTimeMillis() - 48L * 3600_000L else System.currentTimeMillis()
                     onAnalyzeText(inputText, sourceName, ts)
                 }
             }) {
                 Text(if (modeTab == 0) "保存并设提醒" else "开始本地解析")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+private fun EditTaskDialog(
+    task: TaskEntity,
+    places: List<PlaceEntity>,
+    formatTime: (Long?) -> String,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String?, Long?, Boolean, Int?) -> Unit
+) {
+    var title by remember(task.id) { mutableStateOf(task.title) }
+    var detail by remember(task.id) { mutableStateOf(task.detail) }
+    var placeKeyword by remember(task.id) { mutableStateOf(task.placeKeyword.orEmpty()) }
+    var selectedPlaceId by remember(task.id) { mutableStateOf(task.placeId) }
+    var keepOriginalReminder by remember(task.id) { mutableStateOf(true) }
+    var newRemindMinutes by remember(task.id) { mutableStateOf("5") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("编辑事项（当前 v${task.version}）", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("事项标题") }, singleLine = true)
+                OutlinedTextField(value = detail, onValueChange = { detail = it }, label = { Text("备注/必带物品") })
+                OutlinedTextField(
+                    value = placeKeyword,
+                    onValueChange = {
+                        placeKeyword = it
+                        selectedPlaceId = null
+                    },
+                    label = { Text("地点/教室（改未建档楼会清旧绑定）") },
+                    singleLine = true
+                )
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    places.forEach { p ->
+                        FilterChip(
+                            selected = selectedPlaceId == p.id,
+                            onClick = {
+                                selectedPlaceId = p.id
+                                placeKeyword = p.name
+                            },
+                            label = { Text(p.name, fontSize = 11.sp) }
+                        )
+                    }
+                }
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("保留原提醒时间（仅按新版本重挂）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("当前提醒：${formatTime(task.remindAtMillis)}", fontSize = 11.sp, color = Color.Gray)
+                    }
+                    Switch(checked = keepOriginalReminder, onCheckedChange = { keepOriginalReminder = it })
+                }
+                if (!keepOriginalReminder) {
+                    OutlinedTextField(
+                        value = newRemindMinutes,
+                        onValueChange = { newRemindMinutes = it },
+                        label = { Text("改期：几分钟后提醒（留空取消闹钟）") },
+                        singleLine = true
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                onSave(
+                    title,
+                    detail,
+                    placeKeyword.takeIf { it.isNotBlank() },
+                    selectedPlaceId,
+                    keepOriginalReminder,
+                    newRemindMinutes.toIntOrNull()
+                )
+            }) {
+                Text("保存并重挂闹钟")
             }
         },
         dismissButton = {

@@ -1,0 +1,377 @@
+package com.geomind.app.engine
+
+import com.geomind.app.data.entity.PlaceEntity
+import com.geomind.app.data.entity.TaskEntity
+
+/**
+ * 闹钟广播携带的预期元数据（用于投递前与 Room 实时状态比对）
+ */
+data class ScheduledReminderPayload(
+    val taskId: Long,
+    val expectedVersion: Int,
+    val expectedRemindAtMillis: Long,
+    val expectedRequestCode: Int
+)
+
+enum class ReminderDropReason {
+    TASK_DELETED,
+    TASK_COMPLETED,
+    VERSION_MISMATCH,
+    REMIND_TIME_MISMATCH,
+    REQUEST_CODE_MISMATCH
+}
+
+sealed interface ReminderDeliveryDecision {
+    /**
+     * 校验通过：通知标题、详情、地点一律来自 Room 当前最新记录（而非广播 Intent 旧副本）
+     */
+    data class Deliver(
+        val taskId: Long,
+        val title: String,
+        val detail: String,
+        val placeKeyword: String?,
+        val version: Int
+    ) : ReminderDeliveryDecision
+
+    data class Drop(val reason: ReminderDropReason) : ReminderDeliveryDecision
+}
+
+/**
+ * 闹钟投递前二次校验器（纯本地可单测）
+ * 防止改期、完成、删除后，已进入系统投递队列的旧闹钟误响。
+ */
+object ReminderDeliveryGuard {
+
+    fun evaluate(
+        payload: ScheduledReminderPayload,
+        currentTask: TaskEntity?
+    ): ReminderDeliveryDecision {
+        if (currentTask == null) {
+            return ReminderDeliveryDecision.Drop(ReminderDropReason.TASK_DELETED)
+        }
+        if (currentTask.isCompleted) {
+            return ReminderDeliveryDecision.Drop(ReminderDropReason.TASK_COMPLETED)
+        }
+        if (currentTask.version != payload.expectedVersion) {
+            return ReminderDeliveryDecision.Drop(ReminderDropReason.VERSION_MISMATCH)
+        }
+        if (currentTask.remindAtMillis != payload.expectedRemindAtMillis) {
+            return ReminderDeliveryDecision.Drop(ReminderDropReason.REMIND_TIME_MISMATCH)
+        }
+        if (currentTask.alarmRequestCode != payload.expectedRequestCode) {
+            return ReminderDeliveryDecision.Drop(ReminderDropReason.REQUEST_CODE_MISMATCH)
+        }
+        return ReminderDeliveryDecision.Deliver(
+            taskId = currentTask.id,
+            title = "防漏提醒：${currentTask.title}",
+            detail = buildNotificationBody(currentTask),
+            placeKeyword = currentTask.placeKeyword,
+            version = currentTask.version
+        )
+    }
+
+    fun buildNotificationBody(task: TaskEntity): String {
+        val parts = mutableListOf<String>()
+        task.placeKeyword?.takeIf { it.isNotBlank() }?.let { parts.add("地点：$it") }
+        task.detail.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+        return parts.joinToString(" · ").ifBlank { "请及时确认安排" }
+    }
+}
+
+/**
+ * 闹钟底层调度抽象，便于在单元测试中验证重启恢复与精确闹钟权限关闭后的降级行为
+ */
+interface AlarmGateway {
+    fun canScheduleExactAlarms(): Boolean
+    fun scheduleExact(task: TaskEntity)
+    fun scheduleInexact(task: TaskEntity)
+    fun cancel(alarmRequestCode: Int)
+}
+
+data class RescheduleReport(
+    val exactPermissionGranted: Boolean,
+    val scheduledExactTaskIds: List<Long>,
+    val scheduledInexactTaskIds: List<Long>,
+    val skippedTaskIds: List<Long>
+)
+
+/**
+ * 开机恢复（BOOT_COMPLETED / TIME_CHANGED / MY_PACKAGE_REPLACED）与
+ * 精确闹钟权限恢复（ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED）共用重排协调器
+ */
+object AlarmRescheduleCoordinator {
+
+    fun rescheduleAllActiveReminders(
+        tasks: List<TaskEntity>,
+        nowMillis: Long,
+        gateway: AlarmGateway
+    ): RescheduleReport {
+        val exactAllowed = gateway.canScheduleExactAlarms()
+        val exactIds = mutableListOf<Long>()
+        val inexactIds = mutableListOf<Long>()
+        val skippedIds = mutableListOf<Long>()
+
+        for (task in tasks) {
+            val triggerAt = task.remindAtMillis
+            if (task.isCompleted || triggerAt == null || triggerAt <= nowMillis) {
+                skippedIds.add(task.id)
+                continue
+            }
+            if (exactAllowed) {
+                gateway.scheduleExact(task)
+                exactIds.add(task.id)
+            } else {
+                gateway.scheduleInexact(task)
+                inexactIds.add(task.id)
+            }
+        }
+
+        return RescheduleReport(
+            exactPermissionGranted = exactAllowed,
+            scheduledExactTaskIds = exactIds,
+            scheduledInexactTaskIds = inexactIds,
+            skippedTaskIds = skippedIds
+        )
+    }
+}
+
+data class TaskUpdateResult(
+    val updatedTask: TaskEntity,
+    val oldAlarmRequestCode: Int,
+    val shouldCancelOldAlarm: Boolean,
+    val shouldScheduleNewAlarm: Boolean,
+    val placeBindingCleared: Boolean,
+    val changeSummary: String
+)
+
+/**
+ * 事项更新应用器（统一处理变更提议确认 & 手动编辑改期/改教室）：
+ * 1. 只改教室/备注不改时间：保留原 remindAtMillis，但因 version 递增必须按新 version 重挂仍在未来的闹钟；
+ * 2. 改期：撤销旧闹钟并按新时间重新注册；
+ * 3. 成对地点绑定规则：
+ *    - 仅改时间时保留原 placeId 绑定；
+ *    - 改到未建档的新建筑时立即清除旧 placeId（置空），当次路线移除旧坐标并提示“新地点待选点”。
+ */
+object TaskUpdateEngine {
+
+    private val PICKUP_CODE_VALUE_REGEX = Regex("""([A-Za-z0-9]{1,3}-[A-Za-z0-9]{1,3}-[A-Za-z0-9]{2,5}|\b\d{6,8}\b)""")
+
+    fun applyProposalUpdate(
+        old: TaskEntity,
+        proposal: ParsedProposalItem,
+        knownPlaces: List<PlaceEntity>,
+        nowMillis: Long
+    ): TaskUpdateResult {
+        val patch = proposal.patch
+        val deadlineChanged = patch.deadlineMillis != null && patch.deadlineMillis != old.deadlineMillis
+        val newDeadline = if (deadlineChanged) patch.deadlineMillis else old.deadlineMillis
+
+        // 只改教室不改时间时严格保留原 remindAtMillis；只有截止时间真的变更时才重算提醒时间
+        val newRemindAt = if (deadlineChanged) {
+            computeDefaultRemindAt(newDeadline, nowMillis)
+        } else {
+            old.remindAtMillis
+        }
+
+        val (newPlaceId, newPlaceKeyword, bindingCleared) = resolveUpdatedPlace(
+            oldPlaceId = old.placeId,
+            oldPlaceKeyword = old.placeKeyword,
+            incomingPlaceKeyword = patch.placeKeyword,
+            knownPlaces = knownPlaces
+        )
+
+        val mergedDetail = mergeDetail(
+            oldDetail = old.detail,
+            detailReplace = patch.detailReplace,
+            detailAppend = patch.detailAppend
+        )
+
+        val newVersion = old.version + 1
+        val newReqCode = nextAlarmRequestCode(old.alarmRequestCode, old.id, newVersion, nowMillis)
+
+        // 若新消息没有可信时间戳，保留已有可信 sourceTimestampMillis 防止后续旧消息绕过保护
+        val effectiveSourceTimestamp = proposal.sourceTimestampMillis?.let { incomingTs ->
+            maxOf(old.sourceTimestampMillis, incomingTs)
+        } ?: old.sourceTimestampMillis
+
+        val updated = old.copy(
+            title = patch.title ?: old.title,
+            detail = mergedDetail,
+            deadlineMillis = newDeadline,
+            remindAtMillis = newRemindAt,
+            alarmRequestCode = newReqCode,
+            placeId = newPlaceId,
+            placeKeyword = newPlaceKeyword,
+            sourceApp = proposal.sourceApp,
+            sourceQuote = proposal.evidenceQuote,
+            sourceTimestampMillis = effectiveSourceTimestamp,
+            version = newVersion,
+            updatedAtMillis = nowMillis
+        )
+
+        val shouldScheduleNew = !updated.isCompleted &&
+            updated.remindAtMillis != null &&
+            updated.remindAtMillis > nowMillis
+
+        return TaskUpdateResult(
+            updatedTask = updated,
+            oldAlarmRequestCode = old.alarmRequestCode,
+            shouldCancelOldAlarm = true,
+            shouldScheduleNewAlarm = shouldScheduleNew,
+            placeBindingCleared = bindingCleared,
+            changeSummary = proposal.changeSummary ?: buildManualChangeSummary(old, updated)
+        )
+    }
+
+    /**
+     * 手动编辑事项（用于 Phase 1 真机锁屏验收：改期、只改教室、改到未建档楼）
+     */
+    fun applyManualEdit(
+        old: TaskEntity,
+        newTitle: String = old.title,
+        newDetail: String = old.detail,
+        newPlaceKeyword: String? = old.placeKeyword,
+        explicitPlaceId: Long? = null,
+        newDeadlineMillis: Long? = old.deadlineMillis,
+        newRemindAtMillis: Long? = old.remindAtMillis,
+        knownPlaces: List<PlaceEntity>,
+        nowMillis: Long
+    ): TaskUpdateResult {
+        val (resolvedPlaceId, resolvedPlaceKeyword, bindingCleared) = if (explicitPlaceId != null) {
+            val matched = knownPlaces.firstOrNull { it.id == explicitPlaceId }
+            Triple(matched?.id, matched?.name ?: newPlaceKeyword, false)
+        } else {
+            resolveUpdatedPlace(
+                oldPlaceId = old.placeId,
+                oldPlaceKeyword = old.placeKeyword,
+                incomingPlaceKeyword = newPlaceKeyword,
+                knownPlaces = knownPlaces
+            )
+        }
+
+        val newVersion = old.version + 1
+        val newReqCode = nextAlarmRequestCode(old.alarmRequestCode, old.id, newVersion, nowMillis)
+
+        val updated = old.copy(
+            title = newTitle.trim().ifBlank { old.title },
+            detail = newDetail.trim(),
+            deadlineMillis = newDeadlineMillis,
+            remindAtMillis = newRemindAtMillis,
+            alarmRequestCode = newReqCode,
+            placeId = resolvedPlaceId,
+            placeKeyword = resolvedPlaceKeyword,
+            version = newVersion,
+            updatedAtMillis = nowMillis
+        )
+
+        val shouldScheduleNew = !updated.isCompleted &&
+            updated.remindAtMillis != null &&
+            updated.remindAtMillis > nowMillis
+
+        return TaskUpdateResult(
+            updatedTask = updated,
+            oldAlarmRequestCode = old.alarmRequestCode,
+            shouldCancelOldAlarm = true,
+            shouldScheduleNewAlarm = shouldScheduleNew,
+            placeBindingCleared = bindingCleared,
+            changeSummary = buildManualChangeSummary(old, updated)
+        )
+    }
+
+    fun matchKnownPlace(keyword: String?, knownPlaces: List<PlaceEntity>): PlaceEntity? {
+        val kw = keyword?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return knownPlaces.firstOrNull { p ->
+            p.name.equals(kw, ignoreCase = true) ||
+                p.name.contains(kw) ||
+                kw.contains(p.name) ||
+                p.aliases.split(",", "，")
+                    .map { it.trim() }
+                    .any { alias -> alias.isNotEmpty() && (kw.contains(alias) || alias.equals(kw, ignoreCase = true)) }
+        }
+    }
+
+    /**
+     * 成对地点绑定规则：
+     * - 地点关键词未变（如仅改时间）-> 严格保留原 placeId；
+     * - 地点关键词变更 -> 尝试匹配已知地点；若未建档则清除旧 placeId（置空）。
+     */
+    private fun resolveUpdatedPlace(
+        oldPlaceId: Long?,
+        oldPlaceKeyword: String?,
+        incomingPlaceKeyword: String?,
+        knownPlaces: List<PlaceEntity>
+    ): Triple<Long?, String?, Boolean> {
+        val normalizedIncoming = incomingPlaceKeyword?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedIncoming == null || normalizedIncoming == oldPlaceKeyword) {
+            return Triple(oldPlaceId, oldPlaceKeyword, false)
+        }
+        val matched = matchKnownPlace(normalizedIncoming, knownPlaces)
+        return if (matched != null) {
+            Triple(matched.id, matched.name, false)
+        } else {
+            Triple(null, normalizedIncoming, oldPlaceId != null)
+        }
+    }
+
+    /**
+     * detail_replace 优先定位并替换旧取件码，保留同一条详情里的柜号/货架等其余信息
+     */
+    fun mergeDetail(
+        oldDetail: String,
+        detailReplace: String?,
+        detailAppend: String?
+    ): String {
+        var result = oldDetail
+        if (!detailReplace.isNullOrBlank()) {
+            val newCodeMatch = PICKUP_CODE_VALUE_REGEX.find(detailReplace)
+            val oldCodeMatch = PICKUP_CODE_VALUE_REGEX.find(result)
+            result = if (newCodeMatch != null && oldCodeMatch != null) {
+                result.replaceRange(oldCodeMatch.range, newCodeMatch.value)
+            } else {
+                detailReplace
+            }
+        }
+        if (!detailAppend.isNullOrBlank() && !result.contains(detailAppend)) {
+            result = if (result.isBlank()) detailAppend else "$result | $detailAppend"
+        }
+        return result
+    }
+
+    fun computeDefaultRemindAt(deadlineMillis: Long?, nowMillis: Long): Long? {
+        if (deadlineMillis == null || deadlineMillis <= nowMillis) return null
+        val twoHoursBefore = deadlineMillis - 2L * 3600_000L
+        return if (twoHoursBefore > nowMillis) {
+            twoHoursBefore
+        } else {
+            // 若距截止不足 2 小时但超过 1 分钟，安排在截止前 1 分钟或当前+1分钟（不晚于截止）
+            minOf(deadlineMillis, nowMillis + 60_000L)
+        }
+    }
+
+    fun nextAlarmRequestCode(
+        oldRequestCode: Int,
+        taskId: Long,
+        newVersion: Int,
+        nowMillis: Long
+    ): Int {
+        var candidate = (((nowMillis xor (taskId * 31L) xor (newVersion * 997L)) and 0x7FFFFFFF).toInt())
+        if (candidate == 0 || candidate == oldRequestCode) {
+            candidate = ((oldRequestCode + 1) and 0x7FFFFFFF).coerceAtLeast(1)
+        }
+        return candidate
+    }
+
+    private fun buildManualChangeSummary(old: TaskEntity, updated: TaskEntity): String {
+        val parts = mutableListOf<String>()
+        if (old.placeKeyword != updated.placeKeyword) {
+            parts.add("地点：${old.placeKeyword ?: "未指定"} → ${updated.placeKeyword ?: "未指定"}")
+        }
+        if (old.remindAtMillis != updated.remindAtMillis || old.deadlineMillis != updated.deadlineMillis) {
+            parts.add("时间已更新（旧闹钟已撤销）")
+        }
+        if (old.detail != updated.detail) {
+            parts.add("备注已更新")
+        }
+        return parts.joinToString("；").ifBlank { "信息已更新（v${updated.version}）" }
+    }
+}

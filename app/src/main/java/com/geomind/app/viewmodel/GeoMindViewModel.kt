@@ -18,6 +18,7 @@ import com.geomind.app.engine.PrivacyMasker
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.RouteDetourEngine
 import com.geomind.app.engine.RoutePlanResult
+import com.geomind.app.engine.TaskUpdateEngine
 import com.geomind.app.service.TaskReminderScheduler
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -215,22 +216,43 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * 手动新建事项清单 + 注册定时防漏提醒
+     * 手动新建事项清单 + 注册定时防漏提醒（支持分钟级定时，便于 Phase 1 真机锁屏实测）
      */
     fun addManualTask(
         title: String,
         detail: String,
         category: TaskCategory,
         placeId: Long?,
-        deadlineHoursFromNow: Int?
+        placeKeywordOverride: String? = null,
+        deadlineHoursFromNow: Int? = null,
+        remindMinutesFromNow: Int? = null
     ) {
         if (title.isBlank()) return
         viewModelScope.launch {
             val now = System.currentTimeMillis()
-            val place = placeId?.let { id -> places.value.firstOrNull { it.id == id } }
-            val deadline = deadlineHoursFromNow?.let { now + it * 3600_000L }
-            val remindAt = deadline?.let { (it - 2L * 3600_000L).coerceAtLeast(now + 60_000L) }
-            val reqCode = ((now xor title.hashCode().toLong()) and 0x7FFFFFFF).toInt()
+            val allPlaces = placeDao.getAllPlaces()
+            val selectedPlace = placeId?.let { id -> allPlaces.firstOrNull { it.id == id } }
+            val trimmedCustomPlace = placeKeywordOverride?.trim()?.takeIf { it.isNotEmpty() }
+            val matchedCustomPlace = if (selectedPlace == null && trimmedCustomPlace != null) {
+                TaskUpdateEngine.matchKnownPlace(trimmedCustomPlace, allPlaces)
+            } else {
+                null
+            }
+            val resolvedPlace = selectedPlace ?: matchedCustomPlace
+            val resolvedPlaceKeyword = resolvedPlace?.name ?: trimmedCustomPlace
+
+            val remindAt = when {
+                remindMinutesFromNow != null && remindMinutesFromNow > 0 -> now + remindMinutesFromNow * 60_000L
+                deadlineHoursFromNow != null && deadlineHoursFromNow > 0 ->
+                    TaskUpdateEngine.computeDefaultRemindAt(now + deadlineHoursFromNow * 3600_000L, now)
+                else -> null
+            }
+            val deadline = when {
+                deadlineHoursFromNow != null && deadlineHoursFromNow > 0 -> now + deadlineHoursFromNow * 3600_000L
+                remindAt != null -> remindAt
+                else -> null
+            }
+            val reqCode = TaskUpdateEngine.nextAlarmRequestCode(0, title.hashCode().toLong(), 1, now)
 
             val entity = TaskEntity(
                 title = title.trim(),
@@ -241,12 +263,100 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 deadlineMillis = deadline,
                 remindAtMillis = remindAt,
                 alarmRequestCode = reqCode,
-                placeId = place?.id,
-                placeKeyword = place?.name
+                placeId = resolvedPlace?.id,
+                placeKeyword = resolvedPlaceKeyword
             )
             val id = taskDao.insert(entity)
             TaskReminderScheduler.scheduleReminder(getApplication(), entity.copy(id = id))
-            _toastMessage.value = "已加入事项清单" + if (remindAt != null) "并设置定时防漏提醒" else ""
+            _toastMessage.value = when {
+                remindAt != null -> "已新建并设定时提醒（${formatTime(remindAt)}）"
+                else -> "已加入事项清单"
+            }
+        }
+    }
+
+    /**
+     * 手动编辑事项（改期 / 只改教室 / 改到未建档楼）：
+     * - 仅改教室时保留原 remindAtMillis，但因 version+1 必须撤销旧闹钟并按新 version 重挂；
+     * - 改到未建档楼时自动清除旧 placeId 并移出当前顺路路线。
+     */
+    fun editTask(
+        task: TaskEntity,
+        newTitle: String,
+        newDetail: String,
+        newPlaceKeyword: String?,
+        explicitPlaceId: Long?,
+        keepOriginalReminder: Boolean,
+        remindMinutesFromNow: Int?
+    ) {
+        viewModelScope.launch {
+            val ctx = getApplication<GeoMindApplication>()
+            val now = System.currentTimeMillis()
+            val allPlaces = placeDao.getAllPlaces()
+
+            val targetRemindAt = if (keepOriginalReminder) {
+                task.remindAtMillis
+            } else {
+                remindMinutesFromNow?.takeIf { it > 0 }?.let { now + it * 60_000L }
+            }
+            val targetDeadline = if (keepOriginalReminder) {
+                task.deadlineMillis
+            } else {
+                targetRemindAt
+            }
+
+            val result = TaskUpdateEngine.applyManualEdit(
+                old = task,
+                newTitle = newTitle,
+                newDetail = newDetail,
+                newPlaceKeyword = newPlaceKeyword,
+                explicitPlaceId = explicitPlaceId,
+                newDeadlineMillis = targetDeadline,
+                newRemindAtMillis = targetRemindAt,
+                knownPlaces = allPlaces,
+                nowMillis = now
+            )
+
+            if (result.shouldCancelOldAlarm) {
+                TaskReminderScheduler.cancelReminder(ctx, result.oldAlarmRequestCode)
+            }
+            taskDao.update(result.updatedTask)
+            if (result.shouldScheduleNewAlarm) {
+                TaskReminderScheduler.scheduleReminder(ctx, result.updatedTask)
+            }
+            if (result.placeBindingCleared) {
+                _selectedTaskIds.value = _selectedTaskIds.value - result.updatedTask.id
+            }
+
+            revisionDao.insert(
+                TaskRevisionEntity(
+                    taskId = result.updatedTask.id,
+                    version = result.updatedTask.version,
+                    changeSummary = result.changeSummary,
+                    oldSnapshotJson = "地点:${task.placeKeyword ?: "-"} | 提醒:${formatTime(task.remindAtMillis)} | 要求:${task.detail}",
+                    newSnapshotJson = "地点:${result.updatedTask.placeKeyword ?: "-"} | 提醒:${formatTime(result.updatedTask.remindAtMillis)} | 要求:${result.updatedTask.detail}",
+                    evidenceQuote = "手动编辑：${result.changeSummary}",
+                    sourceApp = "手动修改"
+                )
+            )
+
+            _toastMessage.value = buildString {
+                append("已更新至 v${result.updatedTask.version}")
+                if (result.shouldScheduleNewAlarm) {
+                    append("（闹钟已按新版本重挂：${formatTime(result.updatedTask.remindAtMillis)}）")
+                } else {
+                    append("（旧闹钟已撤销）")
+                }
+                if (result.placeBindingCleared) {
+                    append(" · 新地点待选点，已从当前路线移除旧坐标")
+                }
+            }
+        }
+    }
+
+    fun rescheduleAllRemindersNow() {
+        viewModelScope.launch {
+            TaskReminderScheduler.rescheduleAllActiveReminders(getApplication())
         }
     }
 
@@ -283,7 +393,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     fun analyzeIncomingText(
         rawText: String,
         sourceApp: String,
-        messageTimestampMillis: Long = System.currentTimeMillis()
+        messageTimestampMillis: Long? = System.currentTimeMillis()
     ) {
         viewModelScope.launch {
             val active = taskDao.getActiveTasks()
@@ -310,29 +420,33 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val ctx = getApplication<GeoMindApplication>()
             val allPlaces = placeDao.getAllPlaces()
-            val matchedPlace = proposal.patch.placeKeyword?.let { kw ->
-                allPlaces.firstOrNull { p ->
-                    p.name.contains(kw) || kw.contains(p.name) ||
-                        p.aliases.split(",", "，").any { it.isNotBlank() && kw.contains(it.trim()) }
-                }
-            }
+            val matchedPlace = TaskUpdateEngine.matchKnownPlace(proposal.patch.placeKeyword, allPlaces)
 
             when (proposal.action) {
                 ProposalAction.CREATE -> {
                     val now = System.currentTimeMillis()
                     val deadline = proposal.patch.deadlineMillis
-                    val remindAt = deadline?.let { (it - 2L * 3600_000L).coerceAtLeast(now + 60_000L) }
+                    val remindAt = TaskUpdateEngine.computeDefaultRemindAt(deadline, now)
                     val newTask = TaskEntity(
                         title = proposal.patch.title ?: "未命名事务",
-                        detail = proposal.patch.detailAppend.orEmpty(),
+                        detail = TaskUpdateEngine.mergeDetail(
+                            oldDetail = "",
+                            detailReplace = proposal.patch.detailReplace,
+                            detailAppend = proposal.patch.detailAppend
+                        ),
                         category = proposal.patch.category ?: TaskCategory.LIFE,
                         sourceType = SourceType.SHARE_OCR,
                         sourceApp = proposal.sourceApp,
                         sourceQuote = proposal.evidenceQuote,
-                        sourceTimestampMillis = proposal.sourceTimestampMillis,
+                        sourceTimestampMillis = proposal.sourceTimestampMillis ?: now,
                         deadlineMillis = deadline,
                         remindAtMillis = remindAt,
-                        alarmRequestCode = ((now xor proposal.evidenceQuote.hashCode().toLong()) and 0x7FFFFFFF).toInt(),
+                        alarmRequestCode = TaskUpdateEngine.nextAlarmRequestCode(
+                            oldRequestCode = 0,
+                            taskId = proposal.evidenceQuote.hashCode().toLong(),
+                            newVersion = 1,
+                            nowMillis = now
+                        ),
                         placeId = matchedPlace?.id,
                         placeKeyword = matchedPlace?.name ?: proposal.patch.placeKeyword
                     )
@@ -343,49 +457,44 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
 
                 ProposalAction.UPDATE -> {
                     val old = proposal.targetTask ?: return@launch
-                    // 1. 强制撤销旧定时闹钟，防止旧时间误响
-                    TaskReminderScheduler.cancelReminder(ctx, old.alarmRequestCode)
-
                     val now = System.currentTimeMillis()
-                    val mergedDetail = when {
-                        proposal.patch.detailAppend.isNullOrBlank() -> old.detail
-                        old.detail.isBlank() -> proposal.patch.detailAppend
-                        else -> "${old.detail} | ${proposal.patch.detailAppend}"
-                    }
-                    val newDeadline = proposal.patch.deadlineMillis ?: old.deadlineMillis
-                    val newRemindAt = newDeadline?.let { (it - 2L * 3600_000L).coerceAtLeast(now + 60_000L) }
-                    val newReqCode = ((now xor old.id) and 0x7FFFFFFF).toInt()
-
-                    val updated = old.copy(
-                        title = proposal.patch.title ?: old.title,
-                        detail = mergedDetail,
-                        deadlineMillis = newDeadline,
-                        remindAtMillis = newRemindAt,
-                        alarmRequestCode = newReqCode,
-                        placeId = matchedPlace?.id ?: old.placeId,
-                        placeKeyword = matchedPlace?.name ?: proposal.patch.placeKeyword ?: old.placeKeyword,
-                        sourceApp = proposal.sourceApp,
-                        sourceQuote = proposal.evidenceQuote,
-                        sourceTimestampMillis = proposal.sourceTimestampMillis,
-                        version = old.version + 1,
-                        updatedAtMillis = now
+                    val result = TaskUpdateEngine.applyProposalUpdate(
+                        old = old,
+                        proposal = proposal,
+                        knownPlaces = allPlaces,
+                        nowMillis = now
                     )
-                    taskDao.update(updated)
-                    TaskReminderScheduler.scheduleReminder(ctx, updated)
+
+                    // 1. 强制撤销旧定时闹钟，防止旧版本/旧时间误响
+                    if (result.shouldCancelOldAlarm) {
+                        TaskReminderScheduler.cancelReminder(ctx, result.oldAlarmRequestCode)
+                    }
+                    taskDao.update(result.updatedTask)
+                    if (result.shouldScheduleNewAlarm) {
+                        TaskReminderScheduler.scheduleReminder(ctx, result.updatedTask)
+                    }
+                    if (result.placeBindingCleared) {
+                        _selectedTaskIds.value = _selectedTaskIds.value - result.updatedTask.id
+                    }
 
                     // 2. 写入 task_revisions 变更审计表
                     revisionDao.insert(
                         TaskRevisionEntity(
-                            taskId = updated.id,
-                            version = updated.version,
-                            changeSummary = proposal.changeSummary ?: "用户确认更新",
+                            taskId = result.updatedTask.id,
+                            version = result.updatedTask.version,
+                            changeSummary = result.changeSummary,
                             oldSnapshotJson = "地点:${old.placeKeyword ?: "-"} | 时间:${formatTime(old.deadlineMillis)} | 要求:${old.detail}",
-                            newSnapshotJson = "地点:${updated.placeKeyword ?: "-"} | 时间:${formatTime(updated.deadlineMillis)} | 要求:${updated.detail}",
+                            newSnapshotJson = "地点:${result.updatedTask.placeKeyword ?: "-"} | 时间:${formatTime(result.updatedTask.deadlineMillis)} | 要求:${result.updatedTask.detail}",
                             evidenceQuote = proposal.evidenceQuote,
                             sourceApp = proposal.sourceApp
                         )
                     )
-                    _toastMessage.value = "已更新至 v${updated.version}，旧提醒已彻底撤销"
+                    _toastMessage.value = buildString {
+                        append("已更新至 v${result.updatedTask.version}，旧提醒已彻底撤销")
+                        if (result.placeBindingCleared) {
+                            append(" · 新地点待选点，已移出当前路线")
+                        }
+                    }
                 }
 
                 ProposalAction.DUPLICATE -> {
