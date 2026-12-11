@@ -3,6 +3,9 @@ name: Build GeoMind Debug APK
 on:
   push:
     branches: [ "main" ]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   workflow_dispatch:
 
 jobs:
@@ -20,10 +23,10 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Set up Gradle 8.7
+      - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.9'
 
       - name: Run Unit Tests & Assemble Debug APK
         run: gradle testDebugUnitTest assembleDebug --stacktrace
