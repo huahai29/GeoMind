@@ -98,9 +98,9 @@ class AmapWalkingRouteService {
             suspendCancellableCoroutine<Result<GeoPoint>> { cont ->
                 var client: AMapLocationClient? = null
                 fun safeDestroy() {
-                    val target = client ?: return
-                    client = null
                     mainHandler.post {
+                        val target = client ?: return@post
+                        client = null
                         runCatching { target.stopLocation() }
                         runCatching { target.onDestroy() }
                     }
@@ -119,18 +119,22 @@ class AmapWalkingRouteService {
                     }
                     client?.setLocationOption(option)
                     client?.setLocationListener { loc ->
-                        val active = cont.isActive
-                        safeDestroy()
-                        if (!active) return@setLocationListener
-                        if (loc != null && loc.errorCode == 0 && (loc.latitude != 0.0 || loc.longitude != 0.0)) {
-                            val label = loc.poiName?.takeIf { it.isNotBlank() }
-                                ?: loc.aoiName?.takeIf { it.isNotBlank() }
-                                ?: loc.street?.takeIf { it.isNotBlank() }
-                                ?: String.format(Locale.US, "%.4f,%.4f", loc.latitude, loc.longitude)
-                            cont.resume(Result.success(GeoPoint("当前位置 · $label", loc.latitude, loc.longitude)))
-                        } else {
-                            val err = loc?.let { "高德定位失败(${it.errorCode}): ${it.errorInfo}" } ?: "定位返回空"
-                            cont.resume(Result.failure(IllegalStateException(err)))
+                        mainHandler.post {
+                            if (!cont.isActive) return@post
+                            safeDestroy()
+                            if (loc != null && loc.errorCode == 0 &&
+                                loc.latitude in -90.0..90.0 && loc.longitude in -180.0..180.0 &&
+                                (loc.latitude != 0.0 || loc.longitude != 0.0)
+                            ) {
+                                val label = loc.poiName?.takeIf { it.isNotBlank() }
+                                    ?: loc.aoiName?.takeIf { it.isNotBlank() }
+                                    ?: loc.street?.takeIf { it.isNotBlank() }
+                                    ?: String.format(Locale.US, "%.4f,%.4f", loc.latitude, loc.longitude)
+                                cont.resume(Result.success(GeoPoint("当前位置 · $label", loc.latitude, loc.longitude)))
+                            } else {
+                                val err = loc?.let { "高德定位失败(${it.errorCode}): ${it.errorInfo}" } ?: "定位返回空"
+                                cont.resume(Result.failure(IllegalStateException(err)))
+                            }
                         }
                     }
                     cont.invokeOnCancellation { safeDestroy() }
@@ -255,31 +259,14 @@ class AmapWalkingRouteService {
                     val routeSearch = RouteSearch(context)
                     routeSearch.setRouteSearchListener(object : RouteSearch.OnRouteSearchListener {
                         override fun onWalkRouteSearched(result: WalkRouteResult?, errorCode: Int) {
-                            if (!cont.isActive) return
-                            if (errorCode == AMapException.CODE_AMAP_SUCCESS && result != null && !result.paths.isNullOrEmpty()) {
-                                val best = result.paths.first()
-                                val distanceMeters = best.distance.roundToInt().coerceAtLeast(0)
-                                val durationMinutes = (best.duration / 60.0).roundToInt().coerceAtLeast(if (distanceMeters <= 15) 0 else 1)
-                                val polyline = mutableListOf<GeoPoint>()
-                                best.steps?.forEach { step ->
-                                    step.polyline?.forEach { pt ->
-                                        polyline.add(GeoPoint("", pt.latitude, pt.longitude))
-                                    }
+                            mainHandler.post {
+                                if (!cont.isActive) return@post
+                                val leg = if (errorCode == AMapException.CODE_AMAP_SUCCESS) {
+                                    readWalkLeg(result, from, to)
+                                } else {
+                                    null
                                 }
-                                if (polyline.isEmpty()) {
-                                    polyline.add(from)
-                                    polyline.add(to)
-                                }
-                                cont.resume(
-                                    WalkLegMetrics(
-                                        distanceMeters = distanceMeters,
-                                        durationMinutes = durationMinutes,
-                                        polylinePoints = polyline,
-                                        isRoadNetwork = true
-                                    )
-                                )
-                            } else {
-                                cont.resume(null)
+                                cont.resume(leg)
                             }
                         }
 
@@ -298,5 +285,27 @@ class AmapWalkingRouteService {
                 }
             }
         }
+    }
+
+    private fun readWalkLeg(result: WalkRouteResult?, from: GeoPoint, to: GeoPoint): WalkLegMetrics? {
+        val path = result?.paths?.firstOrNull() ?: return null
+        val distance = path.distance.takeIf { it.isFinite() && it >= 0 } ?: return null
+        val distanceMeters = distance.roundToInt()
+        val minimumMinutes = if (distanceMeters <= 15) 0 else 1
+        val points = path.steps.orEmpty().flatMap { step ->
+            step?.polyline.orEmpty().mapNotNull { point ->
+                if (point == null || point.latitude !in -90.0..90.0 || point.longitude !in -180.0..180.0) {
+                    null
+                } else {
+                    GeoPoint("", point.latitude, point.longitude)
+                }
+            }
+        }
+        return WalkLegMetrics(
+            distanceMeters = distanceMeters,
+            durationMinutes = (path.duration / 60.0).roundToInt().coerceAtLeast(minimumMinutes),
+            polylinePoints = points.ifEmpty { listOf(from, to) },
+            isRoadNetwork = true
+        )
     }
 }

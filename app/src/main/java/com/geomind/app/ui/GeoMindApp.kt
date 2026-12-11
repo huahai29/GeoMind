@@ -3,12 +3,14 @@ package com.geomind.app.ui
 import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -731,7 +733,7 @@ private fun TaskListScreen(
                 }
             }
         } else {
-            items(filtered, key = { it.id }) { task ->
+            items(filtered, key = { "task_${it.id}" }) { task ->
                 TaskCard(
                     task = task,
                     formatTime = formatTime,
@@ -752,7 +754,7 @@ private fun TaskListScreen(
                     Text("最近变更审计记录（已撤旧闹钟）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
-            items(revisions.take(5), key = { it.id }) { rev ->
+            items(revisions.take(5), key = { "revision_${it.id}" }) { rev ->
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color.White),
                     shape = RoundedCornerShape(12.dp)
@@ -1241,7 +1243,7 @@ private fun PrivacyCenterScreen(
                         title = "通知使用权（QQ/学习通/短信四字段感知）",
                         granted = notifEnabled,
                         onAction = {
-                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                            context.openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         }
                     )
                     HorizontalDivider()
@@ -1257,7 +1259,7 @@ private fun PrivacyCenterScreen(
                                 }
                             ).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                                 .putExtra(Settings.EXTRA_CHANNEL_ID, TaskReminderScheduler.CHANNEL_REMINDER)
-                            context.startActivity(manageReminder)
+                            context.openSystemSettings(manageReminder)
                         }
                     )
                     HorizontalDivider()
@@ -1270,7 +1272,7 @@ private fun PrivacyCenterScreen(
                                     Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
                                     Uri.fromParts("package", context.packageName, null)
                                 )
-                                context.startActivity(settingsIntent)
+                                context.openSystemSettings(settingsIntent)
                             }
                         )
                         HorizontalDivider()
@@ -1280,7 +1282,7 @@ private fun PrivacyCenterScreen(
                         granted = exactAlarmAllowed,
                         onAction = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                context.startActivity(
+                                context.openSystemSettings(
                                     Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                                         Uri.fromParts("package", context.packageName, null))
                                 )
@@ -1892,6 +1894,16 @@ private fun PermissionRow(title: String, granted: Boolean, onAction: () -> Unit)
         TextButton(onClick = onAction) {
             Text(if (granted) "去管理" else "去开启")
         }
+    }
+}
+
+private fun Context.openSystemSettings(intent: Intent) {
+    try {
+        startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(this, "当前设备无法打开此页面，请从系统设置进入。", Toast.LENGTH_SHORT).show()
+    } catch (_: SecurityException) {
+        Toast.makeText(this, "当前设备限制打开此页面，请从系统设置进入。", Toast.LENGTH_SHORT).show()
     }
 }
 

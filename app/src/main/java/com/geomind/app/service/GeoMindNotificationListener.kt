@@ -3,6 +3,7 @@ package com.geomind.app.service
 import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.geomind.app.BuildConfig
 import com.geomind.app.data.GeoMindDatabase
@@ -79,35 +80,14 @@ class GeoMindNotificationListener : NotificationListenerService() {
         if (!config.isPackageAllowed(pkg)) return
 
         val notification = sbn.notification ?: return
-        val extras = notification.extras ?: return
         val startNs = System.nanoTime()
-
-        // 四字段全量提取
-        val messagingStyle = runCatching {
-            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
-        }.getOrNull()
-        val messageList = messagingStyle?.messages?.mapNotNull { msg ->
-            val sender = msg.person?.name?.toString()?.takeIf { it.isNotBlank() }
-            val content = msg.text?.toString()?.trim().orEmpty()
-            if (content.isEmpty()) null else if (sender != null) "$sender：$content" else content
-        }.orEmpty()
-
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
-        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-            ?.mapNotNull { it?.toString() }
-            .orEmpty()
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-
-        val input = FourFieldNotificationInput(
-            packageName = pkg,
-            title = title,
-            text = text,
-            bigText = bigText,
-            textLines = textLines,
-            messages = messageList,
-            postTimeMillis = sbn.postTime
-        )
+        val input = try {
+            readNotificationInput(notification, pkg, sbn.postTime)
+        } catch (e: RuntimeException) {
+            // Do not log notification content or exception messages from the sender.
+            Log.w("GeoMindNotification", "Could not read notification extras: " + e.javaClass.simpleName)
+            null
+        } ?: return
 
         val extracted = NotificationFourFieldExtractor.extract(input, config) ?: return
         val sourceMetricName = MonitoredAppCatalog.findByPackage(pkg, config.dynamicDefaultSmsPackage)
@@ -179,6 +159,41 @@ class GeoMindNotificationListener : NotificationListenerService() {
                 }
             }
         }
+    }
+
+    private fun readNotificationInput(
+        notification: Notification,
+        packageName: String,
+        postTimeMillis: Long
+    ): FourFieldNotificationInput? {
+        val extras = notification.extras ?: return null
+
+        // 四字段全量提取
+        val messagingStyle = runCatching {
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+        }.getOrNull()
+        val messageList = messagingStyle?.messages?.mapNotNull { msg ->
+            val sender = msg.person?.name?.toString()?.takeIf { it.isNotBlank() }
+            val content = msg.text?.toString()?.trim().orEmpty()
+            if (content.isEmpty()) null else if (sender != null) "$sender：$content" else content
+        }.orEmpty()
+
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString() }
+            .orEmpty()
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+
+        return FourFieldNotificationInput(
+            packageName = packageName,
+            title = title,
+            text = text,
+            bigText = bigText,
+            textLines = textLines,
+            messages = messageList,
+            postTimeMillis = postTimeMillis
+        )
     }
 
     private fun isRapidDuplicate(pkg: String, body: String): Boolean {

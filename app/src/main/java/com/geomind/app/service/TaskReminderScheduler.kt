@@ -11,6 +11,7 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.geomind.app.AlarmAlertActivity
 import com.geomind.app.MainActivity
@@ -23,6 +24,7 @@ import com.geomind.app.engine.ReminderDeliveryGuard
 import com.geomind.app.engine.RescheduleReport
 import com.geomind.app.engine.ScheduledReminderPayload
 import com.geomind.app.engine.TaskUpdateEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -343,6 +345,10 @@ class TaskReminderReceiver : BroadcastReceiver() {
                     // 若当前系统允许直接拉起全屏闹钟界面（如前台/锁屏），直接呼出全屏响铃页
                     runCatching { appContext.startActivity(alarmActivityIntent) }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                Log.e("GeoMindAlarm", "Reminder operation failed in " + javaClass.simpleName, e)
             } finally {
                 pendingResult.finish()
             }
@@ -383,6 +389,10 @@ class AlarmActionReceiver : BroadcastReceiver() {
                     )
                     dao.update(updated)
                     TaskReminderScheduler.scheduleReminder(appContext, updated)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: RuntimeException) {
+                    Log.e("GeoMindAlarm", "Reminder operation failed in " + javaClass.simpleName, e)
                 } finally {
                     pendingResult.finish()
                 }
@@ -412,6 +422,10 @@ class ReminderRescheduleReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 TaskReminderScheduler.rescheduleAllActiveReminders(appContext)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                Log.e("GeoMindAlarm", "Reminder operation failed in " + javaClass.simpleName, e)
             } finally {
                 pendingResult.finish()
             }

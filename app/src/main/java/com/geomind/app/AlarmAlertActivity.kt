@@ -11,6 +11,8 @@ import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
+import android.widget.Toast
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -61,6 +63,7 @@ import com.geomind.app.service.TaskReminderScheduler
 import com.geomind.app.ui.theme.BrandBlue
 import com.geomind.app.ui.theme.BrandGreen
 import com.geomind.app.ui.theme.GeoMindTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -139,12 +142,11 @@ class AlarmAlertActivity : ComponentActivity() {
     }
 
     private fun startAlarmRingAndVibrate() {
-        val alarmUri = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM)
-            ?: RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_RINGTONE)
-            ?: RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_NOTIFICATION)
-            ?: return
-
         runCatching {
+            val alarmUri = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_RINGTONE)
+                ?: RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_NOTIFICATION)
+                ?: return
             val player = MediaPlayer()
             mediaPlayer = player
             player.setDataSource(this, alarmUri)
@@ -214,25 +216,22 @@ class AlarmAlertActivity : ComponentActivity() {
             return
         }
         val appContext = applicationContext
-        lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
-                val dao = GeoMindDatabase.getInstance(appContext).taskDao()
-                val task = dao.getById(taskId) ?: return@withContext
-                val now = System.currentTimeMillis()
-                val snoozeAt = now + 5L * 60_000L
-                val newVersion = task.version + 1
-                val newReq = TaskUpdateEngine.nextAlarmRequestCode(task.alarmRequestCode, task.id, newVersion, now)
-                TaskReminderScheduler.cancelReminder(appContext, task.alarmRequestCode)
-                val updated = task.copy(
-                    remindAtMillis = snoozeAt,
-                    alarmRequestCode = newReq,
-                    version = newVersion,
-                    updatedAtMillis = now
-                )
-                dao.update(updated)
-                TaskReminderScheduler.scheduleReminder(appContext, updated)
-            }
-            finish()
+        runAlarmAction {
+            val dao = GeoMindDatabase.getInstance(appContext).taskDao()
+            val task = dao.getById(taskId) ?: return@runAlarmAction
+            val now = System.currentTimeMillis()
+            val snoozeAt = now + 5L * 60_000L
+            val newVersion = task.version + 1
+            val newReq = TaskUpdateEngine.nextAlarmRequestCode(task.alarmRequestCode, task.id, newVersion, now)
+            TaskReminderScheduler.cancelReminder(appContext, task.alarmRequestCode)
+            val updated = task.copy(
+                remindAtMillis = snoozeAt,
+                alarmRequestCode = newReq,
+                version = newVersion,
+                updatedAtMillis = now
+            )
+            dao.update(updated)
+            TaskReminderScheduler.scheduleReminder(appContext, updated)
         }
     }
 
@@ -242,19 +241,30 @@ class AlarmAlertActivity : ComponentActivity() {
             return
         }
         val appContext = applicationContext
-        lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
-                val dao = GeoMindDatabase.getInstance(appContext).taskDao()
-                val task = dao.getById(taskId) ?: return@withContext
-                TaskReminderScheduler.cancelReminder(appContext, task.alarmRequestCode)
-                dao.update(
-                    task.copy(
-                        isCompleted = true,
-                        updatedAtMillis = System.currentTimeMillis()
-                    )
+        runAlarmAction {
+            val dao = GeoMindDatabase.getInstance(appContext).taskDao()
+            val task = dao.getById(taskId) ?: return@runAlarmAction
+            TaskReminderScheduler.cancelReminder(appContext, task.alarmRequestCode)
+            dao.update(
+                task.copy(
+                    isCompleted = true,
+                    updatedAtMillis = System.currentTimeMillis()
                 )
+            )
+        }
+    }
+
+    private fun runAlarmAction(action: suspend () -> Unit) {
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { action() }
+                finish()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                Log.e("GeoMindAlarm", "Could not update the alarm task", e)
+                Toast.makeText(this@AlarmAlertActivity, "修改闹钟失败，请重试。", Toast.LENGTH_SHORT).show()
             }
-            finish()
         }
     }
 

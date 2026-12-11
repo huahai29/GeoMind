@@ -2,7 +2,10 @@ package com.geomind.app
 
 import android.content.Intent
 import android.net.Uri
+import android.os.BadParcelableException
 import android.os.Bundle
+import android.os.Parcelable
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -37,12 +40,20 @@ class MainActivity : ComponentActivity() {
      */
     private fun handleIncomingShare(intent: Intent?) {
         if (intent == null) return
+        try {
+            handleShareIntent(intent)
+        } catch (_: BadParcelableException) {
+            Toast.makeText(this, "无法读取分享内容，请从来源应用重新分享。", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun handleShareIntent(intent: Intent) {
         val action = intent.action ?: return
         val mime = intent.type.orEmpty()
 
         when {
             action == Intent.ACTION_SEND && mime == "text/plain" -> {
-                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
                 if (!sharedText.isNullOrBlank()) {
                     viewModel.analyzeIncomingText(
                         rawText = sharedText,
@@ -62,7 +73,8 @@ class MainActivity : ComponentActivity() {
             }
 
             action == Intent.ACTION_SEND_MULTIPLE && mime.startsWith("image/") -> {
-                val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Parcelable::class.java)
+                    ?.filterIsInstance<Uri>()
                 if (!uris.isNullOrEmpty()) {
                     viewModel.analyzeScreenshotUris(
                         uris = uris,
