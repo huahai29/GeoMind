@@ -1,0 +1,986 @@
+package com.geomind.app.ui
+
+import android.app.AlarmManager
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Route
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
+import com.geomind.app.data.entity.CaptureLogEntity
+import com.geomind.app.data.entity.PlaceEntity
+import com.geomind.app.data.entity.TaskCategory
+import com.geomind.app.data.entity.TaskEntity
+import com.geomind.app.data.entity.TaskRevisionEntity
+import com.geomind.app.engine.ParsedProposalItem
+import com.geomind.app.engine.ProposalAction
+import com.geomind.app.engine.RoutePlanResult
+import com.geomind.app.ui.theme.BrandAmber
+import com.geomind.app.ui.theme.BrandAmberSoft
+import com.geomind.app.ui.theme.BrandBlue
+import com.geomind.app.ui.theme.BrandBlueSoft
+import com.geomind.app.ui.theme.BrandGreen
+import com.geomind.app.ui.theme.BrandGreenSoft
+import com.geomind.app.ui.theme.BrandRed
+import com.geomind.app.ui.theme.BrandRedSoft
+import com.geomind.app.ui.theme.SurfaceBg
+import com.geomind.app.viewmodel.GeoMindViewModel
+import com.geomind.app.viewmodel.PrivacyToggleState
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GeoMindApp(viewModel: GeoMindViewModel) {
+    val tasks by viewModel.tasks.collectAsState()
+    val places by viewModel.places.collectAsState()
+    val revisions by viewModel.recentRevisions.collectAsState()
+    val logs by viewModel.captureLogs.collectAsState()
+    val proposals by viewModel.pendingProposals.collectAsState()
+    val selectedTaskIds by viewModel.selectedTaskIds.collectAsState()
+    val selectedDestId by viewModel.selectedDestinationId.collectAsState()
+    val routePlan by viewModel.routePlan.collectAsState()
+    val privacyState by viewModel.privacyState.collectAsState()
+    val toastMsg by viewModel.toastMessage.collectAsState()
+
+    var currentTab by remember { mutableIntStateOf(0) }
+    var showAddDialog by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(toastMsg) {
+        toastMsg?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.consumeToast()
+        }
+    }
+
+    Scaffold(
+        containerColor = SurfaceBg,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = when (currentTab) {
+                                0 -> "知途 · 事项清单"
+                                1 -> "知途 · 顺路路线规划"
+                                else -> "知途 · 隐私与感知中心"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 19.sp
+                        )
+                        Text(
+                            text = "懂你所记，知你所往 · Phase 1 离线底座",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White)
+            )
+        },
+        floatingActionButton = {
+            if (currentTab == 0) {
+                FloatingActionButton(
+                    onClick = { showAddDialog = true },
+                    containerColor = BrandBlue,
+                    contentColor = Color.White
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "新建或解析通知")
+                }
+            }
+        },
+        bottomBar = {
+            NavigationBar(containerColor = Color.White) {
+                NavigationBarItem(
+                    selected = currentTab == 0,
+                    onClick = { currentTab = 0 },
+                    icon = { Icon(Icons.Rounded.Checklist, contentDescription = null) },
+                    label = { Text("清单") }
+                )
+                NavigationBarItem(
+                    selected = currentTab == 1,
+                    onClick = { currentTab = 1 },
+                    icon = { Icon(Icons.Rounded.Route, contentDescription = null) },
+                    label = { Text("顺路路线") }
+                )
+                NavigationBarItem(
+                    selected = currentTab == 2,
+                    onClick = { currentTab = 2 },
+                    icon = { Icon(Icons.Rounded.Shield, contentDescription = null) },
+                    label = { Text("隐私感知") }
+                )
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            when (currentTab) {
+                0 -> TaskListScreen(
+                    tasks = tasks,
+                    revisions = revisions,
+                    formatTime = viewModel::formatTime,
+                    onToggleComplete = viewModel::toggleTaskCompleted,
+                    onDelete = viewModel::deleteTask,
+                    onOpenImport = { showAddDialog = true }
+                )
+
+                1 -> GeoRouteScreen(
+                    tasks = tasks.filter { !it.isCompleted && it.placeId != null },
+                    places = places,
+                    selectedTaskIds = selectedTaskIds,
+                    selectedDestId = selectedDestId,
+                    routePlan = routePlan,
+                    onToggleSelectTask = viewModel::toggleSelectTaskForRoute,
+                    onSelectDestination = viewModel::selectDestination,
+                    onSimulateArrive = viewModel::simulateArriveAtPlace
+                )
+
+                else -> PrivacyCenterScreen(
+                    privacyState = privacyState,
+                    logs = logs,
+                    onUpdatePrivacy = viewModel::updatePrivacy,
+                    onClearAll = viewModel::clearAllLocalData
+                )
+            }
+        }
+    }
+
+    // 弹窗 1：手动建清单 / 粘贴消息或截屏文本解析（含 3 个一键验收剧本）
+    if (showAddDialog) {
+        AddOrParseDialog(
+            places = places,
+            onDismiss = { showAddDialog = false },
+            onAddManual = { title, detail, cat, placeId, hours ->
+                viewModel.addManualTask(title, detail, cat, placeId, hours)
+                showAddDialog = false
+            },
+            onAnalyzeText = { text, source, ts ->
+                viewModel.analyzeIncomingText(text, source, ts)
+                showAddDialog = false
+            }
+        )
+    }
+
+    // 弹窗 2：变更 Diff 并排确认弹窗（核心亮点）
+    val currentProposal = proposals.firstOrNull()
+    if (currentProposal != null) {
+        ProposalDiffConfirmDialog(
+            proposal = currentProposal,
+            remainingCount = proposals.size,
+            formatTime = viewModel::formatTime,
+            onConfirm = { viewModel.confirmProposal(currentProposal) },
+            onDismiss = { viewModel.dismissProposal(currentProposal) }
+        )
+    }
+}
+
+@Composable
+private fun TaskListScreen(
+    tasks: List<TaskEntity>,
+    revisions: List<TaskRevisionEntity>,
+    formatTime: (Long?) -> String,
+    onToggleComplete: (TaskEntity) -> Unit,
+    onDelete: (TaskEntity) -> Unit,
+    onOpenImport: () -> Unit
+) {
+    var selectedFilter by remember { mutableStateOf("ALL") }
+    val filtered = remember(tasks, selectedFilter) {
+        when (selectedFilter) {
+            "URGENT" -> tasks.filter { !it.isCompleted && it.deadlineMillis != null }
+            "PLACE" -> tasks.filter { !it.isCompleted && it.placeKeyword != null }
+            "DONE" -> tasks.filter { it.isCompleted }
+            else -> tasks
+        }
+    }
+    val urgentCount = tasks.count { !it.isCompleted && it.deadlineMillis != null }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // 防漏横条
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BrandBlueSoft),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "防漏守护中 · $urgentCount 项带截止时间",
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1E3A8A),
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            text = "点击右下角 + 可手动建卡，或一键测试 QQ/短信变更追踪",
+                            fontSize = 12.sp,
+                            color = Color(0xFF3B82F6)
+                        )
+                    }
+                    TextButton(onClick = onOpenImport) {
+                        Text("测试变更", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 筛选条
+        item {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "ALL" to "全部 (${tasks.size})",
+                    "URGENT" to "有截止时间",
+                    "PLACE" to "带顺路地点",
+                    "DONE" to "已完成"
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = selectedFilter == key,
+                        onClick = { selectedFilter = key },
+                        label = { Text(label, fontSize = 12.sp) }
+                    )
+                }
+            }
+        }
+
+        items(filtered, key = { it.id }) { task ->
+            TaskCard(
+                task = task,
+                formatTime = formatTime,
+                onToggle = { onToggleComplete(task) },
+                onDelete = { onDelete(task) }
+            )
+        }
+
+        // 最近变更历史记录卡片
+        if (revisions.isNotEmpty()) {
+            item {
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.History, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("最近变更审计记录（已撤旧闹钟）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
+            items(revisions.take(5), key = { it.id }) { rev ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "v${rev.version} · ${rev.changeSummary}",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = BrandBlue
+                        )
+                        Text(text = "旧：${rev.oldSnapshotJson}", fontSize = 11.sp, color = Color.Gray)
+                        Text(text = "新：${rev.newSnapshotJson}", fontSize = 11.sp, color = BrandGreen)
+                        Text(text = "证据[${rev.sourceApp}]：「${rev.evidenceQuote}」", fontSize = 11.sp, color = Color(0xFF475569))
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(72.dp)) }
+    }
+}
+
+@Composable
+private fun TaskCard(
+    task: TaskEntity,
+    formatTime: (Long?) -> String,
+    onToggle: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onToggle, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = if (task.isCompleted) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = if (task.isCompleted) BrandGreen else BrandBlue
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = task.title,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            textDecoration = if (task.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
+                            color = if (task.isCompleted) Color.Gray else Color(0xFF0F172A)
+                        )
+                        if (task.version > 1) {
+                            BadgePill("已更新 v${task.version}", BrandAmberSoft, BrandAmber)
+                        }
+                    }
+                    if (task.detail.isNotBlank()) {
+                        Text(text = task.detail, fontSize = 13.sp, color = Color(0xFF334155))
+                    }
+                }
+                IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = Color(0xFF94A3B8))
+                }
+            }
+
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                BadgePill(task.category.label, Color(0xFFF1F5F9), Color(0xFF475569))
+                task.placeKeyword?.let {
+                    BadgePill("📍 $it", BrandGreenSoft, BrandGreen)
+                }
+                task.deadlineMillis?.let {
+                    BadgePill("⏰ ${formatTime(it)}", BrandAmberSoft, BrandAmber)
+                }
+                task.sourceApp?.let {
+                    BadgePill("来源: $it", BrandBlueSoft, BrandBlue)
+                }
+            }
+
+            task.sourceQuote?.takeIf { it.isNotBlank() }?.let { quote ->
+                Text(
+                    text = "原文：「$quote」",
+                    fontSize = 11.sp,
+                    color = Color(0xFF64748B)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GeoRouteScreen(
+    tasks: List<TaskEntity>,
+    places: List<PlaceEntity>,
+    selectedTaskIds: Set<Long>,
+    selectedDestId: Long?,
+    routePlan: RoutePlanResult,
+    onToggleSelectTask: (Long) -> Unit,
+    onSelectDestination: (Long?) -> Unit,
+    onSimulateArrive: (PlaceEntity) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. 路线汇总与绕行代价卡
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "纯本地离线顺路路线规划（零 AI 滥用）",
+                        color = Color(0xFF93C5FD),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "起点：${routePlan.startPoint.name}",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text("总步行：${routePlan.totalDistanceMeters}m / 约 ${routePlan.totalWalkMinutes} 分钟", color = Color(0xFFE2E8F0), fontSize = 13.sp)
+                    }
+                    routePlan.detourMinutes?.let { detour ->
+                        val destName = routePlan.destination?.name ?: "下一站"
+                        Text(
+                            text = "相对直接去「$destName」仅多绕行约 $detour 分钟 · ${if (routePlan.isAllFeasible) "时间充裕 ✓" else "部分地点接近闭馆 ⚠"}",
+                            color = if (routePlan.isAllFeasible) Color(0xFF34D399) else Color(0xFFFBBF24),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. 选择“我的下一站”终点
+        item {
+            Text("① 选择本次终点「我的下一站」（用于算绕行代价）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = selectedDestId == null,
+                    onClick = { onSelectDestination(null) },
+                    label = { Text("不限终点") }
+                )
+                places.filter { it.isCommonDestination || it.name.contains("宿舍") || it.name.contains("教") }.forEach { place ->
+                    FilterChip(
+                        selected = selectedDestId == place.id,
+                        onClick = { onSelectDestination(place.id) },
+                        label = { Text(place.name) }
+                    )
+                }
+            }
+        }
+
+        // 3. 自由勾选本次想一起办的几个待办
+        item {
+            Text("② 勾选本次出门想顺手办的待办（已选 ${selectedTaskIds.size} 项）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        }
+
+        items(tasks, key = { it.id }) { task ->
+            val checked = task.id in selectedTaskIds
+            Card(
+                colors = CardDefaults.cardColors(containerColor = if (checked) BrandBlueSoft.copy(alpha = 0.45f) else Color.White),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.clickable { onToggleSelectTask(task.id) }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = checked, onCheckedChange = { onToggleSelectTask(task.id) })
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(task.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(
+                            text = "📍 ${task.placeKeyword ?: "未绑定"} ${if (task.detail.isNotBlank()) "· ${task.detail}" else ""}",
+                            fontSize = 12.sp,
+                            color = Color(0xFF475569)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. 排出的顺路顺序卡片
+        if (routePlan.stops.isNotEmpty()) {
+            item {
+                Spacer(Modifier.height(4.dp))
+                Text("③ 推荐顺路办事顺序（结合距离与关门时间）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+            items(routePlan.stops.size) { index ->
+                val stop = routePlan.stops[index]
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(BrandBlue),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("${index + 1}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${stop.place.name} · ${stop.task.title}", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(
+                                text = "步行 ${stop.legDistanceMeters} 米（约 ${stop.legWalkMinutes} 分钟）" +
+                                    (stop.place.closeHour?.let { " · ${it}:00 关门" } ?: ""),
+                                fontSize = 12.sp,
+                                color = Color(0xFF64748B)
+                            )
+                            stop.closeWarning?.let { warn ->
+                                Text(text = "⚠ $warn", fontSize = 11.sp, color = BrandRed, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                }
+            }
+            routePlan.destination?.let { dest ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = BrandGreenSoft),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.LocationOn, contentDescription = null, tint = BrandGreen)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "终点：${dest.name}（最后一段步行 ${routePlan.finalLegMeters}m / 约 ${routePlan.finalLegMinutes} 分钟）",
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF065F46),
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Phase 1 顺路地理围栏模拟演示条
+        item {
+            Spacer(Modifier.height(4.dp))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("🧪 演示/验收模拟（模拟走到 100m 围栏内触发系统通知）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        places.filter { !it.isCommonDestination }.forEach { place ->
+                            OutlinedButton(onClick = { onSimulateArrive(place) }) {
+                                Text("模拟走到 ${place.name}", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrivacyCenterScreen(
+    privacyState: PrivacyToggleState,
+    logs: List<CaptureLogEntity>,
+    onUpdatePrivacy: ((PrivacyToggleState) -> PrivacyToggleState) -> Unit,
+    onClearAll: () -> Unit
+) {
+    val context = LocalContext.current
+    val notifEnabled = remember {
+        NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+    }
+    val exactAlarmAllowed = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms()
+        } else {
+            true
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = BrandGreenSoft),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("数据诚实与隐私边界声明", fontWeight = FontWeight.Bold, color = Color(0xFF065F46), fontSize = 14.sp)
+                    Text(
+                        text = "• 所有事项清单、常用地点与历史记录均保存在手机本地数据库；\n• Phase 1 解析 100% 本地离线完成；Phase 2 启用 DeepSeek L2 时，仅对脱敏占位后的短文本外发，绝不上传原始截屏及手机号/取件码。",
+                        fontSize = 12.sp,
+                        color = Color(0xFF047857)
+                    )
+                }
+            }
+        }
+
+        // 系统授权检查卡片
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("系统权限状态（随时可查可关）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    PermissionRow(
+                        title = "通知使用权（QQ/学习通/短信感知）",
+                        granted = notifEnabled,
+                        onAction = {
+                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        }
+                    )
+                    HorizontalDivider()
+                    PermissionRow(
+                        title = "Android 精确闹钟权限（防漏定时提醒）",
+                        granted = exactAlarmAllowed,
+                        onAction = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        // 白名单细粒度开关
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("应用感知白名单（私人聊天默认关闭）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    ToggleRow("总开关：允许零输入事务感知", privacyState.masterListenEnabled) { v ->
+                        onUpdatePrivacy { it.copy(masterListenEnabled = v) }
+                    }
+                    ToggleRow("短信 / 菜鸟 / 丰巢快递通知", privacyState.allowSmsDelivery) { v ->
+                        onUpdatePrivacy { it.copy(allowSmsDelivery = v) }
+                    }
+                    ToggleRow("学习通 / 雨课堂课程通知", privacyState.allowStudyApps) { v ->
+                        onUpdatePrivacy { it.copy(allowStudyApps = v) }
+                    }
+                    ToggleRow("QQ 班级与课程通知群", privacyState.allowQqGroup) { v ->
+                        onUpdatePrivacy { it.copy(allowQqGroup = v) }
+                    }
+                    ToggleRow("微信私人聊天通知（默认关闭）", privacyState.allowWeChatPrivate) { v ->
+                        onUpdatePrivacy { it.copy(allowWeChatPrivate = v) }
+                    }
+                }
+            }
+        }
+
+        // 脱敏审计日志
+        item {
+            Text("脱敏解析审计日志（最近 ${logs.size} 条）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        }
+        items(logs.take(10), key = { it.id }) { log ->
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(12.dp)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("[${log.routeLayer}] 来源：${log.sourcePkg} · ${log.userAction.name}", fontSize = 11.sp, color = BrandBlue, fontWeight = FontWeight.SemiBold)
+                    Text("脱敏文本：${log.maskedSnippet}", fontSize = 12.sp, color = Color(0xFF334155))
+                }
+            }
+        }
+
+        item {
+            OutlinedButton(
+                onClick = onClearAll,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = BrandRed),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("一键清空本机全部待办、变更历史与审计日志")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddOrParseDialog(
+    places: List<PlaceEntity>,
+    onDismiss: () -> Unit,
+    onAddManual: (String, String, TaskCategory, Long?, Int?) -> Unit,
+    onAnalyzeText: (String, String, Long) -> Unit
+) {
+    var modeTab by remember { mutableIntStateOf(1) } // 默认展示一键解析与变更测试
+    var title by remember { mutableStateOf("") }
+    var detail by remember { mutableStateOf("") }
+    var selectedPlaceId by remember { mutableStateOf(places.firstOrNull()?.id) }
+    var deadlineHours by remember { mutableStateOf("6") }
+
+    var inputText by remember { mutableStateOf("") }
+    var sourceName by remember { mutableStateOf("QQ · 软件2301通知群") }
+    var simulateStaleOldMsg by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            TabRow(selectedTabIndex = modeTab) {
+                Tab(selected = modeTab == 0, onClick = { modeTab = 0 }, text = { Text("手动建清单") })
+                Tab(selected = modeTab == 1, onClick = { modeTab = 1 }, text = { Text("解析通知/截屏") })
+            }
+        },
+        text = {
+            if (modeTab == 0) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("事项标题") }, singleLine = true)
+                    OutlinedTextField(value = detail, onValueChange = { detail = it }, label = { Text("备注（取件码/必带物品）") })
+                    OutlinedTextField(value = deadlineHours, onValueChange = { deadlineHours = it }, label = { Text("几小时后截止（留空不设闹钟）") }, singleLine = true)
+                    Text("绑定顺路地点：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        places.forEach { p ->
+                            FilterChip(
+                                selected = selectedPlaceId == p.id,
+                                onClick = { selectedPlaceId = p.id },
+                                label = { Text(p.name, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("一键填入 Phase 1 真实校园验收样例：", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = BrandBlue)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = {
+                            sourceName = "QQ · 软件2301通知群"
+                            simulateStaleOldMsg = false
+                            inputText = "明天上午的大物实验改到实验楼B301，预习报告照常带；另外体测补测明天下午4点在南区操场，必带校园卡"
+                        }) { Text("① 换教室+体测", fontSize = 11.sp) }
+
+                        OutlinedButton(onClick = {
+                            sourceName = "短信 · 丰巢快递柜"
+                            simulateStaleOldMsg = false
+                            inputText = "【丰巢】您的包裹已转放5号楼丰巢柜，新取件码884210，超18小时开始收费，联系13812345678"
+                        }) { Text("② 快递换柜+脱敏", fontSize = 11.sp) }
+
+                        OutlinedButton(onClick = {
+                            sourceName = "相册旧截屏 (2天前)"
+                            simulateStaleOldMsg = true
+                            inputText = "通知：大物实验课仍在三教204上课"
+                        }) { Text("③ 旧截屏防倒覆盖", fontSize = 11.sp) }
+                    }
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it },
+                        label = { Text("粘贴 QQ/微信/短信 或分享的 OCR 文本") },
+                        minLines = 3
+                    )
+                    if (simulateStaleOldMsg) {
+                        Text("⏱ 当前模拟：该截屏拍摄于 48 小时前（用于测试防旧截图覆盖新安排）", fontSize = 11.sp, color = BrandAmber)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                if (modeTab == 0) {
+                    onAddManual(title, detail, TaskCategory.LIFE, selectedPlaceId, deadlineHours.toIntOrNull())
+                } else {
+                    val ts = if (simulateStaleOldMsg) System.currentTimeMillis() - 48L * 3600_000L else System.currentTimeMillis()
+                    onAnalyzeText(inputText, sourceName, ts)
+                }
+            }) {
+                Text(if (modeTab == 0) "保存并设提醒" else "开始本地解析")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+private fun ProposalDiffConfirmDialog(
+    proposal: ParsedProposalItem,
+    remainingCount: Int,
+    formatTime: (Long?) -> String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val badgeTitle = when (proposal.action) {
+        ProposalAction.CREATE -> "✨ 发现新事项（共 $remainingCount 条待核对）"
+        ProposalAction.UPDATE -> "🔄 检测到原事项变更（确认后自动撤旧闹钟）"
+        ProposalAction.DUPLICATE -> "♻ 跨来源重复通知（建议合并去重）"
+        ProposalAction.STALE_SOURCE -> "🛡 拦截过时旧消息（防倒覆盖保护）"
+        ProposalAction.IGNORE -> "忽略"
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = if (proposal.action == ProposalAction.STALE_SOURCE) Icons.Rounded.WarningAmber else Icons.Rounded.NotificationsActive,
+                contentDescription = null,
+                tint = if (proposal.action == ProposalAction.STALE_SOURCE) BrandRed else BrandBlue
+            )
+        },
+        title = { Text(badgeTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (proposal.action == ProposalAction.UPDATE && proposal.targetTask != null) {
+                    val old = proposal.targetTask
+                    Card(colors = CardDefaults.cardColors(containerColor = BrandRedSoft.copy(alpha = 0.5f))) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text("旧版本 (v${old.version})", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BrandRed)
+                            Text("标题：${old.title}", fontSize = 12.sp)
+                            Text("地点：${old.placeKeyword ?: "未指定"} | 时间：${formatTime(old.deadlineMillis)}", fontSize = 12.sp)
+                            Text("原要求：${old.detail}", fontSize = 12.sp)
+                        }
+                    }
+                    Card(colors = CardDefaults.cardColors(containerColor = BrandGreenSoft.copy(alpha = 0.6f))) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text("新提议 (增量 Patch · 仅改提及字段)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BrandGreen)
+                            Text("地点：${proposal.patch.placeKeyword ?: "${old.placeKeyword ?: "未指定"}（保持不变）"}", fontSize = 12.sp)
+                            Text("时间：${proposal.patch.deadlineMillis?.let { formatTime(it) } ?: "${formatTime(old.deadlineMillis)}（保持不变）"}", fontSize = 12.sp)
+                            Text("变动摘要：${proposal.changeSummary ?: "-"}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                } else if (proposal.action == ProposalAction.CREATE) {
+                    Text("标题：${proposal.patch.title ?: "-"}", fontWeight = FontWeight.Bold)
+                    Text("细节：${proposal.patch.detailAppend ?: "无"}", fontSize = 13.sp)
+                    Text("地点：${proposal.patch.placeKeyword ?: "未指定"}", fontSize = 13.sp)
+                    Text(
+                        text = "时间：${formatTime(proposal.patch.deadlineMillis)}" +
+                            if (proposal.timeUncertain) "（⚠ 原文未写明具体时刻，请确认后手动补充）" else "",
+                        fontSize = 13.sp,
+                        color = if (proposal.timeUncertain) BrandAmber else Color(0xFF0F172A)
+                    )
+                } else {
+                    Text(proposal.changeSummary ?: "", fontSize = 13.sp, color = Color(0xFF334155))
+                }
+
+                HorizontalDivider()
+                Text("来源：${proposal.sourceApp}", fontSize = 11.sp, color = Color.Gray)
+                Text("原文证据：「${proposal.evidenceQuote}」", fontSize = 12.sp, color = Color(0xFF334155))
+                if (proposal.maskedPreview.isNotBlank()) {
+                    Text("隐私脱敏预览：${proposal.maskedPreview}", fontSize = 11.sp, color = BrandBlue)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm) {
+                Text(
+                    when (proposal.action) {
+                        ProposalAction.UPDATE -> "确认更新并撤旧闹钟"
+                        ProposalAction.STALE_SOURCE -> "知道了（保留新安排）"
+                        else -> "确认写入清单"
+                    }
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("忽略此条") }
+        }
+    )
+}
+
+@Composable
+private fun BadgePill(text: String, bg: Color, fg: Color) {
+    Surface(color = bg, shape = RoundedCornerShape(99.dp)) {
+        Text(
+            text = text,
+            color = fg,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+private fun PermissionRow(title: String, granted: Boolean, onAction: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(
+                text = if (granted) "已授权 ✓" else "未授权（可点右侧前往开启）",
+                fontSize = 11.sp,
+                color = if (granted) BrandGreen else BrandAmber
+            )
+        }
+        TextButton(onClick = onAction) {
+            Text(if (granted) "去管理" else "去开启")
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

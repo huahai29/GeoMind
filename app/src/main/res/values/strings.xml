@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">知途 GeoMind</string>
+    <string name="notification_listener_label">知途 · 零输入事务感知</string>
+</resources>
