@@ -737,20 +737,21 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
 
                 if (stopPlaces.isEmpty() && dest == null) return@launch
 
-                val fetched = withContext(Dispatchers.IO) {
-                    amapRouteService.fetchWalkMatrixForPlan(
-                        context = getApplication(),
-                        start = start,
-                        stopPlaces = stopPlaces,
-                        destination = dest
-                    )
-                }
+                val fetched = amapRouteService.fetchWalkMatrixForPlan(
+                    context = getApplication(),
+                    start = start,
+                    stopPlaces = stopPlaces,
+                    destination = dest
+                )
                 if (fetched.isNotEmpty()) {
                     _walkMatrix.value = _walkMatrix.value + fetched
                     if (!silent) _toastMessage.value = "已按高德真实步行路网重算顺路顺序"
                 } else if (!silent) {
                     _toastMessage.value = "步行路网暂不可用，已自动降级为离线直线估算"
                 }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                if (!silent) _toastMessage.value = "路网查询异常，已降级为离线估算"
             } finally {
                 _isRefreshingRoute.value = false
             }
@@ -758,15 +759,13 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * Phase 3A：调用高德北斗/GNSS 融合定位获取当前真实校园坐标，并立即按真实步行路网重算路线
+     * Phase 3A：调用高德北斗/GNSS 融合定位获取当前真实校园坐标（含系统原生 GNSS 自动兜底），并重算路线
      */
     fun refreshCurrentGpsLocation() {
         viewModelScope.launch {
             _isLocating.value = true
             try {
-                val res = withContext(Dispatchers.IO) {
-                    amapRouteService.fetchCurrentLocation(getApplication())
-                }
+                val res = amapRouteService.fetchCurrentLocation(getApplication())
                 res.onSuccess { point ->
                     _currentLocation.value = point
                     _toastMessage.value = "已更新当前定位：${point.name}"
@@ -774,6 +773,9 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 }.onFailure { err ->
                     _toastMessage.value = err.message ?: "定位失败，可先使用下方模拟位置"
                 }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                _toastMessage.value = "定位异常(${t.javaClass.simpleName})：${t.message ?: "已保留当前位置"}"
             } finally {
                 _isLocating.value = false
             }
