@@ -9,22 +9,33 @@
 
 ---
 
-## 当前进度：Phase 1 初版（纯离线核心底座已落地）
+## 当前进度：Phase 1 ~ 3 全链路已落地（`v0.3.1-phase3b` · 试用候选包就绪）
 
-- **Room 本地持久化（4 张核心表）**：`tasks`、`task_revisions`（变更审计历史）、`places`、`capture_logs`（隐私脱敏日志）。
-- **事项清单 + 定时防漏闹钟**：支持手动新建、编辑完成、按截止时间调度提醒；**改期确认或完成后强制按 `alarmRequestCode` 彻底撤销旧闹钟**。
-- **多源变更追踪与防错守卫**：
-  - 逐条 Item 增量 Patch 提议（仅改消息明确提及字段，保留原有效要求）；
-  - 新旧版本并排 Diff 对比 + 原文证据引用；
-  - **时间戳单调保护（`STALE_SOURCE`）**：阻止翻出的旧截图/旧通知倒覆盖已确认的新安排。
-- **全请求统一隐私脱敏网关（`PrivacyMasker`）**：候选初筛 + 全字段统一占位符脱敏（手机号/取件码/长编号）+ 临时编号映射 `T1..Tn`。
-- **自选待办 + “下一站”本地离线顺路路线规划（`RouteDetourEngine`）**：自由勾选本次出门想办的待办并选择终点，纯本地计算最优办事顺序、总耗时、绕行分钟数与闭馆可行性，并内置演示模拟触发系统顺路合并通知卡。
-- **隐私与感知控制中心**：支持透明查看脱敏日志、按 App 粒度开关白名单、跳转检查通知使用权与 Android 12+ 精确闹钟权限、一键清空本机数据。
+> 离线单元测试 **21 / 21 全部通过**（`GeoMindCoreTest` 9 + `DeepSeekL2ContractTest` 3 + `ScreenshotOcrProcessorTest` 3 + `RouteRoadNetworkTest` 2 + `NotificationCaptureEngineTest` 4）；首轮真实 DeepSeek (`deepseek-chat`) 12 条大学生场景样本实测：**变更识别 `7/7`（漏变更 `0`）、错合并率 `0/7`、外发序列化请求体隐私泄露 `0/12`**、单次均值 ~1.05s。
 
-## 后续路线
-- **Phase 2**：先用手工转写样本验通 DeepSeek L2（含 `detail_replace` 与时间不明守卫），再接随 APK 打包的 Google ML Kit 中文端侧离线 OCR。
-- **Phase 3**：单校区主动顺路规划（高德底图与步行路网）+ QQ 群/取件短信四字段全量通知监听 + 按 App 种类分组清单 & 单个 App 粒度隐私白名单。
-- **Phase 4**：`01/03` 前发试用包进行 10 人校园实测、`01/10` 功能冻结、`01/14` 完成初赛材料提交。
+- **Phase 1 · 离线清单底座与闹钟防误响加固**：
+  - Room 本地 4 张核心表（`tasks`、`task_revisions`、`places`、`capture_logs`），纯本地零云端同步；
+  - 定时提醒支持分钟级自定义与滚轮选择；改期/完成/删除强制凭旧 `alarmRequestCode` 撤旧闹钟；
+  - **投递前 DB 二次校验（`ReminderDeliveryGuard`）**：闹钟广播触发前强制查 Room 核对 `version / remindAtMillis / alarmRequestCode / isCompleted`，通知正文直读 Room 最新教室；
+  - **只改教室保时间按新版本重挂** + **开机/时间变更/精确闹钟权限恢复统一重排（`ReminderRescheduleReceiver`）**。
+- **Phase 2A · 全请求脱敏 DeepSeek L2 与分层路由**：
+  - `PrivacyMasker` 对新消息及初筛候选事项全字段统一替换手机号/取件码/长编号，并以临时编号 `T1..Tn` 替代真实主键，单元测试直接拦截实际序列化后的 HTTP 请求体断言 0 隐私泄露；
+  - `DeepSeekL2Parser` + `HybridTaskParseRouter`：单句标准新取件码/账单 0ms 走本地 L1，口语/多事项/变更走脱敏 L2，断网或异常自动降级 L1；支持 `detail_replace` 局部替换旧取件码并保留柜号、支持消息时间未知兜底与 `STALE_SOURCE` 单调时间保护。
+- **Phase 2B · 随 APK 打包中文离线 OCR（单次上限 9 张）**：
+  - 集成 bundled 版 Google ML Kit 中文端侧 OCR（`text-recognition-chinese:16.0.1`），国产机无需 Google Play Services，图片 100% 端侧离线识字绝不上传；
+  - 支持 App 内批量选图（≤9 张）及系统单图/多图分享（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`），自动过滤状态栏噪声并严格区分截图时间与消息发送时间。
+- **Phase 3A · 高德单校区主动顺路规划 + 地图一键选点**：
+  - 集成高德 Android 3D 地图（`3dmap:9.8.2`）+ 北斗/GNSS 定位 + 真实步行路网（`search:9.7.1`），≤4 站点查询完整两两步行矩阵以绕行校园围墙与校门，无路网时自动降级并诚实标注「离线直线估算」；
+  - 教室改到未建档新楼时立即清除旧 `placeId`、移出当前路线并提示「新地点待选点」，支持直接在高德底图落针建档并即时重算路线。
+- **Phase 3B · 四字段通知监听 + 精细白名单 + 按 App 种类分组**：
+  - `GeoMindNotificationListener` 严禁无障碍扫屏，未勾选 App 在代码第一行直接 `return` 零捕获；社交 App（QQ/微信）默认关闭，QQ 支持「仅关注群名关键词」过滤；
+  - 严格按 `EXTRA_MESSAGES → EXTRA_BIG_TEXT → EXTRA_TEXT_LINES → EXTRA_TITLE + EXTRA_TEXT` 四字段提取，隔离验证码、丢弃空壳通知、残缺通知生成带【打开原消息】与【截屏补全】的引导卡；
+  - Tab 1 新增「按 App 分组」5 组折叠视角（🛒购物与快递 / 💬社交与通知群 / 🎓校园与学习 / 💳账单与生活 / ✍️手动自建），Tab 3 实时记录「机型 × 来源」通知捕获分子/分母统计。
+
+## 后续路线（Phase 4 冲刺）
+- **当前 ~ `01/03`**：真机全链路体检 + 清理 [`BUGS.md`](./BUGS.md) P0 项，向 10 名同学发放校园试用包；
+- **`01/03 ~ 01/10`**：真实校园 5~7 天试用与围墙/校门实走采样，收集全部**分子/分母**真实指标，**`01/10` 冻结功能**；
+- **`01/11 ~ 01/14`**：修复交付问题、录制 3 分钟一镜到底实机演示视频、完稿全部初赛文档并于 **`2027-01-15 18:00`** 截止前提前提交。
 
 ---
 
@@ -96,4 +107,6 @@
    - **真机测试**：发送到 Android 8.0+ 手机上点击安装即可体验。
 
 ## 本地源码运行方式（可选）
-使用 **Android Studio (Ladybug / Jellyfish 及以上，JDK 17)** 打开本项目目录，等待 Gradle Sync 完成后即可编译运行至 Android 8.0+ 真机或模拟器，也可直接运行 `GeoMindCoreTest` 验证核心引擎单元测试。
+1. 复制根目录 [`secrets.properties.example`](./secrets.properties.example) 为 `secrets.properties`（已在 `.gitignore` 中忽略，切勿提交密钥），填入本地 `DEEPSEEK_API_KEY` 与 `AMAP_API_KEY`；
+2. 使用 **Android Studio (Ladybug / Jellyfish 及以上，JDK 17)** 打开本项目目录，等待 Gradle Sync 完成后即可编译运行至 Android 8.0+ 真机或模拟器；
+3. 命令行运行全套离线单元测试：`.\gradlew.bat :app:testDebugUnitTest`；如需联网运行 12 条真实 DeepSeek 样本评测：`.\gradlew.bat :app:testDebugUnitTest -DrunLiveDeepSeekEval=true`。
