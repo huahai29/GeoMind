@@ -9,7 +9,7 @@
 
 ---
 
-## 当前进度：Phase 1 ~ 3 全链路已落地（`v0.3.1-phase3b` · 试用候选包就绪）
+## 当前进度：Phase 1 ~ 3 全链路已落地（`v0.3.2-phase3b` · 试用候选包就绪）
 
 > 离线单元测试 **21 / 21 全部通过**（`GeoMindCoreTest` 9 + `DeepSeekL2ContractTest` 3 + `ScreenshotOcrProcessorTest` 3 + `RouteRoadNetworkTest` 2 + `NotificationCaptureEngineTest` 4）；首轮真实 DeepSeek (`deepseek-chat`) 12 条大学生场景样本实测：**变更识别 `7/7`（漏变更 `0`）、错合并率 `0/7`、外发序列化请求体隐私泄露 `0/12`**、单次均值 ~1.05s。
 
