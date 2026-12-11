@@ -13,8 +13,11 @@
     <!-- Android 13+ 系统通知权限（定时防漏提醒 & 顺路合并行动卡） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Android 12+ 精确闹钟权限（需在隐私与感知中心引导用户检查） -->
+    <!-- Android 12+ 精确闹钟权限 + 全屏闹钟唤醒 + 震动权限 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- 设备重启后自动恢复未到期的本地定时提醒 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -68,9 +71,23 @@
             </intent-filter>
         </activity>
 
+        <!-- 系统级全屏闹钟响铃页面（支持锁屏亮屏直接弹出 + 独立闹钟声道循环响铃） -->
+        <activity
+            android:name=".AlarmAlertActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
+
         <!-- 定时防漏提醒广播接收器（投递前查 Room 二次核对版本与时间，防旧提醒误响） -->
         <receiver
             android:name=".service.TaskReminderReceiver"
+            android:exported="false" />
+
+        <!-- 闹钟悬浮横幅快捷操作接收器（一键关闭闹钟 / 5分钟后再响） -->
+        <receiver
+            android:name=".service.AlarmActionReceiver"
             android:exported="false" />
 
         <!-- 开机/时间变更/精确闹钟权限恢复统一重排广播接收器 -->

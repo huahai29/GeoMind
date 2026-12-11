@@ -1,14 +1,18 @@
 package com.geomind.app.service
 
 import android.app.AlarmManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import com.geomind.app.AlarmAlertActivity
 import com.geomind.app.MainActivity
 import com.geomind.app.data.GeoMindDatabase
 import com.geomind.app.data.entity.TaskEntity
@@ -18,21 +22,23 @@ import com.geomind.app.engine.ReminderDeliveryDecision
 import com.geomind.app.engine.ReminderDeliveryGuard
 import com.geomind.app.engine.RescheduleReport
 import com.geomind.app.engine.ScheduledReminderPayload
+import com.geomind.app.engine.TaskUpdateEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
- * 定时防漏提醒与顺路合并行动卡调度器
- * 核心工程约束（DESIGN.md v2.2）：
- * 1. 改期确认、任务完成或删除时，必须凭旧 alarmRequestCode 彻底撤销旧闹钟；
- * 2. 只改教室不改时间时，保留原 remindAtMillis 并按新 version 重挂闹钟，避免旧广播因版本不一致被丢弃；
- * 3. 投递前强制查 Room 核对当前 version / remindAtMillis / alarmRequestCode / isCompleted，通知内容直接读 Room 最新字段；
- * 4. 开机与精确闹钟权限恢复共用同一套重排逻辑，注册前检查权限，未授权时安全降级不崩溃。
+ * 定时防漏闹钟与顺路合并行动卡调度器
+ * 核心工程约束（DESIGN.md v2.3）：
+ * 1. 改期确认、关闭闹钟、任务完成或删除时，必须凭旧 alarmRequestCode 彻底撤销旧闹钟；
+ * 2. 只改教室不改时间时，保留原 remindAtMillis 并按新 version 重挂闹钟；
+ * 3. 投递前强制查 Room 核对当前 version / remindAtMillis / alarmRequestCode / isCompleted；
+ * 4. 升级为真正系统级闹钟体验：setAlarmClock 穿透休眠 + 独立闹钟声道（USAGE_ALARM）持续响铃 + 锁屏全屏唤醒 AlarmAlertActivity + 5分钟小睡。
  */
 object TaskReminderScheduler {
 
-    const val CHANNEL_REMINDER = "geomind_deadline_reminder"
+    // 升级渠道 ID 至 v2，确保覆盖安装后系统立即启用独立闹钟铃声与震动波形
+    const val CHANNEL_REMINDER = "geomind_alarm_ringing_v2"
     const val CHANNEL_DETOUR = "geomind_detour_bundle"
 
     internal const val EXTRA_TASK_ID = "extra_task_id"
@@ -40,16 +46,34 @@ object TaskReminderScheduler {
     internal const val EXTRA_EXPECTED_REMIND_AT = "extra_expected_remind_at"
     internal const val EXTRA_EXPECTED_REQUEST_CODE = "extra_expected_request_code"
 
+    internal const val ACTION_DISMISS_ALARM = "com.geomind.app.ACTION_DISMISS_ALARM"
+    internal const val ACTION_SNOOZE_ALARM = "com.geomind.app.ACTION_SNOOZE_ALARM"
+    internal const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
+
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+            val alarmSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val alarmAudioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+
             val reminderChannel = NotificationChannel(
                 CHANNEL_REMINDER,
-                "知途 · 截止时间防漏提醒",
+                "知途 · 强力定时闹钟",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "作业 DDL、调课与会员自动续费防漏定时提醒"
+                description = "走系统闹钟声道持续响铃与震动，锁屏全屏唤醒提醒"
+                setSound(alarmSoundUri, alarmAudioAttrs)
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 600, 400, 600, 800)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setBypassDnd(true)
             }
+
             val detourChannel = NotificationChannel(
                 CHANNEL_DETOUR,
                 "知途 · 顺路合并行动卡",
@@ -57,6 +81,7 @@ object TaskReminderScheduler {
             ).apply {
                 description = "路过目标校园地点且来得及办理时触发的顺路合并提醒"
             }
+
             nm.createNotificationChannel(reminderChannel)
             nm.createNotificationChannel(detourChannel)
         }
@@ -84,7 +109,7 @@ object TaskReminderScheduler {
     }
 
     /**
-     * 改期确认、只改教室重挂、任务完成或删除时调用：凭 alarmRequestCode 彻底撤销旧闹钟
+     * 改期确认、只改教室重挂、关闭闹钟、任务完成或删除时调用：凭 alarmRequestCode 彻底撤销旧闹钟
      */
     fun cancelReminder(context: Context, alarmRequestCode: Int) {
         AndroidAlarmGateway(context.applicationContext).cancel(alarmRequestCode)
@@ -178,7 +203,17 @@ private class AndroidAlarmGateway(private val context: Context) : AlarmGateway {
             flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         ) ?: return
         try {
-            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            // 使用系统最高优先级 AlarmClock 通道：穿透 Doze 休眠最准时，状态栏显示系统闹钟图标
+            val showIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val showPi = PendingIntent.getActivity(
+                context,
+                task.alarmRequestCode,
+                showIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showPi), pi)
         } catch (_: SecurityException) {
             alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
         }
@@ -210,8 +245,9 @@ private class AndroidAlarmGateway(private val context: Context) : AlarmGateway {
 }
 
 /**
- * 定时防漏提醒广播接收器：
- * 投递前强制查 Room 校验当前版本、提醒时间、请求码与完成状态，并直接从 Room 读取最新标题与教室。
+ * 定时防漏闹钟广播接收器：
+ * 1. 投递前强制查 Room 校验当前版本、提醒时间、请求码与完成状态；
+ * 2. 校验通过后，拉起全屏闹钟页 AlarmAlertActivity + 发出持续响铃（FLAG_INSISTENT）的 CATEGORY_ALARM 闹钟通知。
  */
 class TaskReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -237,30 +273,119 @@ class TaskReminderReceiver : BroadcastReceiver() {
                 )
                 if (decision is ReminderDeliveryDecision.Deliver) {
                     TaskReminderScheduler.ensureChannels(appContext)
-                    val openIntent = Intent(appContext, MainActivity::class.java).apply {
+                    val notificationId = (decision.taskId and 0x7FFF).toInt() + 100
+
+                    val alarmActivityIntent = Intent(appContext, AlarmAlertActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        putExtra(AlarmAlertActivity.EXTRA_TASK_ID, decision.taskId)
+                        putExtra(AlarmAlertActivity.EXTRA_NOTIFICATION_ID, notificationId)
+                        putExtra(AlarmAlertActivity.EXTRA_TITLE, decision.title)
+                        putExtra(AlarmAlertActivity.EXTRA_DETAIL, decision.detail)
+                        putExtra(AlarmAlertActivity.EXTRA_PLACE, decision.placeKeyword)
                     }
-                    val pi = PendingIntent.getActivity(
+                    val fullScreenPi = PendingIntent.getActivity(
                         appContext,
-                        (decision.taskId and 0x7FFF).toInt(),
-                        openIntent,
+                        notificationId,
+                        alarmActivityIntent,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                     )
-                    val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+                    val dismissIntent = Intent(appContext, AlarmActionReceiver::class.java).apply {
+                        action = TaskReminderScheduler.ACTION_DISMISS_ALARM
+                        putExtra(TaskReminderScheduler.EXTRA_NOTIFICATION_ID, notificationId)
+                    }
+                    val dismissPi = PendingIntent.getBroadcast(
+                        appContext,
+                        notificationId + 10000,
+                        dismissIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+
+                    val snoozeIntent = Intent(appContext, AlarmActionReceiver::class.java).apply {
+                        action = TaskReminderScheduler.ACTION_SNOOZE_ALARM
+                        putExtra(TaskReminderScheduler.EXTRA_TASK_ID, decision.taskId)
+                        putExtra(TaskReminderScheduler.EXTRA_NOTIFICATION_ID, notificationId)
+                    }
+                    val snoozePi = PendingIntent.getBroadcast(
+                        appContext,
+                        notificationId + 20000,
+                        snoozeIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+
+                    val alarmSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+
                     val notification = NotificationCompat.Builder(appContext, TaskReminderScheduler.CHANNEL_REMINDER)
                         .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                        .setContentTitle(decision.title)
+                        .setContentTitle("⏰ ${decision.title.removePrefix("防漏提醒：")}")
                         .setContentText(decision.detail)
                         .setStyle(NotificationCompat.BigTextStyle().bigText(decision.detail))
-                        .setPriority(NotificationCompat.PRIORITY_HIGH)
-                        .setAutoCancel(true)
-                        .setContentIntent(pi)
+                        .setCategory(NotificationCompat.CATEGORY_ALARM)
+                        .setPriority(NotificationCompat.PRIORITY_MAX)
+                        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                        .setSound(alarmSoundUri)
+                        .setVibrate(longArrayOf(0, 600, 400, 600, 800))
+                        .setOngoing(true)
+                        .setAutoCancel(false)
+                        .setContentIntent(fullScreenPi)
+                        .setFullScreenIntent(fullScreenPi, true)
+                        .addAction(0, "🔕 关闭闹钟", dismissPi)
+                        .addAction(0, "⏱ 5分钟后再响", snoozePi)
                         .build()
 
-                    nm.notify((decision.taskId and 0x7FFF).toInt() + 100, notification)
+                    // FLAG_INSISTENT：让闹钟铃声与震动持续循环，直到用户点关闭或点进全屏响铃页
+                    notification.flags = notification.flags or Notification.FLAG_INSISTENT
+
+                    val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.notify(notificationId, notification)
+
+                    // 若当前系统允许直接拉起全屏闹钟界面（如前台/锁屏），直接呼出全屏响铃页
+                    runCatching { appContext.startActivity(alarmActivityIntent) }
                 }
             } finally {
                 pendingResult.finish()
+            }
+        }
+    }
+}
+
+/**
+ * 通知栏悬浮横幅快捷操作接收器（一键关闭闹钟 / 5分钟后再响）
+ */
+class AlarmActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val notificationId = intent.getIntExtra(TaskReminderScheduler.EXTRA_NOTIFICATION_ID, -1)
+        val appContext = context.applicationContext
+        if (notificationId > 0) {
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(notificationId)
+        }
+
+        if (intent.action == TaskReminderScheduler.ACTION_SNOOZE_ALARM) {
+            val taskId = intent.getLongExtra(TaskReminderScheduler.EXTRA_TASK_ID, -1L)
+            if (taskId <= 0L) return
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val dao = GeoMindDatabase.getInstance(appContext).taskDao()
+                    val task = dao.getById(taskId) ?: return@launch
+                    val now = System.currentTimeMillis()
+                    val snoozeAt = now + 5L * 60_000L
+                    val newVersion = task.version + 1
+                    val newReq = TaskUpdateEngine.nextAlarmRequestCode(task.alarmRequestCode, task.id, newVersion, now)
+                    TaskReminderScheduler.cancelReminder(appContext, task.alarmRequestCode)
+                    val updated = task.copy(
+                        remindAtMillis = snoozeAt,
+                        alarmRequestCode = newReq,
+                        version = newVersion,
+                        updatedAtMillis = now
+                    )
+                    dao.update(updated)
+                    TaskReminderScheduler.scheduleReminder(appContext, updated)
+                } finally {
+                    pendingResult.finish()
+                }
             }
         }
     }
