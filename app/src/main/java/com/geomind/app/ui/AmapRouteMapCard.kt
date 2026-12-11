@@ -4,6 +4,7 @@ import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.View
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.doOnLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.amap.api.maps.AMap
@@ -51,6 +53,7 @@ import com.amap.api.maps.TextureMapView
 import com.amap.api.maps.model.BitmapDescriptorFactory
 import com.amap.api.maps.model.LatLng
 import com.amap.api.maps.model.LatLngBounds
+import com.amap.api.maps.model.Marker
 import com.amap.api.maps.model.MarkerOptions
 import com.amap.api.maps.model.PolylineOptions
 import com.geomind.app.BuildConfig
@@ -79,6 +82,15 @@ private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
         var mapView: TextureMapView? = null
         var resumed = false
 
+        fun resumeIfAttached() {
+            val current = mapView ?: return
+            if (!resumed && current.isAttachedToWindow && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                runCatching { current.onResume() }
+                    .onSuccess { resumed = true }
+                    .onFailure(::reportFailure)
+            }
+        }
+
         fun pause() {
             if (resumed) {
                 resumed = false
@@ -86,24 +98,23 @@ private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
             }
         }
 
+        val attachListener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) = resumeIfAttached()
+            override fun onViewDetachedFromWindow(view: View) = pause()
+        }
+
         fun release() {
             pause()
             val current = mapView
             mapView = null
+            current?.removeOnAttachStateChangeListener(attachListener)
             runCatching { current?.onDestroy() }
                 .onFailure { Log.w("GeoMindMap", "Could not release AMap view", it) }
         }
 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    val current = mapView
-                    if (current != null && !resumed) {
-                        runCatching { current.onResume() }
-                            .onSuccess { resumed = true }
-                            .onFailure(::reportFailure)
-                    }
-                }
+                Lifecycle.Event.ON_RESUME -> resumeIfAttached()
                 Lifecycle.Event.ON_PAUSE -> pause()
                 Lifecycle.Event.ON_DESTROY -> release()
                 else -> Unit
@@ -112,8 +123,7 @@ private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
 
         runCatching {
             check(lifecycle.currentState != Lifecycle.State.DESTROYED)
-            // AMap 9.8.2 does not package a 32-bit x86 renderer.
-            check(Build.SUPPORTED_ABIS.any { it in setOf("arm64-v8a", "armeabi-v7a", "armeabi", "x86_64") }) {
+            check(Build.SUPPORTED_ABIS.any { it == "arm64-v8a" || it == "armeabi-v7a" }) {
                 "AMap has no renderer for this device ABI"
             }
             MapsInitializer.updatePrivacyShow(context, true, true)
@@ -121,6 +131,7 @@ private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
             val current = TextureMapView(context)
             mapView = current
             current.onCreate(Bundle())
+            current.addOnAttachStateChangeListener(attachListener)
             view = current
             lifecycle.addObserver(observer)
         }.onFailure(::reportFailure)
@@ -143,6 +154,7 @@ private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
 fun AmapRouteMapCard(
     routePlan: RoutePlanResult,
     isRefreshingRoadNet: Boolean,
+    showNativeMap: Boolean,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -158,13 +170,17 @@ fun AmapRouteMapCard(
     }
 
     var mapFailed by remember(context) { mutableStateOf(false) }
-    val mapView = if (mapFailed) null else rememberAmapView { mapFailed = true }
+    val mapView = if (mapFailed || !showNativeMap) null else rememberAmapView { mapFailed = true }
 
     if (mapView == null) {
         FallbackCampusTopologyCard(
             routePlan = routePlan,
             bannerTitle = "校园路线示意图",
-            bannerSubtitle = if (mapFailed) "高德底图无法加载，仍可查看路线与地点。" else "正在加载高德底图。",
+            bannerSubtitle = when {
+                mapFailed -> "高德底图无法加载，仍可查看路线与地点。"
+                !showNativeMap -> "正在选点，关闭选点后恢复地图。"
+                else -> "正在加载高德底图。"
+            },
             modifier = modifier
         )
         return
@@ -198,11 +214,14 @@ fun AmapRouteMapCard(
                     }
                 },
                 update = { mv ->
-                    try {
-                        renderRouteOnMap(checkNotNull(mv.map), routePlan)
-                    } catch (t: Throwable) {
-                        Log.w("GeoMindMap", "Could not render route map", t)
-                        mapFailed = true
+                    mv.doOnLayout {
+                        if (it.isAttachedToWindow) {
+                            runCatching { renderRouteOnMap(checkNotNull(mv.map), routePlan, it.width, it.height) }
+                                .onFailure { error ->
+                                    Log.w("GeoMindMap", "Could not render route map", error)
+                                    mapFailed = true
+                                }
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxSize()
@@ -325,11 +344,10 @@ private fun FallbackCampusTopologyCard(
     }
 }
 
-private fun renderRouteOnMap(aMap: AMap, routePlan: RoutePlanResult) {
+private fun renderRouteOnMap(aMap: AMap, routePlan: RoutePlanResult, width: Int, height: Int) {
     aMap.clear()
 
     val boundsBuilder = LatLngBounds.Builder()
-    var pointCount = 0
 
     // 1. 起点
     val startLatLng = LatLng(routePlan.startPoint.latitude, routePlan.startPoint.longitude)
@@ -340,7 +358,6 @@ private fun renderRouteOnMap(aMap: AMap, routePlan: RoutePlanResult) {
             .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE))
     )
     boundsBuilder.include(startLatLng)
-    pointCount++
 
     // 2. 推荐顺路待办点（1..N）
     routePlan.stops.forEachIndexed { idx, stop ->
@@ -353,7 +370,6 @@ private fun renderRouteOnMap(aMap: AMap, routePlan: RoutePlanResult) {
                 .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_ORANGE))
         )
         boundsBuilder.include(pos)
-        pointCount++
     }
 
     // 3. 下一站终点
@@ -366,7 +382,6 @@ private fun renderRouteOnMap(aMap: AMap, routePlan: RoutePlanResult) {
                 .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_GREEN))
         )
         boundsBuilder.include(destLatLng)
-        pointCount++
     }
 
     // 4. 绘制步行轨迹（真实路网用蓝色实线；无路网估算用琥珀虚线）
@@ -383,13 +398,13 @@ private fun renderRouteOnMap(aMap: AMap, routePlan: RoutePlanResult) {
         polyPoints.forEach { boundsBuilder.include(it) }
     }
 
-    // 5. 自动缩放视野覆盖整条校园路线
-    runCatching {
-        if (pointCount >= 2) {
-            aMap.moveCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 90))
-        } else {
-            aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(startLatLng, 16.5f))
-        }
+    // 地图布局完成后再计算视野，避免使用尚未测出的宽高。
+    val bounds = boundsBuilder.build()
+    if (bounds.southwest != bounds.northeast && width > 0 && height > 0) {
+        val padding = (minOf(width, height) / 8).coerceAtMost(90)
+        aMap.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds, width, height, padding))
+    } else {
+        aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(startLatLng, 16.5f))
     }
 }
 
@@ -400,6 +415,7 @@ private fun renderRouteOnMap(aMap: AMap, routePlan: RoutePlanResult) {
 fun AmapPlacePickerDialog(
     initialPlaceName: String,
     initialCenter: GeoPoint,
+    editCoordinatesOnly: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (name: String, lat: Double, lng: Double, closeHour: Int?, isCommonDestination: Boolean) -> Unit
 ) {
@@ -408,11 +424,10 @@ fun AmapPlacePickerDialog(
     var placeName by remember(initialPlaceName) { mutableStateOf(initialPlaceName) }
     var closeHourText by remember { mutableStateOf("22") }
     var isCommonDest by remember { mutableStateOf(false) }
-    var pickedLatLng by remember(initialCenter) {
-        mutableStateOf(LatLng(initialCenter.latitude, initialCenter.longitude))
-    }
-    var latInput by remember(initialCenter) { mutableStateOf(String.format(Locale.US, "%.5f", initialCenter.latitude)) }
-    var lngInput by remember(initialCenter) { mutableStateOf(String.format(Locale.US, "%.5f", initialCenter.longitude)) }
+    var latInput by remember(initialCenter) { mutableStateOf(initialCenter.latitude.toString()) }
+    var lngInput by remember(initialCenter) { mutableStateOf(initialCenter.longitude.toString()) }
+    val latitude = latInput.toDoubleOrNull()?.takeIf { it in -90.0..90.0 }
+    val longitude = lngInput.toDoubleOrNull()?.takeIf { it in -180.0..180.0 }
 
     var mapFailed by remember(context) { mutableStateOf(false) }
     val mapView = if (BuildConfig.AMAP_API_KEY.isBlank() || mapFailed) {
@@ -420,12 +435,13 @@ fun AmapPlacePickerDialog(
     } else {
         rememberAmapView { mapFailed = true }
     }
+    var marker by remember(mapView) { mutableStateOf<Marker?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "地图选点建档",
+                text = if (editCoordinatesOnly) "校正「$initialPlaceName」的位置" else "地图选点建档",
                 fontWeight = FontWeight.Bold,
                 fontSize = 16.sp
             )
@@ -444,11 +460,11 @@ fun AmapPlacePickerDialog(
                                 mapView.apply {
                                     runCatching {
                                         val aMap = checkNotNull(map)
-                                        aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(pickedLatLng, 16.5f))
+                                        val center = LatLng(initialCenter.latitude, initialCenter.longitude)
+                                        aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(center, 16.5f))
                                         aMap.setOnMapClickListener { latLng ->
-                                            pickedLatLng = latLng
-                                            latInput = String.format(Locale.US, "%.5f", latLng.latitude)
-                                            lngInput = String.format(Locale.US, "%.5f", latLng.longitude)
+                                            latInput = latLng.latitude.toString()
+                                            lngInput = latLng.longitude.toString()
                                         }
                                     }.onFailure {
                                         Log.w("GeoMindMap", "Place picker map unavailable", it)
@@ -459,13 +475,21 @@ fun AmapPlacePickerDialog(
                             update = { mv ->
                                 runCatching {
                                     val aMap = checkNotNull(mv.map)
-                                    aMap.clear()
-                                    aMap.addMarker(
-                                        MarkerOptions()
-                                            .position(pickedLatLng)
-                                            .title(placeName.ifBlank { "已选位置" })
-                                            .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_RED))
-                                    )
+                                    if (latitude == null || longitude == null) return@runCatching
+                                    val position = LatLng(latitude, longitude)
+                                    val label = placeName.ifBlank { "已选位置" }
+                                    val current = marker
+                                    if (current != null) {
+                                        current.position = position
+                                        current.title = label
+                                    } else {
+                                        marker = aMap.addMarker(
+                                            MarkerOptions()
+                                                .position(position)
+                                                .title(label)
+                                                .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_RED))
+                                        )
+                                    }
                                 }.onFailure {
                                     Log.w("GeoMindMap", "Place picker map unavailable", it)
                                     mapFailed = true
@@ -486,22 +510,16 @@ fun AmapPlacePickerDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
                             value = latInput,
-                            onValueChange = {
-                                latInput = it
-                                val lat = it.toDoubleOrNull()
-                                if (lat != null) pickedLatLng = LatLng(lat, pickedLatLng.longitude)
-                            },
+                            onValueChange = { latInput = it },
+                            isError = latitude == null,
                             label = { Text("纬度", fontSize = 11.sp) },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedTextField(
                             value = lngInput,
-                            onValueChange = {
-                                lngInput = it
-                                val lng = it.toDoubleOrNull()
-                                if (lng != null) pickedLatLng = LatLng(pickedLatLng.latitude, lng)
-                            },
+                            onValueChange = { lngInput = it },
+                            isError = longitude == null,
                             label = { Text("经度", fontSize = 11.sp) },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -510,57 +528,56 @@ fun AmapPlacePickerDialog(
                 }
 
                 Text(
-                    text = String.format(
-                        Locale.US,
-                        "已选坐标(GCJ-02)：%.5f, %.5f",
-                        pickedLatLng.latitude,
-                        pickedLatLng.longitude
-                    ),
+                    text = if (latitude != null && longitude != null) {
+                        String.format(Locale.US, "已选坐标(GCJ-02)：%.5f, %.5f", latitude, longitude)
+                    } else {
+                        "请输入有效的纬度和经度"
+                    },
                     fontSize = 11.sp,
                     color = BrandBlue
                 )
 
-                OutlinedTextField(
-                    value = placeName,
-                    onValueChange = { placeName = it },
-                    label = { Text("校园地点名称（如 新建创新楼502）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = closeHourText,
-                    onValueChange = { closeHourText = it },
-                    label = { Text("闭馆/关门小时（0-23，留空不限）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("设为常用「下一站」快捷终点", fontSize = 12.sp)
-                    Switch(checked = isCommonDest, onCheckedChange = { isCommonDest = it })
+                if (!editCoordinatesOnly) {
+                    OutlinedTextField(
+                        value = placeName,
+                        onValueChange = { placeName = it },
+                        label = { Text("校园地点名称（如 新建创新楼502）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = closeHourText,
+                        onValueChange = { closeHourText = it },
+                        label = { Text("闭馆/关门小时（0-23，留空不限）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("设为常用「下一站」快捷终点", fontSize = 12.sp)
+                        Switch(checked = isCommonDest, onCheckedChange = { isCommonDest = it })
+                    }
                 }
             }
         },
         confirmButton = {
             Button(
-                enabled = placeName.isNotBlank() &&
-                    latInput.toDoubleOrNull()?.let { it in -90.0..90.0 } == true &&
-                    lngInput.toDoubleOrNull()?.let { it in -180.0..180.0 } == true,
+                enabled = placeName.isNotBlank() && latitude != null && longitude != null,
                 onClick = {
                     val closeH = closeHourText.toIntOrNull()?.takeIf { it in 0..23 }
                     onConfirm(
                         placeName.trim(),
-                        pickedLatLng.latitude,
-                        pickedLatLng.longitude,
+                        latitude ?: return@Button,
+                        longitude ?: return@Button,
                         closeH,
                         isCommonDest
                     )
                 }
             ) {
-                Text("保存坐标并重算路线")
+                Text(if (editCoordinatesOnly) "保存校正" else "保存坐标并重算路线")
             }
         },
         dismissButton = {

@@ -6,11 +6,17 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
+import com.amap.api.location.AMapLocation
 import com.amap.api.location.AMapLocationClient
 import com.amap.api.location.AMapLocationClientOption
+import com.amap.api.location.CoordinateConverter
+import com.amap.api.location.DPoint
 import com.amap.api.services.core.AMapException
 import com.amap.api.services.core.LatLonPoint
 import com.amap.api.services.route.BusRouteResult
@@ -74,7 +80,7 @@ class AmapWalkingRouteService {
                 return amapResult
             }
             // 高德定位失败（如模拟器 SHA1/网络问题）时，尝试原生北斗/GPS 兜底
-            val nativeFallback = tryNativeLastKnownLocation(appContext)
+            val nativeFallback = tryNativeLocation(appContext)
             if (nativeFallback != null) {
                 return Result.success(nativeFallback)
             }
@@ -82,7 +88,7 @@ class AmapWalkingRouteService {
         }
 
         // 2. 未配高德 Key 时直接走 Android 原生北斗/GPS 离线定位
-        val nativeLoc = tryNativeLastKnownLocation(appContext)
+        val nativeLoc = tryNativeLocation(appContext)
         return if (nativeLoc != null) {
             Result.success(nativeLoc)
         } else {
@@ -115,6 +121,8 @@ class AmapWalkingRouteService {
                         isOnceLocation = true
                         isOnceLocationLatest = true
                         isNeedAddress = true
+                        setOffset(true)
+                        setLocationCacheEnable(false)
                         httpTimeOut = timeoutMillis
                     }
                     client?.setLocationOption(option)
@@ -122,15 +130,22 @@ class AmapWalkingRouteService {
                         mainHandler.post {
                             if (!cont.isActive) return@post
                             safeDestroy()
-                            if (loc != null && loc.errorCode == 0 &&
-                                loc.latitude in -90.0..90.0 && loc.longitude in -180.0..180.0 &&
-                                (loc.latitude != 0.0 || loc.longitude != 0.0)
+                            if (loc != null && loc.errorCode == 0 && hasValidCoordinates(loc) &&
+                                System.currentTimeMillis() - loc.time in -10_000L..120_000L
                             ) {
                                 val label = loc.poiName?.takeIf { it.isNotBlank() }
                                     ?: loc.aoiName?.takeIf { it.isNotBlank() }
                                     ?: loc.street?.takeIf { it.isNotBlank() }
                                     ?: String.format(Locale.US, "%.4f,%.4f", loc.latitude, loc.longitude)
-                                cont.resume(Result.success(GeoPoint("当前位置 · $label", loc.latitude, loc.longitude)))
+                                val point = if (loc.coordType == AMapLocation.COORD_TYPE_WGS84) {
+                                    toMapPoint(appContext, loc, "当前位置 · $label")
+                                } else {
+                                    GeoPoint("当前位置 · $label", loc.latitude, loc.longitude)
+                                }
+                                cont.resume(
+                                    point?.let { Result.success(it) }
+                                        ?: Result.failure(IllegalStateException("定位坐标转换失败"))
+                                )
                             } else {
                                 val err = loc?.let { "高德定位失败(${it.errorCode}): ${it.errorInfo}" } ?: "定位返回空"
                                 cont.resume(Result.failure(IllegalStateException(err)))
@@ -155,31 +170,61 @@ class AmapWalkingRouteService {
      * Android 系统原生北斗/GPS 离线兜底定位（0 依赖，兼容 MuMu 等模拟器虚拟定位）
      */
     @SuppressLint("MissingPermission")
-    private fun tryNativeLastKnownLocation(appContext: Context): GeoPoint? {
-        return runCatching {
-            val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
-            val providers = listOf(
-                LocationManager.GPS_PROVIDER,
-                LocationManager.NETWORK_PROVIDER,
-                LocationManager.PASSIVE_PROVIDER
-            )
-            var best: Location? = null
-            for (provider in providers) {
-                val loc = runCatching { lm.getLastKnownLocation(provider) }.getOrNull() ?: continue
-                if (loc.latitude == 0.0 && loc.longitude == 0.0) continue
-                if (best == null || loc.accuracy < best.accuracy) {
-                    best = loc
+    private suspend fun tryNativeLocation(appContext: Context): GeoPoint? {
+        val manager = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val fine = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val providers = if (fine) {
+            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+        } else {
+            listOf(LocationManager.NETWORK_PROVIDER)
+        }
+        val activeProvider = providers.firstOrNull { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
+            ?: return null
+        val fresh = withTimeoutOrNull(5_000L) {
+            suspendCancellableCoroutine<Location?> { continuation ->
+                val signal = CancellationSignal()
+                continuation.invokeOnCancellation { signal.cancel() }
+                try {
+                    LocationManagerCompat.getCurrentLocation(
+                        manager, activeProvider, signal, ContextCompat.getMainExecutor(appContext)
+                    ) { continuation.resume(it) }
+                } catch (_: SecurityException) {
+                    continuation.resume(null)
+                } catch (_: IllegalArgumentException) {
+                    continuation.resume(null)
                 }
             }
-            best?.let {
-                GeoPoint(
-                    name = String.format(Locale.US, "当前定位(系统GNSS %.4f,%.4f)", it.latitude, it.longitude),
-                    latitude = it.latitude,
-                    longitude = it.longitude
-                )
-            }
-        }.getOrNull()
+        }
+        val location = fresh?.takeIf(::isUsableLocation)
+            ?: providers.mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
+                .filter(::isUsableLocation)
+                .minByOrNull { if (it.hasAccuracy()) it.accuracy else Float.MAX_VALUE }
+            ?: return null
+        val label = if (location == fresh) "当前位置 · 系统定位" else "近期位置 · 系统定位"
+        return toMapPoint(appContext, location, label)
     }
+
+    private fun isUsableLocation(location: Location): Boolean {
+        val age = SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos
+        return age in 0..120_000_000_000L && hasValidCoordinates(location)
+    }
+
+    private fun hasValidCoordinates(location: Location): Boolean =
+        location.latitude in -90.0..90.0 &&
+            location.longitude in -180.0..180.0 &&
+            (location.latitude != 0.0 || location.longitude != 0.0)
+
+    private fun toMapPoint(context: Context, location: Location, label: String): GeoPoint? = runCatching {
+        val gps = DPoint(location.latitude, location.longitude)
+        val point = if (CoordinateConverter.isAMapDataAvailable(gps.latitude, gps.longitude)) {
+            CoordinateConverter(context).from(CoordinateConverter.CoordType.GPS).coord(gps).convert()
+        } else {
+            gps
+        }
+        if (point.latitude !in -90.0..90.0 || point.longitude !in -180.0..180.0) return null
+        GeoPoint(label, point.latitude, point.longitude)
+    }.getOrNull()
 
     /**
      * 为当前选中的校园待办与下一站批量查询高德真实步行路网矩阵

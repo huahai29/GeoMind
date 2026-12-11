@@ -120,8 +120,7 @@ dependencies {
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
     // Phase 3A 高德 Android SDK（3dmap 9.8.2 已内置定位与围栏模块 + search 9.7.1 提供真实步行路网规划）
-    implementation("com.amap.api:3dmap:9.8.2")
-    implementation("com.amap.api:search:9.7.1")
+    implementation("com.amap.api:3dmap-location-search:11.3.100_loc11.3.101_sea9.8.1")
 
     // 单元测试 + MockWebServer（拦截实际序列化后的 HTTP 请求体做隐私断言）
     testImplementation("junit:junit:4.13.2")

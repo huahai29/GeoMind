@@ -34,12 +34,14 @@ import com.geomind.app.service.NotificationCaptureStore
 import com.geomind.app.service.NotificationSourceMetrics
 import com.geomind.app.service.TaskReminderScheduler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -101,14 +103,14 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     val selectedDestinationId: StateFlow<Long?> = _selectedDestinationId.asStateFlow()
 
     // 当前模拟/真实起点（默认设为“三教204”，Phase 3 接入高德北斗/GNSS 实时定位）
-    private val _currentLocation = MutableStateFlow(
-        GeoPoint("当前位置 · 三教附近", 34.2452, 108.9125)
-    )
+    private val demoStart = GeoPoint("演示起点 · 三教附近", 34.2452, 108.9125)
+    private val _currentLocation = MutableStateFlow(demoStart)
     val currentLocation: StateFlow<GeoPoint> = _currentLocation.asStateFlow()
 
     // Phase 3A：高德步行路网矩阵缓存与刷新状态
     private val _walkMatrix = MutableStateFlow<Map<String, WalkLegMetrics>>(emptyMap())
     private val _isRefreshingRoute = MutableStateFlow(false)
+    private var roadNetworkRefresh: Job? = null
     val isRefreshingRoute: StateFlow<Boolean> = _isRefreshingRoute.asStateFlow()
 
     private val _isLocating = MutableStateFlow(false)
@@ -151,7 +153,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         RoutePlanResult(
-            startPoint = GeoPoint("三教附近", 34.2452, 108.9125),
+            startPoint = demoStart,
             destination = null,
             stops = emptyList(),
             finalLegMeters = 0,
@@ -723,14 +725,15 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             if (!silent) _toastMessage.value = "未配置高德 API Key，当前使用离线直线估算"
             return
         }
-        viewModelScope.launch {
+        roadNetworkRefresh?.cancel()
+        roadNetworkRefresh = viewModelScope.launch {
             _isRefreshingRoute.value = true
             try {
                 val allPlaces = placeDao.getAllPlaces()
                 val placeMap = allPlaces.associateBy { it.id }
                 val selectedIds = _selectedTaskIds.value
-                val stopPlaces = tasks.value
-                    .filter { !it.isCompleted && it.id in selectedIds }
+                val stopPlaces = taskDao.getActiveTasks()
+                    .filter { it.id in selectedIds }
                     .mapNotNull { t -> t.placeId?.let { placeMap[it] } }
                 val dest = _selectedDestinationId.value?.let { placeMap[it] }
                 val start = _currentLocation.value
@@ -753,7 +756,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 if (t is kotlinx.coroutines.CancellationException) throw t
                 if (!silent) _toastMessage.value = "路网查询异常，已降级为离线估算"
             } finally {
-                _isRefreshingRoute.value = false
+                if (isActive) _isRefreshingRoute.value = false
             }
         }
     }
@@ -794,7 +797,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         isCommonDestination: Boolean
     ) {
         val trimmed = placeName.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() || latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return
         viewModelScope.launch {
             val newPlaceId = placeDao.insert(
                 PlaceEntity(
@@ -830,11 +833,23 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateSavedPlaceCoordinates(place: PlaceEntity, latitude: Double, longitude: Double) {
+        if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return
+        viewModelScope.launch {
+            if (placeDao.updateCoordinates(place.id, latitude, longitude) == 0) {
+                _toastMessage.value = "此地点已删除"
+                return@launch
+            }
+            _toastMessage.value = "已校正「${place.name}」的坐标"
+            refreshWalkingRoadNetwork(silent = true)
+        }
+    }
+
     /**
      * 演示/验收辅助：模拟走到某个校园地点 100m 围栏内，真实触发系统顺路合并通知卡
      */
     fun simulateArriveAtPlace(place: PlaceEntity) {
-        _currentLocation.value = GeoPoint("当前位置 · ${place.name}附近", place.latitude, place.longitude)
+        _currentLocation.value = GeoPoint("模拟起点 · ${place.name}附近", place.latitude, place.longitude)
         refreshWalkingRoadNetwork(silent = true)
         val tasksAtPlace = tasks.value.filter { !it.isCompleted && it.placeId == place.id }
         if (tasksAtPlace.isEmpty()) {

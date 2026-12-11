@@ -106,6 +106,7 @@ import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskRevisionEntity
 import com.geomind.app.engine.AppGroup
+import com.geomind.app.engine.GeoPoint
 import com.geomind.app.engine.MonitoredAppCatalog
 import com.geomind.app.engine.NotificationWhitelistConfig
 import com.geomind.app.engine.OcrBatchLimitPolicy
@@ -160,6 +161,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     var confirmDeleteTask by remember { mutableStateOf<TaskEntity?>(null) }
     var showPlacePickerDialog by remember { mutableStateOf(false) }
     var placePickerTargetTask by remember { mutableStateOf<TaskEntity?>(null) }
+    var placeToCorrect by remember { mutableStateOf<PlaceEntity?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val appContext = LocalContext.current
@@ -351,6 +353,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     routePlan = routePlan,
                     isRefreshingRoute = isRefreshingRoute,
                     isLocating = isLocating,
+                    showNativeMap = !showPlacePickerDialog,
                     onToggleSelectTask = viewModel::toggleSelectTaskForRoute,
                     onSelectDestination = viewModel::selectDestination,
                     onLocateMe = requestLocateMe,
@@ -361,6 +364,10 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     },
                     onAddNewCampusPlace = {
                         placePickerTargetTask = null
+                        showPlacePickerDialog = true
+                    },
+                    onCorrectPlace = { place ->
+                        placeToCorrect = place
                         showPlacePickerDialog = true
                     },
                     onSimulateArrive = viewModel::simulateArriveAtPlace
@@ -381,24 +388,32 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
 
     // 弹窗：高德地图一键选点建档（解决「新地点待选点」并立即重算顺路路线）
     if (showPlacePickerDialog) {
+        val savedPlace = placeToCorrect
         AmapPlacePickerDialog(
-            initialPlaceName = placePickerTargetTask?.placeKeyword.orEmpty(),
-            initialCenter = currentLocation,
+            initialPlaceName = savedPlace?.name ?: placePickerTargetTask?.placeKeyword.orEmpty(),
+            initialCenter = savedPlace?.let { GeoPoint(it.name, it.latitude, it.longitude) } ?: currentLocation,
+            editCoordinatesOnly = savedPlace != null,
             onDismiss = {
                 showPlacePickerDialog = false
                 placePickerTargetTask = null
+                placeToCorrect = null
             },
             onConfirm = { name, lat, lng, closeH, isCommonDest ->
-                viewModel.savePickedPlaceAndBindTask(
-                    targetTask = placePickerTargetTask,
-                    placeName = name,
-                    latitude = lat,
-                    longitude = lng,
-                    closeHour = closeH,
-                    isCommonDestination = isCommonDest
-                )
+                if (savedPlace != null) {
+                    viewModel.updateSavedPlaceCoordinates(savedPlace, lat, lng)
+                } else {
+                    viewModel.savePickedPlaceAndBindTask(
+                        targetTask = placePickerTargetTask,
+                        placeName = name,
+                        latitude = lat,
+                        longitude = lng,
+                        closeHour = closeH,
+                        isCommonDestination = isCommonDest
+                    )
+                }
                 showPlacePickerDialog = false
                 placePickerTargetTask = null
+                placeToCorrect = null
             }
         )
     }
@@ -870,12 +885,14 @@ private fun GeoRouteScreen(
     routePlan: RoutePlanResult,
     isRefreshingRoute: Boolean,
     isLocating: Boolean,
+    showNativeMap: Boolean,
     onToggleSelectTask: (Long) -> Unit,
     onSelectDestination: (Long?) -> Unit,
     onLocateMe: () -> Unit,
     onRefreshRoadNet: () -> Unit,
     onPickPlaceForTask: (TaskEntity) -> Unit,
     onAddNewCampusPlace: () -> Unit,
+    onCorrectPlace: (PlaceEntity) -> Unit,
     onSimulateArrive: (PlaceEntity) -> Unit
 ) {
     val isRoadNet = routePlan.distanceSource == RouteDistanceSource.AMAP_WALK_ROADNET
@@ -888,7 +905,8 @@ private fun GeoRouteScreen(
         item {
             AmapRouteMapCard(
                 routePlan = routePlan,
-                isRefreshingRoadNet = isRefreshingRoute
+                isRefreshingRoadNet = isRefreshingRoute,
+                showNativeMap = showNativeMap
             )
         }
 
@@ -1026,6 +1044,19 @@ private fun GeoRouteScreen(
         }
 
         // 3. 自由勾选本次想一起办的几个待办
+        if (places.isNotEmpty()) {
+            item {
+                Text("校正已保存地点", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    places.forEach { place ->
+                        TextButton(onClick = { onCorrectPlace(place) }) { Text(place.name) }
+                    }
+                }
+            }
+        }
         item {
             Text("② 勾选本次出门想顺手办的待办（已选 ${selectedTaskIds.size} 项）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }

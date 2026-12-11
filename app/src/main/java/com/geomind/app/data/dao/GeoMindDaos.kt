@@ -65,6 +65,9 @@ interface PlaceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(places: List<PlaceEntity>)
 
+    @Query("UPDATE places SET latitude = :latitude, longitude = :longitude WHERE id = :placeId")
+    suspend fun updateCoordinates(placeId: Long, latitude: Double, longitude: Double): Int
+
     @Delete
     suspend fun delete(place: PlaceEntity)
 }
