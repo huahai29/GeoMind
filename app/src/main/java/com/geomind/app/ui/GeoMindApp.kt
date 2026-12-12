@@ -115,6 +115,7 @@ import com.geomind.app.engine.NotificationWhitelistConfig
 import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
+import com.geomind.app.engine.canChooseDeadline
 import com.geomind.app.engine.TaskUpdateEngine
 import com.geomind.app.engine.deadlineGroup
 import com.geomind.app.engine.RouteDistanceSource
@@ -170,6 +171,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     var confirmCompleteTask by remember { mutableStateOf<TaskEntity?>(null) }
     var confirmDeleteTask by remember { mutableStateOf<TaskEntity?>(null) }
     var showPlacePickerDialog by remember { mutableStateOf(false) }
+    val routeMapHost = rememberRouteMapHost(amapStatus, currentTab == 1 && !showPlacePickerDialog)
     var showAmapConsent by rememberSaveable { mutableStateOf(false) }
     var placePickerTargetTask by remember { mutableStateOf<TaskEntity?>(null) }
     var placeToCorrect by remember { mutableStateOf<PlaceEntity?>(null) }
@@ -362,6 +364,8 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                     selectedTaskIds = selectedTaskIds,
                     selectedDestId = selectedDestId,
                     routePlan = routePlan,
+                    currentLocation = currentLocation,
+                    routeMapHost = routeMapHost,
                     isRefreshingRoute = isRefreshingRoute,
                     routeNotice = routeNotice,
                     isLocating = isLocating,
@@ -526,6 +530,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
             saving = isConfirming,
             formatTime = viewModel::formatTime,
             onSelect = { viewModel.selectCandidate(currentProposal, it) },
+            onSelectDeadline = { viewModel.selectProposalDeadline(currentProposal, it) },
             onConfirm = { chosenRemindMillis, hasExplicitChoice ->
                 viewModel.confirmProposal(
                     proposal = currentProposal,
@@ -959,6 +964,8 @@ private fun GeoRouteScreen(
     selectedTaskIds: Set<Long>,
     selectedDestId: Long?,
     routePlan: RoutePlanResult,
+    currentLocation: GeoPoint,
+    routeMapHost: RouteMapHost?,
     isRefreshingRoute: Boolean,
     routeNotice: String?,
     isLocating: Boolean,
@@ -988,9 +995,11 @@ private fun GeoRouteScreen(
             Column {
                 AmapRouteMapCard(
                     routePlan = routePlan,
+                    currentLocation = currentLocation,
                     isRefreshingRoadNet = isRefreshingRoute,
                     showNativeMap = showNativeMap,
-                    amapStatus = amapStatus
+                    amapStatus = amapStatus,
+                    host = routeMapHost
                 )
                 if (amapStatus == AmapStatus.NEEDS_CONSENT || amapStatus == AmapStatus.FAILED) {
                     TextButton(onClick = onEnableAmap) {
@@ -1897,6 +1906,7 @@ private fun ProposalDiffConfirmDialog(
     saving: Boolean,
     formatTime: (Long?) -> String,
     onSelect: (TaskEntity) -> Unit,
+    onSelectDeadline: (Long) -> Unit,
     onConfirm: (Long?, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1910,6 +1920,7 @@ private fun ProposalDiffConfirmDialog(
     }
     var hasExplicitChoice by remember(proposal) { mutableStateOf(false) }
     var showAlarmPicker by remember(proposal) { mutableStateOf(false) }
+    var showDeadlinePicker by remember(proposal) { mutableStateOf(false) }
 
     val badgeTitle = when (proposal.action) {
         ProposalAction.CREATE -> "✨ 发现新事项（共 $remainingCount 条待核对）"
@@ -2015,12 +2026,15 @@ private fun ProposalDiffConfirmDialog(
             }
         },
         confirmButton = {
-            Button(enabled = !saving, onClick = { onConfirm(chosenRemindAtMillis, hasExplicitChoice || proposal.action == ProposalAction.UPDATE) }) {
+            Button(enabled = !saving, onClick = {
+                if (proposal.canChooseDeadline) showDeadlinePicker = true
+                else onConfirm(chosenRemindAtMillis, hasExplicitChoice || proposal.action == ProposalAction.UPDATE)
+            }) {
                 Text(
                     if (saving) "正在保存…" else when (proposal.action) {
                         ProposalAction.UPDATE -> if (chosenRemindAtMillis != null) "确认更新并重挂闹钟" else "确认更新"
                         ProposalAction.CANCEL -> "确认取消并撤销提醒"
-                        ProposalAction.NEEDS_REVIEW -> "暂不修改"
+                        ProposalAction.NEEDS_REVIEW -> if (proposal.canChooseDeadline) "选择日期和时间" else "暂不修改"
                         ProposalAction.DUPLICATE -> "知道了，保留原事项"
                         ProposalAction.STALE_SOURCE -> "知道了（保留新安排）"
                         else -> if (chosenRemindAtMillis != null) "确认写入并设闹钟" else "确认写入清单"
@@ -2041,6 +2055,18 @@ private fun ProposalDiffConfirmDialog(
                 chosenRemindAtMillis = millis
                 hasExplicitChoice = true
                 showAlarmPicker = false
+            }
+        )
+    }
+    if (showDeadlinePicker) {
+        DateTimeWheelPickerDialog(
+            initialMillis = proposal.targetTask?.deadlineMillis,
+            title = "选择事项日期和时间",
+            allowPast = true,
+            onDismiss = { showDeadlinePicker = false },
+            onConfirm = {
+                showDeadlinePicker = false
+                onSelectDeadline(it)
             }
         )
     }

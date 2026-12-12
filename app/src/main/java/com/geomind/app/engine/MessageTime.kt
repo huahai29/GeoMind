@@ -3,10 +3,11 @@ package com.geomind.app.engine
 import java.time.DateTimeException
 import java.time.Instant
 import java.time.LocalDate
+import java.time.MonthDay
 import java.time.ZoneId
 
 internal object MessageTime {
-    val change = Regex("""改到|调到|改为|调整为|调整到|变更为|延期至|延期到|推迟到|移至|改至|换到|顺延至""")
+    val change = Regex("""统一改为|更改为|改到|调到|改为|调整[为到至]|变更为|变为|改期[至到为]|延期[至到]|推迟[到至]|提前[到至]|移至|改至|换到|顺延至""")
     private val absolute = Regex("""(?<!\d)(?:(\d{4})[年/-])?(\d{1,2})[月/-](\d{1,2})[日号]?(?!\d)""")
     private val week = Regex("""(下下|下|本|这)?(?:周|星期|礼拜)([一二三四五六日天])""")
     private val relative = Regex("""大后天|后天|明天|明早|明晚|今天|今晚|今早|昨天""")
@@ -16,7 +17,23 @@ internal object MessageTime {
         """(?<![A-Za-z0-9])(?:(凌晨|上午|早上|中午|下午|晚上|晚))?\s*($NUMBER)\s*(?:[:：]\s*($NUMBER)(?!\d)|[点时]\s*(半|$NUMBER(?=分|[^\d一二三四五六七八九十]|$))?\s*分?)"""
     )
 
-    fun target(text: String) = change.findAll(text).lastOrNull()?.let { text.substring(it.range.last + 1).trim() } ?: text
+    fun target(text: String) = change.find(text)?.let { text.substring(it.range.last + 1).trim() } ?: text
+    fun beforeChange(text: String) = change.find(text)?.let { text.substring(0, it.range.first) }
+
+    private val subjectDate = Regex("${absolute.pattern}|${week.pattern}|${relative.pattern}|凌晨|上午|早上|中午|下午|晚上")
+    private val subjectPrefix = Regex("""^(?:关于|另外|顺便|请注意[：:]?|通知[：:]|原定(?:于)?|的|[\s，、：:])+""")
+
+    fun eventSubject(text: String): String {
+        val clean = text.replace(subjectPrefix, "")
+        val datePrefix = generateSequence(clean) { remaining ->
+            val date = subjectDate.find(remaining)?.takeIf { it.range.first == 0 }
+            date?.let { remaining.substring(it.range.last + 1).replace(subjectPrefix, "") }
+        }.last()
+        val dateStart = subjectDate.find(datePrefix)?.range?.first ?: datePrefix.length
+        val clockStart = clock.find(datePrefix)?.range?.first ?: datePrefix.length
+        return datePrefix.take(minOf(dateStart, clockStart))
+            .replace(Regex("""(?:原定(?:于)?|[从由]|在|于|的|[\s，、：:])+$"""), "")
+    }
     fun hinted(text: String) = clock.containsMatchIn(text) || absolute.containsMatchIn(text) ||
         relative.containsMatchIn(text) || unknown.containsMatchIn(text) ||
         Regex("凌晨|上午|早上|中午|下午|晚上").containsMatchIn(text)
@@ -31,9 +48,12 @@ internal object MessageTime {
         if (unknown.containsMatchIn(remaining)) return null
         dates.firstOrNull()?.let {
             val (y, m, d) = it.destructured
-            val year = y.toIntOrNull() ?: day?.year ?: return null
             return try {
-                LocalDate.of(year, m.toInt(), d.toInt())
+                val monthDay = MonthDay.of(m.toInt(), d.toInt())
+                val year = y.toIntOrNull() ?: day?.let { reference ->
+                    if (monthDay.isBefore(MonthDay.from(reference))) reference.year + 1 else reference.year
+                } ?: return null
+                monthDay.takeIf { it.isValidYear(year) }?.atYear(year)
             } catch (_: DateTimeException) {
                 null
             }
@@ -61,6 +81,7 @@ internal object MessageTime {
 
     fun parse(clause: String, base: Long?): Long? {
         val text = target(clause)
+        if (change.containsMatchIn(text)) return null
         val match = clock.findAll(text).singleOrNull() ?: return null
         val (period, rawHour, colonMinutes, pointMinutes) = match.destructured
         var hour = parseClockNumber(rawHour) ?: return null
@@ -75,7 +96,7 @@ internal object MessageTime {
             "凌晨" -> if (hour == 12) hour = 0
         }
         if (hour !in 0..23 || minute !in 0..59) return null
-        val before = clause.removeSuffix(text)
+        val before = beforeChange(clause).orEmpty()
         // 只改钟点时继承原日期，目标明确给出日期时不再参考原日期。
         val dateText = if (hinted(clock.replace(text, ""))) text else before + text
         return date(dateText, base)?.atTime(hour, minute)?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()

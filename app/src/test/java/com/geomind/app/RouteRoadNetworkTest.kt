@@ -3,9 +3,11 @@ package com.geomind.app
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.engine.GeoPoint
+import com.geomind.app.engine.LocationUpdate
 import com.geomind.app.engine.RouteDetourEngine
 import com.geomind.app.engine.RouteDistanceSource
 import com.geomind.app.engine.WalkLegMetrics
+import com.geomind.app.engine.classifyLocationUpdate
 import com.geomind.app.service.WalkMatrixResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -15,6 +17,19 @@ import org.junit.Test
  * Phase 3A 真实步行路网（绕行围墙/校门）与离线估算降级单元测试
  */
 class RouteRoadNetworkTest {
+
+    @Test
+    fun gpsUpdatesUseSeparateMarkerAndRouteThresholds() {
+        val start = GeoPoint("起点", 34.2450, 108.9120)
+        fun north(meters: Double) = start.copy(latitude = start.latitude + Math.toDegrees(meters / 6371000.0))
+
+        assertEquals(LocationUpdate.REPLAN, classifyLocationUpdate(null, start, north(1.0)))
+        assertEquals(LocationUpdate.IGNORE, classifyLocationUpdate(start, start, north(4.9)))
+        assertEquals(LocationUpdate.MARKER_ONLY, classifyLocationUpdate(start, start, north(5.1)))
+        assertEquals(LocationUpdate.MARKER_ONLY, classifyLocationUpdate(north(10.0), start, north(19.9)))
+        assertEquals(LocationUpdate.REPLAN, classifyLocationUpdate(north(19.9), start, north(20.1)))
+        assertEquals(LocationUpdate.IGNORE, classifyLocationUpdate(north(20.1), north(20.1), north(23.0)))
+    }
 
     @Test
     fun testRoadNetworkMatrixOverridesCrowFliesOrderAroundCampusWall() {

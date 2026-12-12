@@ -405,18 +405,31 @@ class RouteDetourEngine {
     }
 
     fun walkDistanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Int {
-        val earthRadius = 6371000.0
-        val dLat = Math.toRadians(lat2 - lat1)
-        val dLon = Math.toRadians(lon2 - lon1)
-        val a = sin(dLat / 2) * sin(dLat / 2) +
-            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
-            sin(dLon / 2) * sin(dLon / 2)
-        val c = 2 * atan2(sqrt(a), sqrt(1 - a))
-        return (earthRadius * c * PATH_TORTUOSITY_FACTOR).roundToInt()
+        return (straightDistanceMeters(lat1, lon1, lat2, lon2) * PATH_TORTUOSITY_FACTOR).roundToInt()
     }
 
     private fun toWalkMinutes(meters: Int): Int {
         if (meters <= 15) return 0
         return (meters / WALK_METERS_PER_MINUTE).roundToInt().coerceAtLeast(1)
+    }
+}
+
+private fun straightDistanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+    val earthRadius = 6371000.0
+    val dLat = Math.toRadians(lat2 - lat1)
+    val dLon = Math.toRadians(lon2 - lon1)
+    val a = (sin(dLat / 2) * sin(dLat / 2) + cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
+        sin(dLon / 2) * sin(dLon / 2)).coerceIn(0.0, 1.0)
+    return earthRadius * 2 * atan2(sqrt(a), sqrt(1 - a))
+}
+
+internal enum class LocationUpdate { IGNORE, MARKER_ONLY, REPLAN }
+
+internal fun classifyLocationUpdate(previousFix: GeoPoint?, routeStart: GeoPoint, fix: GeoPoint): LocationUpdate {
+    fun distanceFrom(point: GeoPoint) = straightDistanceMeters(point.latitude, point.longitude, fix.latitude, fix.longitude)
+    return when {
+        previousFix == null || distanceFrom(routeStart) > 20.0 -> LocationUpdate.REPLAN
+        distanceFrom(previousFix) >= 5.0 -> LocationUpdate.MARKER_ONLY
+        else -> LocationUpdate.IGNORE
     }
 }

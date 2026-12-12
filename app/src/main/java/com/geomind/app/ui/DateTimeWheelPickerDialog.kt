@@ -71,6 +71,8 @@ private data class CalendarDayCell(
 @Composable
 fun DateTimeWheelPickerDialog(
     initialMillis: Long? = null,
+    title: String = "设置闹钟时间",
+    allowPast: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (Long) -> Unit
 ) {
@@ -133,7 +135,7 @@ fun DateTimeWheelPickerDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("设置闹钟时间", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 TextButton(
                     onClick = {
                         displayYear = todayYear
@@ -400,11 +402,11 @@ fun DateTimeWheelPickerDialog(
                     now = System.currentTimeMillis()
                 }
             }
-            Button(enabled = selectedMillis > now, onClick = {
+            Button(enabled = allowPast || selectedMillis > now, onClick = {
                 now = System.currentTimeMillis()
-                if (selectedMillis > now) onConfirm(selectedMillis)
+                if (allowPast || selectedMillis > now) onConfirm(selectedMillis)
             }) {
-                Text(if (selectedMillis > now) "确定" else "请选择未来时间")
+                Text(if (allowPast || selectedMillis > now) "确定" else "请选择未来时间")
             }
         },
         dismissButton = {
