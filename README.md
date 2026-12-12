@@ -86,7 +86,7 @@
 
 | 状态 | 提交材料 | 快捷入口 / 官方空白模板 | 备注 |
 | :---: | :--- | :--- | :--- |
-| 🚧 | **可独立运行安装包（APK）** | [前往 Actions 下载最新 APK](https://github.com/huahai29/GeoMind/actions) | 复赛鼓励上架 OPPO 软件商店 |
+| 🚧 | **可独立运行安装包（APK）** | [前往 `main` 验收包入口](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Amain) | 复赛鼓励上架 OPPO 软件商店 |
 | ⏳ | **实机演示视频** | — | 初赛前录制 3 分钟一镜到底实机演示 |
 | ⏳ | **项目计划书** | [📄 打开模板](<./docs/contest/templates/第二十届全国大学生软件创新大赛-项目计划书模板.docx>) | 项目背景、规划与里程碑 |
 | ⏳ | **设计及创新性分析报告** | [📄 打开模板](<./docs/contest/templates/第二十届全国大学生软件创新大赛-设计及创新性分析报告模版.docx>) | 对标初赛 40 分创新性核心文档 |
@@ -110,16 +110,21 @@
 
 ---
 
-## 获取最新测试 APK（队友免配环境，直接安装体验）
+## 下载测试 APK
 
-本项目已配置 **GitHub Actions 云端自动测试与打包**，每次推送至 `main` 分支后约 2~3 分钟会自动生成最新安装包，队友无需安装 Android Studio 或配置本地 SDK：
+| 用途 | 下载入口 | Artifacts 名称开头 |
+| --- | --- | --- |
+| 日常功能测试 | [`develop` 测试包](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Adevelop) | `GeoMind-test-develop-` |
+| 整体验收 | [`main` 验收包](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Amain) | `GeoMind-acceptance-main-` |
+| 单项功能测试 | 由开发人员在 [打包工作流](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml) 中选择包含新版工作流的功能分支，手动运行并分享对应运行链接 | `GeoMind-preview-` |
 
-1. 打开仓库顶部菜单的 **[Actions](https://github.com/huahai29/GeoMind/actions)** 页面；
-2. 点击最新一条状态为绿色 ✅ 的 **`Build GeoMind Debug APK`** 构建记录；
-3. 滑动到页面底部的 **Artifacts** 区域，点击 **`GeoMind-debug-apk`** 下载压缩包；
-4. 解压得到 `app-debug.apk` 后：
-   - **电脑测试**：直接将 `app-debug.apk` **拖进安卓模拟器**窗口即可自动安装运行；
-   - **真机测试**：发送到 Android 8.0+ 手机上点击安装即可体验。
+1. 每轮测试开始前，从对应入口打开目标分支当前提交的成功运行，核对 Artifacts 的名称开头。当前提交正在构建或构建失败时，等待该提交成功后再开始新一轮测试。
+2. 在运行摘要或页面底部的 **Artifacts** 下载 ZIP，解压后将 APK 拖入安卓模拟器，或发送到 Android 8.0+ 真机安装。
+3. 团队在同一轮测试中使用同一个 Artifact 下载链接。提交问题时附上该链接和 `build-info.json` 中的 `commit`。如果该产物过期或需要换包，统一更新本轮使用的链接。
+
+APK 和 Artifact 名称包含用途、分支、Android 版本、短提交号、UTC 构建时间和运行编号。随包提供的 `build-info.json` 记录完整提交号、`versionCode`、APK 的 SHA-256 和签名指纹。历史产物 `GeoMind-debug-apk` 使用旧命名。
+
+`develop` 和 `main` 收到推送后自动打包，提交到这两个分支的 PR 运行 CI 检查。功能分支先合入 `develop`，日常测试通过后再由 `develop` 提交 PR 合入 `main`，在 `main` 完成整体验收，再为通过验收的提交创建正式版本标签。
 
 ### 高德 Key 和调试签名
 
