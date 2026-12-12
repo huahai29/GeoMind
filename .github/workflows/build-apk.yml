@@ -6,7 +6,15 @@ on:
     paths-ignore:
       - '**.md'
       - 'docs/**'
+  pull_request:
+    branches: [ "main" ]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -29,6 +37,7 @@ jobs:
           gradle-version: '8.9'
 
       - name: Restore team debug signing key
+        if: github.event_name != 'pull_request'
         env:
           GEOMIND_DEBUG_KEYSTORE_BASE64: ${{ secrets.GEOMIND_DEBUG_KEYSTORE_BASE64 }}
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
@@ -43,19 +52,19 @@ jobs:
           keytool -list -keystore "$keystore" -storepass android -alias androiddebugkey >/dev/null
           printf 'GEOMIND_DEBUG_KEYSTORE=%s\n' "$keystore" >> "$GITHUB_ENV"
 
-      - name: Inject encrypted secrets for build
+      - name: Configure AMap Android SDK
+        if: github.event_name != 'pull_request'
         env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           AMAP_API_KEY: ${{ secrets.AMAP_API_KEY }}
         run: |
-          {
-            printf 'DEEPSEEK_API_KEY=%s\n' "${DEEPSEEK_API_KEY}"
-            printf 'DEEPSEEK_MODEL=deepseek-chat\n'
-            printf 'AMAP_API_KEY=%s\n' "${AMAP_API_KEY}"
-          } > secrets.properties
+          printf 'AMAP_API_KEY=%s\n' "${AMAP_API_KEY}" > secrets.properties
 
       - name: Run Unit Tests & Assemble Debug APK
         run: gradle testDebugUnitTest assembleDebug --stacktrace
+
+      - name: Verify PR lint and unsigned Release build
+        if: github.event_name == 'pull_request'
+        run: gradle lintDebug assembleRelease assembleDebugAndroidTest --stacktrace
 
       - name: Record APK signing fingerprint
         run: |

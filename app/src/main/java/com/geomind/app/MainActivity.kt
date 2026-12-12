@@ -20,7 +20,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleIncomingShare(intent)
+        if (savedInstanceState == null) handleIncomingShare(intent)
 
         setContent {
             GeoMindTheme {

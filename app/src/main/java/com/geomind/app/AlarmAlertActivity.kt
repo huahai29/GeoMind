@@ -3,6 +3,7 @@ package com.geomind.app
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.RingtoneManager
@@ -57,8 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
-import com.geomind.app.data.GeoMindDatabase
-import com.geomind.app.engine.TaskUpdateEngine
+import com.geomind.app.engine.ScheduledReminderPayload
 import com.geomind.app.service.TaskReminderScheduler
 import com.geomind.app.ui.theme.BrandBlue
 import com.geomind.app.ui.theme.BrandGreen
@@ -81,42 +81,44 @@ class AlarmAlertActivity : ComponentActivity() {
 
     private var mediaPlayer: MediaPlayer? = null
     private var vibrator: Vibrator? = null
-    private var taskId: Long = -1L
+    private var alarmPayload: ScheduledReminderPayload? = null
     private var notificationId: Int = -1
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureLockScreenDisplay()
 
-        taskId = intent.getLongExtra(EXTRA_TASK_ID, -1L)
-        notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
-        val title = intent.getStringExtra(EXTRA_TITLE) ?: "知途闹钟提醒"
-        val detail = intent.getStringExtra(EXTRA_DETAIL) ?: "请及时处理该事项"
-        val place = intent.getStringExtra(EXTRA_PLACE)
-
-        startAlarmRingAndVibrate()
-
+        showReminder(intent)
         setContent {
             GeoMindTheme {
                 AlarmAlertScreen(
-                    title = title,
-                    detail = detail,
-                    place = place,
                     onDismissAlarm = {
                         stopAlarmRingAndVibrate()
                         finish()
                     },
-                    onSnoozeFiveMinutes = {
-                        stopAlarmRingAndVibrate()
-                        snoozeTaskFiveMinutes()
-                    },
-                    onMarkResolved = {
-                        stopAlarmRingAndVibrate()
-                        markTaskResolved()
-                    }
+                    onSnoozeFiveMinutes = { applyReminderAction(snooze = true) },
+                    onMarkResolved = { applyReminderAction(snooze = false) }
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        showReminder(intent)
+    }
+
+    private fun showReminder(intent: Intent) {
+        val payload = TaskReminderScheduler.reminderPayload(intent) ?: run {
+            finish()
+            return
+        }
+        if (alarmPayload == payload) return
+        stopAlarmRingAndVibrate(cancelNotification = false)
+        alarmPayload = payload
+        notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
+        startAlarmRingAndVibrate()
     }
 
     override fun onDestroy() {
@@ -186,7 +188,7 @@ class AlarmAlertActivity : ComponentActivity() {
         }
     }
 
-    private fun stopAlarmRingAndVibrate() {
+    private fun stopAlarmRingAndVibrate(cancelNotification: Boolean = true) {
         runCatching {
             mediaPlayer?.let { mp ->
                 if (mp.isPlaying) mp.stop()
@@ -198,7 +200,7 @@ class AlarmAlertActivity : ComponentActivity() {
             vibrator?.cancel()
             vibrator = null
         }
-        cancelAlarmNotification()
+        if (cancelNotification) cancelAlarmNotification()
     }
 
     private fun cancelAlarmNotification() {
@@ -210,55 +212,15 @@ class AlarmAlertActivity : ComponentActivity() {
         }
     }
 
-    private fun snoozeTaskFiveMinutes() {
-        if (taskId <= 0L) {
-            finish()
-            return
-        }
-        val appContext = applicationContext
-        runAlarmAction {
-            val dao = GeoMindDatabase.getInstance(appContext).taskDao()
-            val task = dao.getById(taskId) ?: return@runAlarmAction
-            val now = System.currentTimeMillis()
-            val snoozeAt = now + 5L * 60_000L
-            val newVersion = task.version + 1
-            val newReq = TaskUpdateEngine.nextAlarmRequestCode(task.alarmRequestCode, task.id, newVersion, now)
-            TaskReminderScheduler.cancelReminder(appContext, task.alarmRequestCode)
-            val updated = task.copy(
-                remindAtMillis = snoozeAt,
-                alarmRequestCode = newReq,
-                version = newVersion,
-                updatedAtMillis = now
-            )
-            dao.update(updated)
-            TaskReminderScheduler.scheduleReminder(appContext, updated)
-        }
-    }
-
-    private fun markTaskResolved() {
-        if (taskId <= 0L) {
-            finish()
-            return
-        }
-        val appContext = applicationContext
-        runAlarmAction {
-            val dao = GeoMindDatabase.getInstance(appContext).taskDao()
-            val task = dao.getById(taskId) ?: return@runAlarmAction
-            TaskReminderScheduler.cancelReminder(appContext, task.alarmRequestCode)
-            dao.update(
-                task.copy(
-                    isCompleted = true,
-                    updatedAtMillis = System.currentTimeMillis()
-                )
-            )
-        }
-    }
-
-    private fun runAlarmAction(action: suspend () -> Unit) {
+    private fun applyReminderAction(snooze: Boolean) {
+        val payload = alarmPayload ?: return
+        stopAlarmRingAndVibrate()
         lifecycleScope.launch {
             try {
-                withContext(Dispatchers.IO) { action() }
-                finish()
+                withContext(Dispatchers.IO) {
+                    TaskReminderScheduler.applyAlarmAction(applicationContext, payload, snooze)
+                }
+                if (alarmPayload == payload) finish()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: RuntimeException) {
@@ -269,19 +231,12 @@ class AlarmAlertActivity : ComponentActivity() {
     }
 
     companion object {
-        const val EXTRA_TASK_ID = "alarm_extra_task_id"
         const val EXTRA_NOTIFICATION_ID = "alarm_extra_notification_id"
-        const val EXTRA_TITLE = "alarm_extra_title"
-        const val EXTRA_DETAIL = "alarm_extra_detail"
-        const val EXTRA_PLACE = "alarm_extra_place"
     }
 }
 
 @Composable
 private fun AlarmAlertScreen(
-    title: String,
-    detail: String,
-    place: String?,
     onDismissAlarm: () -> Unit,
     onSnoozeFiveMinutes: () -> Unit,
     onMarkResolved: () -> Unit
@@ -361,28 +316,18 @@ private fun AlarmAlertScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = title.removePrefix("防漏提醒："),
+                        text = "有事项提醒",
                         fontSize = 24.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         textAlign = TextAlign.Center
                     )
-                    if (!place.isNullOrBlank()) {
-                        Text(
-                            text = "📍 $place",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF6EE7B7)
-                        )
-                    }
-                    if (detail.isNotBlank()) {
-                        Text(
-                            text = detail,
-                            fontSize = 14.sp,
-                            color = Color(0xFFE2E8F0),
-                            textAlign = TextAlign.Center
-                        )
-                    }
+                    Text(
+                        text = "解锁后可在事项清单查看详情",
+                        fontSize = 14.sp,
+                        color = Color(0xFFE2E8F0),
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
 

@@ -25,7 +25,6 @@ import com.amap.api.services.route.DriveRouteResultV2
 import com.amap.api.services.route.RideRouteResultV2
 import com.amap.api.services.route.RouteSearchV2
 import com.amap.api.services.route.WalkRouteResultV2
-import com.geomind.app.BuildConfig
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.engine.GeoPoint
 import com.geomind.app.engine.RouteDetourEngine
@@ -72,13 +71,12 @@ data class WalkMatrixResult(
  * 2. 若高德定位因签名/网络/模拟器原因失败，自动降级至 Android 原生北斗/GPS LocationManager（兼容模拟器虚拟定位）；
  * 3. 查询高德真实步行路径规划（绕行校园围墙/校门），内置内存缓存，失败自动降级回离线估算。
  */
-class AmapWalkingRouteService {
+class AmapWalkingRouteService(private val access: AmapAccess) {
 
     private val walkLegCache = ConcurrentHashMap<String, WalkLegMetrics>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    val isApiKeyConfigured: Boolean
-        get() = BuildConfig.AMAP_API_KEY.isNotBlank()
+    fun clearCache() = walkLegCache.clear()
 
     fun hasLocationPermission(context: Context): Boolean {
         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -101,7 +99,7 @@ class AmapWalkingRouteService {
         val appContext = context.applicationContext
 
         // 1. 若配置了高德 Key，优先在 Main 线程安全尝试高德单次定位
-        if (isApiKeyConfigured) {
+        if (access.status.value == AmapStatus.READY) {
             val amapResult = tryAmapSingleLocation(appContext, timeoutMillis)
             if (amapResult.isSuccess) {
                 return amapResult
@@ -140,8 +138,6 @@ class AmapWalkingRouteService {
                 }
 
                 try {
-                    AMapLocationClient.updatePrivacyShow(appContext, true, true)
-                    AMapLocationClient.updatePrivacyAgree(appContext, true)
                     client = AMapLocationClient(appContext)
                     val option = AMapLocationClientOption().apply {
                         locationMode = AMapLocationClientOption.AMapLocationMode.Hight_Accuracy
@@ -243,6 +239,9 @@ class AmapWalkingRouteService {
             (location.latitude != 0.0 || location.longitude != 0.0)
 
     private fun toMapPoint(context: Context, location: Location, label: String): GeoPoint? = runCatching {
+        if (access.status.value != AmapStatus.READY) {
+            return GeoPoint(label, location.latitude, location.longitude)
+        }
         val gps = DPoint(location.latitude, location.longitude)
         val point = if (CoordinateConverter.isAMapDataAvailable(gps.latitude, gps.longitude)) {
             CoordinateConverter(context).from(CoordinateConverter.CoordType.GPS).coord(gps).convert()

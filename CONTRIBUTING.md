@@ -24,8 +24,8 @@
    - DeepSeek API Key
    - 高德地图 Android SDK Key
    - 签名证书 `.jks` / `.keystore` 及密码
-2. **统一通过 `local.properties` 注入**：
-   - 本机密钥一律填在根目录 `local.properties`（已被 `.gitignore` 忽略），参考模板 [local.properties.example](./local.properties.example)；
+2. **本机配置使用 `secrets.properties`**：
+   - 参考 [secrets.properties.example](./secrets.properties.example)。模型凭据仅供本地 JVM 评测使用，Gradle 应用构建只读取高德 Android SDK 配置。
    - 若不慎将密钥推上远程，必须**立即去平台吊销作废旧 Key**，不要心存侥幸只靠新 commit 删除。
 3. **严禁提交真实隐私样本**：上传测试截屏或测试日志前，必须打码或替换为脱敏样例（不得含真实同学手机号、学号、真实聊天隐私）。
 

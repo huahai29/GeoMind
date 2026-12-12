@@ -38,6 +38,55 @@ import org.junit.Test
 class GeoMindCoreTest {
 
     @Test
+    fun pendingTimeProposalRequiresReviewAfterRoomChangesAndPreservesNewPlace() {
+        val now = 1_797_000_000_000L
+        val old = TaskEntity(id = 1, title = "物理实验", placeKeyword = "三教204", sourceTimestampMillis = now - 1000)
+        val changePlace = ParsedProposalItem(
+            action = ProposalAction.UPDATE,
+            targetTask = old,
+            patch = TaskPatch(placeKeyword = "实验楼B301"),
+            evidenceQuote = "改到实验楼B301",
+            sourceApp = "QQ",
+            sourceTimestampMillis = now
+        )
+        val deadline = now + 3600_000L
+        val changeTime = changePlace.copy(
+            patch = TaskPatch(deadlineMillis = deadline),
+            evidenceQuote = "推迟一小时",
+            sourceTimestampMillis = now + 1000
+        )
+        val v2 = TaskUpdateEngine.applyProposalUpdate(old, changePlace, emptyList(), now).updatedTask
+        val refreshed = TaskUpdateEngine.reviewProposal(changeTime, v2)
+        assertTrue(refreshed !== changeTime)
+        assertEquals(v2, refreshed.targetTask)
+        assertTrue(TaskUpdateEngine.reviewProposal(refreshed, v2) === refreshed)
+        val v3 = TaskUpdateEngine.applyProposalUpdate(v2, refreshed, emptyList(), now + 1000).updatedTask
+        assertEquals(3, v3.version)
+        assertEquals("实验楼B301", v3.placeKeyword)
+        assertEquals(deadline, v3.deadlineMillis)
+        assertEquals(ProposalAction.STALE_SOURCE, TaskUpdateEngine.reviewProposal(changePlace, v3).action)
+    }
+
+    @Test
+    fun timeChangeDoesNotChangeThePlaceAndUnknownDateDoesNotOverwriteTime() {
+        val original = TaskEntity(
+            id = 1, title = "物理实验", placeKeyword = "三教204", placeId = 12,
+            sourceTimestampMillis = 1_797_000_000_000L
+        )
+        val parser = LocalTaskParser()
+        val text = "物理实验改到明天下午三点"
+        val timed = parser.parse(text, "QQ", original.sourceTimestampMillis, listOf(original), emptyList()).single()
+        assertEquals(ProposalAction.UPDATE, timed.action)
+        assertNull(timed.patch.placeKeyword)
+        assertTrue(timed.patch.deadlineMillis != null)
+        val untimed = parser.parse(text, "粘贴", null, listOf(original), emptyList()).single()
+        assertNull(untimed.patch.placeKeyword)
+        assertNull(untimed.patch.deadlineMillis)
+        assertNull(untimed.sourceTimestampMillis)
+        assertTrue(untimed.timeUncertain)
+    }
+
+    @Test
     fun testFullRequestMaskingAndRestore() {
         val masker = PrivacyMasker()
         val oldTask = TaskEntity(

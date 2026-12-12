@@ -156,6 +156,22 @@ object TaskUpdateEngine {
 
     private val PICKUP_CODE_VALUE_REGEX = Regex("""([A-Za-z0-9]{1,3}-[A-Za-z0-9]{1,3}-[A-Za-z0-9]{2,5}|\b\d{6,8}\b)""")
 
+    fun reviewProposal(proposal: ParsedProposalItem, latest: TaskEntity): ParsedProposalItem {
+        val sentAt = proposal.sourceTimestampMillis
+        if (sentAt != null && sentAt < latest.sourceTimestampMillis) {
+            return proposal.copy(
+                action = ProposalAction.STALE_SOURCE,
+                targetTask = latest,
+                patch = TaskPatch(),
+                changeSummary = "消息早于当前已确认的来源时间，已拦截更新"
+            )
+        }
+        return if (proposal.targetTask == latest) proposal else proposal.copy(
+            targetTask = latest,
+            changeSummary = "事项已更新，请按当前版本核对以下变更"
+        )
+    }
+
     fun applyProposalUpdate(
         old: TaskEntity,
         proposal: ParsedProposalItem,
@@ -207,6 +223,7 @@ object TaskUpdateEngine {
             alarmRequestCode = newReqCode,
             placeId = newPlaceId,
             placeKeyword = newPlaceKeyword,
+            sourceType = proposal.sourceType,
             sourceApp = proposal.sourceApp,
             sourceQuote = proposal.evidenceQuote,
             sourceTimestampMillis = effectiveSourceTimestamp,
@@ -245,6 +262,8 @@ object TaskUpdateEngine {
         val (resolvedPlaceId, resolvedPlaceKeyword, bindingCleared) = if (explicitPlaceId != null) {
             val matched = knownPlaces.firstOrNull { it.id == explicitPlaceId }
             Triple(matched?.id, matched?.name ?: newPlaceKeyword, false)
+        } else if (newPlaceKeyword.isNullOrBlank()) {
+            Triple(null, null, old.placeId != null)
         } else {
             resolveUpdatedPlace(
                 oldPlaceId = old.placeId,
@@ -285,13 +304,10 @@ object TaskUpdateEngine {
 
     fun matchKnownPlace(keyword: String?, knownPlaces: List<PlaceEntity>): PlaceEntity? {
         val kw = keyword?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return knownPlaces.firstOrNull { p ->
-            p.name.equals(kw, ignoreCase = true) ||
-                p.name.contains(kw) ||
-                kw.contains(p.name) ||
-                p.aliases.split(",", "，")
-                    .map { it.trim() }
-                    .any { alias -> alias.isNotEmpty() && (kw.contains(alias) || alias.equals(kw, ignoreCase = true)) }
+        val exact = knownPlaces.filter { it.name.equals(kw, ignoreCase = true) }
+        if (exact.isNotEmpty()) return exact.singleOrNull()
+        return knownPlaces.singleOrNull { place ->
+            place.aliases.split(",", "，").any { alias -> alias.trim().equals(kw, ignoreCase = true) }
         }
     }
 

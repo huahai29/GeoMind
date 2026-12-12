@@ -50,7 +50,12 @@ data class TaskEntity(
     val version: Int = 1,
     val isCompleted: Boolean = false,
     val updatedAtMillis: Long = System.currentTimeMillis()
-)
+) {
+    companion object {
+        // 兼容现有非空 Room 列；缺少发送时间时不能拿导入时间作为版本水位。
+        const val UNKNOWN_SOURCE_TIMESTAMP = Long.MIN_VALUE
+    }
+}
 
 /**
  * 表 2：事项变更历史表（核心差异化：多源变更追踪与原文证据审计）

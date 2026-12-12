@@ -13,6 +13,7 @@ import android.media.RingtoneManager
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.room.withTransaction
 import com.geomind.app.AlarmAlertActivity
 import com.geomind.app.MainActivity
 import com.geomind.app.data.GeoMindDatabase
@@ -52,6 +53,47 @@ object TaskReminderScheduler {
     internal const val ACTION_SNOOZE_ALARM = "com.geomind.app.ACTION_SNOOZE_ALARM"
     internal const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
 
+    internal fun reminderPayload(intent: Intent): ScheduledReminderPayload? {
+        val taskId = intent.getLongExtra(EXTRA_TASK_ID, -1L)
+        val version = intent.getIntExtra(EXTRA_EXPECTED_VERSION, -1)
+        val remindAt = intent.getLongExtra(EXTRA_EXPECTED_REMIND_AT, -1L)
+        val requestCode = intent.getIntExtra(EXTRA_EXPECTED_REQUEST_CODE, -1)
+        if (taskId <= 0 || version <= 0 || remindAt <= 0 || requestCode < 0) return null
+        return ScheduledReminderPayload(taskId, version, remindAt, requestCode)
+    }
+
+    internal fun Intent.putReminderPayload(payload: ScheduledReminderPayload) {
+        putExtra(EXTRA_TASK_ID, payload.taskId)
+        putExtra(EXTRA_EXPECTED_VERSION, payload.expectedVersion)
+        putExtra(EXTRA_EXPECTED_REMIND_AT, payload.expectedRemindAtMillis)
+        putExtra(EXTRA_EXPECTED_REQUEST_CODE, payload.expectedRequestCode)
+    }
+
+    internal suspend fun applyAlarmAction(context: Context, payload: ScheduledReminderPayload, snooze: Boolean) {
+        val db = GeoMindDatabase.getInstance(context)
+        val dao = db.taskDao()
+        val updated = db.withTransaction {
+            val task = dao.getById(payload.taskId) ?: return@withTransaction null
+            if (ReminderDeliveryGuard.evaluate(payload, task) !is ReminderDeliveryDecision.Deliver) return@withTransaction null
+            val now = System.currentTimeMillis()
+            val version = task.version + 1
+            val result = if (snooze) {
+                task.copy(
+                    remindAtMillis = now + 5 * 60_000L,
+                    alarmRequestCode = TaskUpdateEngine.nextAlarmRequestCode(task.alarmRequestCode, task.id, version, now),
+                    version = version,
+                    updatedAtMillis = now
+                )
+            } else {
+                task.copy(isCompleted = true, version = version, updatedAtMillis = now)
+            }
+            dao.update(result)
+            result
+        } ?: return
+        cancelReminder(context, payload.expectedRequestCode)
+        if (snooze) scheduleReminder(context, updated)
+    }
+
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -72,7 +114,7 @@ object TaskReminderScheduler {
                 setSound(alarmSoundUri, alarmAudioAttrs)
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 600, 400, 600, 800)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 setBypassDnd(true)
             }
 
@@ -253,37 +295,22 @@ private class AndroidAlarmGateway(private val context: Context) : AlarmGateway {
  */
 class TaskReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val taskId = intent.getLongExtra(TaskReminderScheduler.EXTRA_TASK_ID, -1L)
-        val expectedVersion = intent.getIntExtra(TaskReminderScheduler.EXTRA_EXPECTED_VERSION, -1)
-        val expectedRemindAt = intent.getLongExtra(TaskReminderScheduler.EXTRA_EXPECTED_REMIND_AT, -1L)
-        val expectedRequestCode = intent.getIntExtra(TaskReminderScheduler.EXTRA_EXPECTED_REQUEST_CODE, -1)
-        if (taskId <= 0L || expectedVersion <= 0 || expectedRemindAt <= 0L) return
+        val payload = TaskReminderScheduler.reminderPayload(intent) ?: return
 
         val appContext = context.applicationContext
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val currentTask = GeoMindDatabase.getInstance(appContext).taskDao().getById(taskId)
-                val decision = ReminderDeliveryGuard.evaluate(
-                    payload = ScheduledReminderPayload(
-                        taskId = taskId,
-                        expectedVersion = expectedVersion,
-                        expectedRemindAtMillis = expectedRemindAt,
-                        expectedRequestCode = expectedRequestCode
-                    ),
-                    currentTask = currentTask
-                )
+                val currentTask = GeoMindDatabase.getInstance(appContext).taskDao().getById(payload.taskId)
+                val decision = ReminderDeliveryGuard.evaluate(payload, currentTask)
                 if (decision is ReminderDeliveryDecision.Deliver) {
                     TaskReminderScheduler.ensureChannels(appContext)
                     val notificationId = (decision.taskId and 0x7FFF).toInt() + 100
 
                     val alarmActivityIntent = Intent(appContext, AlarmAlertActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        putExtra(AlarmAlertActivity.EXTRA_TASK_ID, decision.taskId)
+                        with(TaskReminderScheduler) { putReminderPayload(payload) }
                         putExtra(AlarmAlertActivity.EXTRA_NOTIFICATION_ID, notificationId)
-                        putExtra(AlarmAlertActivity.EXTRA_TITLE, decision.title)
-                        putExtra(AlarmAlertActivity.EXTRA_DETAIL, decision.detail)
-                        putExtra(AlarmAlertActivity.EXTRA_PLACE, decision.placeKeyword)
                     }
                     val fullScreenPi = PendingIntent.getActivity(
                         appContext,
@@ -305,7 +332,7 @@ class TaskReminderReceiver : BroadcastReceiver() {
 
                     val snoozeIntent = Intent(appContext, AlarmActionReceiver::class.java).apply {
                         action = TaskReminderScheduler.ACTION_SNOOZE_ALARM
-                        putExtra(TaskReminderScheduler.EXTRA_TASK_ID, decision.taskId)
+                        with(TaskReminderScheduler) { putReminderPayload(payload) }
                         putExtra(TaskReminderScheduler.EXTRA_NOTIFICATION_ID, notificationId)
                     }
                     val snoozePi = PendingIntent.getBroadcast(
@@ -317,6 +344,11 @@ class TaskReminderReceiver : BroadcastReceiver() {
 
                     val alarmSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                         ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                    val publicNotification = NotificationCompat.Builder(appContext, TaskReminderScheduler.CHANNEL_REMINDER)
+                        .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                        .setContentTitle("知途闹钟")
+                        .setContentText("有事项提醒")
+                        .build()
 
                     val notification = NotificationCompat.Builder(appContext, TaskReminderScheduler.CHANNEL_REMINDER)
                         .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
@@ -325,7 +357,8 @@ class TaskReminderReceiver : BroadcastReceiver() {
                         .setStyle(NotificationCompat.BigTextStyle().bigText(decision.detail))
                         .setCategory(NotificationCompat.CATEGORY_ALARM)
                         .setPriority(NotificationCompat.PRIORITY_MAX)
-                        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                        .setPublicVersion(publicNotification)
                         .setSound(alarmSoundUri)
                         .setVibrate(longArrayOf(0, 600, 400, 600, 800))
                         .setOngoing(true)
@@ -369,26 +402,11 @@ class AlarmActionReceiver : BroadcastReceiver() {
         }
 
         if (intent.action == TaskReminderScheduler.ACTION_SNOOZE_ALARM) {
-            val taskId = intent.getLongExtra(TaskReminderScheduler.EXTRA_TASK_ID, -1L)
-            if (taskId <= 0L) return
+            val payload = TaskReminderScheduler.reminderPayload(intent) ?: return
             val pendingResult = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    val dao = GeoMindDatabase.getInstance(appContext).taskDao()
-                    val task = dao.getById(taskId) ?: return@launch
-                    val now = System.currentTimeMillis()
-                    val snoozeAt = now + 5L * 60_000L
-                    val newVersion = task.version + 1
-                    val newReq = TaskUpdateEngine.nextAlarmRequestCode(task.alarmRequestCode, task.id, newVersion, now)
-                    TaskReminderScheduler.cancelReminder(appContext, task.alarmRequestCode)
-                    val updated = task.copy(
-                        remindAtMillis = snoozeAt,
-                        alarmRequestCode = newReq,
-                        version = newVersion,
-                        updatedAtMillis = now
-                    )
-                    dao.update(updated)
-                    TaskReminderScheduler.scheduleReminder(appContext, updated)
+                    TaskReminderScheduler.applyAlarmAction(appContext, payload, snooze = true)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: RuntimeException) {

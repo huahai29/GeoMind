@@ -9,8 +9,11 @@ import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.suspendCancellableCoroutine
-import java.util.Calendar
+import kotlinx.coroutines.ensureActive
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.suspendCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -26,7 +29,7 @@ enum class MessageTimeConfidence {
     UNKNOWN
 }
 
-data class OcrProcessedResult(
+data class OcrMessageSegment(
     val cleanedText: String,
     val extractedMessageTimestampMillis: Long?,
     val timeConfidence: MessageTimeConfidence,
@@ -82,83 +85,80 @@ object OcrChatTextProcessor {
         """^\s*(\d{1,2})\s*[月/\-]\s*(\d{1,2})\s*日?\s*(?:上午|下午|晚上|凌晨)?\s*(\d{1,2})[:：](\d{2})\s*$"""
     )
 
+    private val UNANCHORED_HEADER = Regex(
+        """^(?:(?:今天|昨天|前天|(?:星期|周)[一二三四五六日天])\s*)?(?:上午|下午|晚上|凌晨)?\s*\d{1,2}[:：]\d{2}$"""
+    )
+
     fun cleanAndExtract(
         rawLines: List<String>,
-        referenceYear: Int = Calendar.getInstance().get(Calendar.YEAR)
-    ): OcrProcessedResult {
+        referenceDate: LocalDate = LocalDate.now(),
+        zone: ZoneId = ZoneId.systemDefault()
+    ): List<OcrMessageSegment> {
+        val segments = mutableListOf<OcrMessageSegment>()
         val cleaned = mutableListOf<String>()
-        var extractedTs: Long? = null
-        var detectedHeader: String? = null
+        var timestamp: Long? = null
+        var header: String? = null
+
+        fun finishSegment() {
+            if (cleaned.isEmpty()) return
+            segments += OcrMessageSegment(
+                cleanedText = cleaned.joinToString("\n"),
+                extractedMessageTimestampMillis = timestamp,
+                timeConfidence = if (timestamp == null) MessageTimeConfidence.UNKNOWN else MessageTimeConfidence.EXACT_CHAT_HEADER,
+                detectedHeaderText = header
+            )
+            cleaned.clear()
+        }
 
         rawLines.forEachIndexed { index, raw ->
             val line = raw.trim()
             if (line.isEmpty()) return@forEachIndexed
-
-            // 仅过滤截屏最顶部前 5 行中常见的状态栏图标/时钟噪声
-            if (index < 5 && STATUS_BAR_NOISE_REGEX.matches(line)) {
+            // 正文之间的独立时钟也可能是聊天时间条。
+            if (index < 5 && header == null && cleaned.isEmpty() && STATUS_BAR_NOISE_REGEX.matches(line)) {
                 return@forEachIndexed
             }
 
-            // 尝试识别独立聊天时间条（若有多条时间条，取最晚一条靠近最新消息的明确日期）
-            val parsedHeader = parseExplicitChatHeader(line, referenceYear)
-            if (parsedHeader != null) {
-                extractedTs = parsedHeader
-                detectedHeader = line
+            val full = FULL_DATE_TIME_HEADER.matchEntire(line)
+            val short = MONTH_DAY_TIME_HEADER.matchEntire(line)
+            if (full != null || short != null || UNANCHORED_HEADER.matches(line)) {
+                finishSegment()
+                timestamp = when {
+                    full != null -> parseTimestamp(full, line, referenceDate, zone, hasYear = true)
+                    short != null -> parseTimestamp(short, line, referenceDate, zone, hasYear = false)
+                    else -> null
+                }
+                header = line
                 return@forEachIndexed
             }
-
             cleaned.add(line)
         }
-
-        val joined = cleaned.joinToString("\n").trim()
-        return OcrProcessedResult(
-            cleanedText = joined,
-            extractedMessageTimestampMillis = extractedTs,
-            timeConfidence = if (extractedTs != null) {
-                MessageTimeConfidence.EXACT_CHAT_HEADER
-            } else {
-                MessageTimeConfidence.UNKNOWN
-            },
-            detectedHeaderText = detectedHeader
-        )
+        finishSegment()
+        return segments
     }
 
-    internal fun parseExplicitChatHeader(line: String, referenceYear: Int): Long? {
-        FULL_DATE_TIME_HEADER.matchEntire(line)?.let { m ->
-            val year = m.groupValues[1].toIntOrNull() ?: return null
-            val month = m.groupValues[2].toIntOrNull() ?: return null
-            val day = m.groupValues[3].toIntOrNull() ?: return null
-            var hour = m.groupValues[4].toIntOrNull() ?: return null
-            val minute = m.groupValues[5].toIntOrNull() ?: return null
-            if ((line.contains("下午") || line.contains("晚上")) && hour in 1..11) hour += 12
-            return toMillisSafe(year, month, day, hour, minute)
+    private fun parseTimestamp(
+        match: MatchResult,
+        line: String,
+        referenceDate: LocalDate,
+        zone: ZoneId,
+        hasYear: Boolean
+    ): Long? {
+        val fields = match.groupValues.drop(1).map { it.toInt() }
+        val (month, day, hour, minute) = fields.takeLast(4)
+        val year = when {
+            hasYear -> fields.first()
+            month > referenceDate.monthValue || (month == referenceDate.monthValue && day > referenceDate.dayOfMonth) ->
+                referenceDate.year - 1
+            else -> referenceDate.year
         }
-
-        MONTH_DAY_TIME_HEADER.matchEntire(line)?.let { m ->
-            val month = m.groupValues[1].toIntOrNull() ?: return null
-            val day = m.groupValues[2].toIntOrNull() ?: return null
-            var hour = m.groupValues[3].toIntOrNull() ?: return null
-            val minute = m.groupValues[4].toIntOrNull() ?: return null
-            if ((line.contains("下午") || line.contains("晚上")) && hour in 1..11) hour += 12
-            return toMillisSafe(referenceYear, month, day, hour, minute)
+        val hourOfDay = when {
+            (line.contains("下午") || line.contains("晚上")) && hour in 1..11 -> hour + 12
+            (line.contains("上午") || line.contains("凌晨")) && hour == 12 -> 0
+            else -> hour
         }
-
-        return null
-    }
-
-    private fun toMillisSafe(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long? {
-        if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59) return null
-        val cal = Calendar.getInstance().apply {
-            isLenient = false
-            set(Calendar.YEAR, year)
-            set(Calendar.MONTH, month - 1)
-            set(Calendar.DAY_OF_MONTH, day)
-            set(Calendar.HOUR_OF_DAY, hour)
-            set(Calendar.MINUTE, minute)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        return runCatching { cal.timeInMillis }.getOrNull()
+        return runCatching {
+            LocalDate.of(year, month, day).atTime(hourOfDay, minute).atZone(zone).toInstant().toEpochMilli()
+        }.getOrNull()
     }
 }
 
@@ -166,7 +166,7 @@ data class SingleScreenshotOcrItem(
     val indexOneBased: Int,
     val totalInBatch: Int,
     val uriString: String,
-    val processed: OcrProcessedResult?,
+    val segments: List<OcrMessageSegment> = emptyList(),
     val elapsedMs: Long,
     val errorMessage: String? = null
 )
@@ -207,7 +207,6 @@ class ScreenshotOcrEngine {
                     indexOneBased = idx + 1,
                     totalInBatch = total,
                     uriString = uri.toString(),
-                    processed = null,
                     elapsedMs = 0L,
                     errorMessage = "离线中文OCR引擎初始化失败(${t.javaClass.simpleName}): ${t.message ?: "请检查设备架构或真机运行"}"
                 )
@@ -230,21 +229,19 @@ class ScreenshotOcrEngine {
         try {
             val total = limited.accepted.size
             limited.accepted.forEachIndexed { idx, uri ->
+                coroutineContext.ensureActive()
                 onProgress(idx + 1, total)
                 val startNs = System.nanoTime()
                 var bitmap: Bitmap? = null
                 try {
                     bitmap = decodeSampledBitmap(context, uri, maxSidePx = 1920)
-                    val image = if (bitmap != null) {
-                        InputImage.fromBitmap(bitmap, 0)
-                    } else {
-                        InputImage.fromFilePath(context, uri)
-                    }
+                    val image = InputImage.fromBitmap(bitmap ?: error("无法读取图片"), 0)
                     val visionText = recognizer.recognizeSuspend(image)
+                    coroutineContext.ensureActive()
                     val orderedLines = extractOrderedLines(visionText)
-                    val processed = OcrChatTextProcessor.cleanAndExtract(orderedLines)
+                    val segments = OcrChatTextProcessor.cleanAndExtract(orderedLines)
                     val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-                    if (processed.cleanedText.isBlank()) {
+                    if (segments.isEmpty()) {
                         emptyCount++
                     } else {
                         successCount++
@@ -254,7 +251,7 @@ class ScreenshotOcrEngine {
                             indexOneBased = idx + 1,
                             totalInBatch = total,
                             uriString = uri.toString(),
-                            processed = processed,
+                            segments = segments,
                             elapsedMs = elapsedMs
                         )
                     )
@@ -267,7 +264,6 @@ class ScreenshotOcrEngine {
                             indexOneBased = idx + 1,
                             totalInBatch = total,
                             uriString = uri.toString(),
-                            processed = null,
                             elapsedMs = elapsedMs,
                             errorMessage = "${t.javaClass.simpleName}: ${t.message ?: "图片读取或离线识字失败"}"
                         )
@@ -317,27 +313,20 @@ class ScreenshotOcrEngine {
     }
 
     private fun extractOrderedLines(visionText: Text): List<String> {
-        val blocks = visionText.textBlocks.sortedWith(
-            compareBy<Text.TextBlock> { it.boundingBox?.top ?: Int.MAX_VALUE }
+        return visionText.textBlocks.flatMap { it.lines }.sortedWith(
+            compareBy<Text.Line> { it.boundingBox?.top ?: Int.MAX_VALUE }
                 .thenBy { it.boundingBox?.left ?: Int.MAX_VALUE }
-        )
-        return blocks.flatMap { block ->
-            block.lines.sortedWith(
-                compareBy<Text.Line> { it.boundingBox?.top ?: Int.MAX_VALUE }
-                    .thenBy { it.boundingBox?.left ?: Int.MAX_VALUE }
-            ).map { it.text }
-        }
+        ).map { it.text }
     }
 
+    // ML Kit 可能在协程取消后继续读取图片，等识别完成再回收 Bitmap。
     private suspend fun com.google.mlkit.vision.text.TextRecognizer.recognizeSuspend(
         image: InputImage
-    ): Text = suspendCancellableCoroutine { cont ->
+    ): Text = suspendCoroutine { cont ->
         process(image)
-            .addOnSuccessListener { result ->
-                if (cont.isActive) cont.resume(result)
-            }
-            .addOnFailureListener { error ->
-                if (cont.isActive) cont.resumeWithException(error)
-            }
+            .addOnSuccessListener { cont.resume(it) }
+            .addOnFailureListener { cont.resumeWithException(it) }
+            .addOnCanceledListener { cont.resumeWithException(CancellationException("离线识字已取消")) }
     }
+
 }

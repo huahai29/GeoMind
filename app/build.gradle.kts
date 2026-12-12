@@ -13,8 +13,6 @@ val secretsProps = Properties().apply {
         f.inputStream().use { load(it) }
     }
 }
-val deepSeekApiKey = (secretsProps.getProperty("DEEPSEEK_API_KEY") ?: "").trim()
-val deepSeekModel = (secretsProps.getProperty("DEEPSEEK_MODEL") ?: "deepseek-chat").trim().ifEmpty { "deepseek-chat" }
 val amapApiKey = (secretsProps.getProperty("AMAP_API_KEY") ?: "").trim()
 val debugKeystorePath = providers.environmentVariable("GEOMIND_DEBUG_KEYSTORE").orNull
 
@@ -41,8 +39,6 @@ android {
         versionCode = 7
         versionName = "0.3.3-phase3b"
 
-        buildConfigField("String", "DEEPSEEK_API_KEY", "\"${deepSeekApiKey.replace("\"", "\\\"")}\"")
-        buildConfigField("String", "DEEPSEEK_MODEL", "\"${deepSeekModel.replace("\"", "\\\"")}\"")
         buildConfigField("String", "AMAP_API_KEY", "\"${amapApiKey.replace("\"", "\\\"")}\"")
         manifestPlaceholders["AMAP_API_KEY"] = amapApiKey
 
@@ -138,6 +134,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

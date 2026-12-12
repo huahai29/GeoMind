@@ -5,6 +5,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.withTransaction
 import com.geomind.app.data.dao.CaptureLogDao
 import com.geomind.app.data.dao.PlaceDao
 import com.geomind.app.data.dao.TaskDao
@@ -31,6 +32,11 @@ abstract class GeoMindDatabase : RoomDatabase() {
     abstract fun taskRevisionDao(): TaskRevisionDao
     abstract fun placeDao(): PlaceDao
     abstract fun captureLogDao(): CaptureLogDao
+
+    suspend fun saveTaskWithRevision(task: TaskEntity, revision: TaskRevisionEntity) = withTransaction {
+        taskDao().update(task)
+        taskRevisionDao().insert(revision)
+    }
 
     companion object {
         @Volatile

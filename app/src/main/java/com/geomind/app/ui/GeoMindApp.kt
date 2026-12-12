@@ -95,6 +95,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -118,6 +119,7 @@ import com.geomind.app.engine.RouteDistanceSource
 import com.geomind.app.engine.RoutePlanResult
 import com.geomind.app.engine.TaskAppGroupClassifier
 import com.geomind.app.service.IncompleteNotificationCard
+import com.geomind.app.service.AmapStatus
 import com.geomind.app.service.NotificationCaptureStore
 import com.geomind.app.service.NotificationSourceMetrics
 import com.geomind.app.service.TaskReminderScheduler
@@ -142,6 +144,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     val revisions by viewModel.recentRevisions.collectAsState()
     val logs by viewModel.captureLogs.collectAsState()
     val proposals by viewModel.pendingProposals.collectAsState()
+    val isConfirming by viewModel.isConfirming.collectAsState()
     val selectedTaskIds by viewModel.selectedTaskIds.collectAsState()
     val selectedDestId by viewModel.selectedDestinationId.collectAsState()
     val routePlan by viewModel.routePlan.collectAsState()
@@ -154,6 +157,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     val parsingStatusText by viewModel.parsingStatusText.collectAsState()
     val isRefreshingRoute by viewModel.isRefreshingRoute.collectAsState()
     val routeNotice by viewModel.routeNotice.collectAsState()
+    val amapStatus by viewModel.amapStatus.collectAsState()
     val isLocating by viewModel.isLocating.collectAsState()
     val currentLocation by viewModel.currentLocation.collectAsState()
 
@@ -163,6 +167,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     var confirmCompleteTask by remember { mutableStateOf<TaskEntity?>(null) }
     var confirmDeleteTask by remember { mutableStateOf<TaskEntity?>(null) }
     var showPlacePickerDialog by remember { mutableStateOf(false) }
+    var showAmapConsent by rememberSaveable { mutableStateOf(false) }
     var placePickerTargetTask by remember { mutableStateOf<TaskEntity?>(null) }
     var placeToCorrect by remember { mutableStateOf<PlaceEntity?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -274,9 +279,9 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                         )
                         Text(
                             text = if (isParsing) {
-                                parsingStatusText ?: "正在全请求脱敏解析中（L1/L2 混合引擎）..."
+                                parsingStatusText ?: "正在端侧解析…"
                             } else {
-                                "懂你所记，知你所往 · 端侧OCR + 脱敏语义"
+                                "端侧 OCR 与文本解析"
                             },
                             fontSize = 11.sp,
                             color = if (isParsing) BrandBlue else MaterialTheme.colorScheme.onSurfaceVariant
@@ -358,6 +363,9 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     routeNotice = routeNotice,
                     isLocating = isLocating,
                     showNativeMap = !showPlacePickerDialog,
+                    amapStatus = amapStatus,
+                    onEnableAmap = { showAmapConsent = true },
+                    onRevokeAmap = { viewModel.setAmapConsent(false) },
                     onToggleSelectTask = viewModel::toggleSelectTaskForRoute,
                     onSelectDestination = viewModel::selectDestination,
                     onLocateMe = requestLocateMe,
@@ -374,7 +382,8 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                         placeToCorrect = place
                         showPlacePickerDialog = true
                     },
-                    onSimulateArrive = viewModel::simulateArriveAtPlace
+                    onSimulateArrive = viewModel::simulateArriveAtPlace,
+                    onLoadCampusDemo = viewModel::loadCampusDemo
                 )
 
                 else -> PrivacyCenterScreen(
@@ -390,6 +399,32 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
         }
     }
 
+    if (showAmapConsent) {
+        val uriHandler = LocalUriHandler.current
+        AlertDialog(
+            onDismissRequest = { showAmapConsent = false },
+            title = { Text("启用高德地图服务") },
+            text = {
+                Column {
+                    Text("知途使用北京高德图强科技有限公司提供的地图、定位和搜索 SDK 来显示底图、获取当前位置和查询步行路线。启用后，高德可能处理位置、设备和网络信息。步行查询会发送起终点坐标。你可以在路线页撤回授权。")
+                    TextButton(onClick = {
+                        runCatching { uriHandler.openUri("https://lbs.amap.com/pages/privacy/") }
+                            .onFailure { coroutineScope.launch { snackbarHostState.showSnackbar("无法打开高德隐私政策页面") } }
+                    }) { Text("高德地图开放平台隐私权政策") }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showAmapConsent = false
+                    viewModel.setAmapConsent(true)
+                }) { Text("同意并启用") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAmapConsent = false }) { Text("继续使用文字路线") }
+            }
+        )
+    }
+
     // 弹窗：高德地图一键选点建档（解决「新地点待选点」并立即重算顺路路线）
     if (showPlacePickerDialog) {
         val savedPlace = placeToCorrect
@@ -397,6 +432,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
             initialPlaceName = savedPlace?.name ?: placePickerTargetTask?.placeKeyword.orEmpty(),
             initialCenter = savedPlace?.let { GeoPoint(it.name, it.latitude, it.longitude) } ?: currentLocation,
             editCoordinatesOnly = savedPlace != null,
+            amapStatus = amapStatus,
             onDismiss = {
                 showPlacePickerDialog = false
                 placePickerTargetTask = null
@@ -466,10 +502,12 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     newDetail = detail,
                     newPlaceKeyword = placeKw,
                     explicitPlaceId = explicitPlaceId,
-                    newRemindAtMillis = newRemindAtMillis
+                    newRemindAtMillis = newRemindAtMillis,
+                    onSaved = {
+                        requestReminderPermission(newRemindAtMillis)
+                        editingTask = null
+                    }
                 )
-                requestReminderPermission(newRemindAtMillis)
-                editingTask = null
             }
         )
     }
@@ -480,14 +518,15 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
         ProposalDiffConfirmDialog(
             proposal = currentProposal,
             remainingCount = proposals.size,
+            saving = isConfirming,
             formatTime = viewModel::formatTime,
             onConfirm = { chosenRemindMillis, hasExplicitChoice ->
                 viewModel.confirmProposal(
                     proposal = currentProposal,
                     chosenRemindAtMillis = chosenRemindMillis,
-                    hasExplicitRemindChoice = hasExplicitChoice
+                    hasExplicitRemindChoice = hasExplicitChoice,
+                    onSaved = requestReminderPermission
                 )
-                requestReminderPermission(chosenRemindMillis)
             },
             onDismiss = { viewModel.dismissProposal(currentProposal) }
         )
@@ -905,6 +944,9 @@ private fun GeoRouteScreen(
     routeNotice: String?,
     isLocating: Boolean,
     showNativeMap: Boolean,
+    amapStatus: AmapStatus,
+    onEnableAmap: () -> Unit,
+    onRevokeAmap: () -> Unit,
     onToggleSelectTask: (Long) -> Unit,
     onSelectDestination: (Long?) -> Unit,
     onLocateMe: () -> Unit,
@@ -912,7 +954,8 @@ private fun GeoRouteScreen(
     onPickPlaceForTask: (TaskEntity) -> Unit,
     onAddNewCampusPlace: () -> Unit,
     onCorrectPlace: (PlaceEntity) -> Unit,
-    onSimulateArrive: (PlaceEntity) -> Unit
+    onSimulateArrive: (PlaceEntity) -> Unit,
+    onLoadCampusDemo: () -> Unit
 ) {
     val isRoadNet = routePlan.distanceSource == RouteDistanceSource.AMAP_WALK_ROADNET
     val hasRoadLeg = routePlan.routeLegs.any { it.isRoadNetwork && it.distanceMeters > 0 }
@@ -923,11 +966,22 @@ private fun GeoRouteScreen(
     ) {
         // 0. Phase 3A 高德单校区实景底图与步行轨迹
         item {
-            AmapRouteMapCard(
-                routePlan = routePlan,
-                isRefreshingRoadNet = isRefreshingRoute,
-                showNativeMap = showNativeMap
-            )
+            Column {
+                AmapRouteMapCard(
+                    routePlan = routePlan,
+                    isRefreshingRoadNet = isRefreshingRoute,
+                    showNativeMap = showNativeMap,
+                    amapStatus = amapStatus
+                )
+                if (amapStatus == AmapStatus.NEEDS_CONSENT || amapStatus == AmapStatus.FAILED) {
+                    TextButton(onClick = onEnableAmap) {
+                        Text(if (amapStatus == AmapStatus.FAILED) "重试高德服务" else "启用高德地图服务")
+                    }
+                }
+                if (amapStatus == AmapStatus.READY || amapStatus == AmapStatus.FAILED) {
+                    TextButton(onClick = onRevokeAmap) { Text("撤回高德授权") }
+                }
+            }
         }
 
         // 1. 路线汇总与绕行代价卡（诚实区分高德真实步行路网 vs 离线直线估算）
@@ -1189,6 +1243,9 @@ private fun GeoRouteScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("🧪 演示/验收模拟（模拟走到 100m 围栏内触发系统通知）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    if (places.isEmpty()) {
+                        OutlinedButton(onClick = onLoadCampusDemo) { Text("加载校园演示数据") }
+                    }
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1596,12 +1653,15 @@ private fun AddOrParseDialog(
                     }
                     OutlinedTextField(
                         value = inputText,
-                        onValueChange = { inputText = it },
+                        onValueChange = {
+                            inputText = it
+                            simulateStaleOldMsg = false
+                        },
                         label = { Text("粘贴 QQ/微信/短信 或分享的 OCR 文本") },
                         minLines = 3
                     )
                     if (simulateStaleOldMsg) {
-                        Text("⏱ 当前模拟：该截屏拍摄于 48 小时前（用于测试防旧截图覆盖新安排）", fontSize = 11.sp, color = BrandAmber)
+                        Text("样例消息模拟于 48 小时前发送", fontSize = 11.sp, color = BrandAmber)
                     }
                 }
             }
@@ -1619,7 +1679,7 @@ private fun AddOrParseDialog(
                         selectedRemindAtMillis
                     )
                 } else {
-                    val ts = if (simulateStaleOldMsg) System.currentTimeMillis() - 48L * 3600_000L else System.currentTimeMillis()
+                    val ts = if (simulateStaleOldMsg) System.currentTimeMillis() - 48L * 3600_000L else null
                     onAnalyzeText(inputText, sourceName, ts)
                 }
             }) {
@@ -1789,6 +1849,7 @@ private fun AlarmPickerControlRow(
 private fun ProposalDiffConfirmDialog(
     proposal: ParsedProposalItem,
     remainingCount: Int,
+    saving: Boolean,
     formatTime: (Long?) -> String,
     onConfirm: (Long?, Boolean) -> Unit,
     onDismiss: () -> Unit
@@ -1800,7 +1861,7 @@ private fun ProposalDiffConfirmDialog(
         )
     }
     var hasExplicitChoice by remember(proposal) { mutableStateOf(false) }
-    var showAlarmPicker by remember { mutableStateOf(false) }
+    var showAlarmPicker by remember(proposal) { mutableStateOf(false) }
 
     val badgeTitle = when (proposal.action) {
         ProposalAction.CREATE -> "✨ 发现新事项（共 $remainingCount 条待核对）"
@@ -1811,7 +1872,7 @@ private fun ProposalDiffConfirmDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         icon = {
             Icon(
                 imageVector = if (proposal.action == ProposalAction.STALE_SOURCE) Icons.Rounded.WarningAmber else Icons.Rounded.NotificationsActive,
@@ -1835,6 +1896,7 @@ private fun ProposalDiffConfirmDialog(
                     Card(colors = CardDefaults.cardColors(containerColor = BrandGreenSoft.copy(alpha = 0.6f))) {
                         Column(modifier = Modifier.padding(10.dp)) {
                             Text("新提议 (增量 Patch · 仅改提及字段)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BrandGreen)
+                            proposal.patch.title?.let { Text("标题：$it", fontSize = 12.sp) }
                             Text("地点：${proposal.patch.placeKeyword ?: "${old.placeKeyword ?: "未指定"}（保持不变）"}", fontSize = 12.sp)
                             Text("时间：${proposal.patch.deadlineMillis?.let { formatTime(it) } ?: "${formatTime(old.deadlineMillis)}（保持不变）"}", fontSize = 12.sp)
                             proposal.patch.detailReplace?.let { rep ->
@@ -1845,7 +1907,7 @@ private fun ProposalDiffConfirmDialog(
                             }
                             Text("变动摘要：${proposal.changeSummary ?: "-"}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             if (proposal.sourceTimestampMillis == null) {
-                                Text("⚠ 消息发送时间未知：确认后将保留原事项可信时间戳", fontSize = 11.sp, color = BrandAmber)
+                                Text("消息发送时间未知，请核对原文和时间。确认后保留原事项的来源时间。", fontSize = 11.sp, color = BrandAmber)
                             }
                         }
                     }
@@ -1864,7 +1926,7 @@ private fun ProposalDiffConfirmDialog(
                     Text("地点：${proposal.patch.placeKeyword ?: "未指定"}", fontSize = 13.sp)
                     Text(
                         text = "截止/开始：${formatTime(proposal.patch.deadlineMillis)}" +
-                            if (proposal.timeUncertain) "（⚠ 原文未写明具体时刻，请确认后手动补充）" else "",
+                            if (proposal.timeUncertain) "（时间待核对）" else "",
                         fontSize = 13.sp,
                         color = if (proposal.timeUncertain) BrandAmber else Color(0xFF0F172A)
                     )
@@ -1882,6 +1944,9 @@ private fun ProposalDiffConfirmDialog(
                 }
 
                 HorizontalDivider()
+                if (proposal.action == ProposalAction.CREATE && proposal.sourceTimestampMillis == null) {
+                    Text("消息发送时间未知，请核对原文中的日期和时间。", fontSize = 11.sp, color = BrandAmber)
+                }
                 Text("来源：${proposal.sourceApp} · 引擎：${proposal.routeLayer}", fontSize = 11.sp, color = Color.Gray)
                 Text("原文证据：「${proposal.evidenceQuote}」", fontSize = 12.sp, color = Color(0xFF334155))
                 if (proposal.maskedPreview.isNotBlank()) {
@@ -1890,9 +1955,9 @@ private fun ProposalDiffConfirmDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onConfirm(chosenRemindAtMillis, hasExplicitChoice) }) {
+            Button(enabled = !saving, onClick = { onConfirm(chosenRemindAtMillis, hasExplicitChoice) }) {
                 Text(
-                    when (proposal.action) {
+                    if (saving) "正在保存…" else when (proposal.action) {
                         ProposalAction.UPDATE -> if (chosenRemindAtMillis != null) "确认更新并重挂闹钟" else "确认更新"
                         ProposalAction.STALE_SOURCE -> "知道了（保留新安排）"
                         else -> if (chosenRemindAtMillis != null) "确认写入并设闹钟" else "确认写入清单"
@@ -1901,7 +1966,7 @@ private fun ProposalDiffConfirmDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("忽略此条") }
+            TextButton(enabled = !saving, onClick = onDismiss) { Text("忽略此条") }
         }
     )
 

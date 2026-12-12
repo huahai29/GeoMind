@@ -52,8 +52,7 @@ class HybridTaskParseRouter(
                     rawText = trimmed,
                     sourceApp = sourceApp,
                     messageTimestampMillis = messageTimestampMillis,
-                    activeTasks = activeTasks,
-                    knownPlaces = knownPlaces
+                    activeTasks = activeTasks
                 )
                 HybridParseResult(l2Proposals, DeepSeekL2Parser.ROUTE_LAYER_L2)
             } catch (e: Exception) {
@@ -67,8 +66,7 @@ class HybridTaskParseRouter(
 
         return HybridParseResult(
             proposals = localProposals,
-            routeLayer = ROUTE_LAYER_L1,
-            fallbackReason = "未启用 L2，使用 L1 本地解析"
+            routeLayer = ROUTE_LAYER_L1
         )
     }
 

@@ -1,6 +1,5 @@
 package com.geomind.app
 
-import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.engine.DeepSeekConfig
@@ -40,12 +39,6 @@ class Phase2ALiveEvaluationTest {
             javaClass.classLoader?.getResourceAsStream("phase2a_samples.json")
         ) { "缺少 phase2a_samples.json" }.bufferedReader(Charsets.UTF_8).use { it.readText() }
         val dataset = JSONObject(datasetText)
-
-        val knownPlaces = mutableListOf<PlaceEntity>()
-        val placeArr = dataset.getJSONArray("known_places")
-        for (i in 0 until placeArr.length()) {
-            knownPlaces.add(PlaceEntity(id = (i + 1).toLong(), name = placeArr.getString(i), latitude = 34.245, longitude = 108.912))
-        }
 
         val samples = dataset.getJSONArray("samples")
         var totalSamples = 0
@@ -126,7 +119,6 @@ class Phase2ALiveEvaluationTest {
                 sourceApp = sourceApp,
                 messageTimestampMillis = msgTimeMillis,
                 activeTasks = activeTasks,
-                knownPlaces = knownPlaces
             )
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
 

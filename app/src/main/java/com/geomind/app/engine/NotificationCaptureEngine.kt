@@ -133,7 +133,8 @@ data class FourFieldNotificationInput(
     val bigText: String?,
     val textLines: List<String> = emptyList(),
     val messages: List<String> = emptyList(),
-    val postTimeMillis: Long = System.currentTimeMillis()
+    val postTimeMillis: Long = System.currentTimeMillis(),
+    val messageTimestampMillis: Long? = null
 )
 
 enum class ExtractionOutcome {

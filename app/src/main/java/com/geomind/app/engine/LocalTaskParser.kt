@@ -1,6 +1,7 @@
 package com.geomind.app.engine
 
 import com.geomind.app.data.entity.PlaceEntity
+import com.geomind.app.data.entity.SourceType
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 import java.util.Calendar
@@ -37,7 +38,8 @@ data class ParsedProposalItem(
     val sourceApp: String,
     val sourceTimestampMillis: Long?,
     val routeLayer: String = "L1_LOCAL",
-    val maskedPreview: String = ""
+    val maskedPreview: String = "",
+    val sourceType: SourceType = SourceType.SHARE_OCR
 )
 
 /**
@@ -248,7 +250,7 @@ class LocalTaskParser(
         val carryNote = extractCarryItem(clause)
 
         // 尝试匹配已有未完成事项（如“大物实验”“体测”“高数作业”“班会”）
-        val matchedExisting = activeTasks.firstOrNull { task ->
+        val matchedExisting = activeTasks.singleOrNull { task ->
             val coreKeywords = listOf("大物实验", "物理实验", "实验课", "体测", "高数", "英语课", "班会", "宣讲会", "面试", "答辩", "报告", "作业")
             coreKeywords.any { kw -> task.title.contains(kw) && clause.contains(kw) }
         }
@@ -278,7 +280,10 @@ class LocalTaskParser(
                     action = ProposalAction.DUPLICATE,
                     targetTask = matchedExisting,
                     patch = TaskPatch(),
-                    changeSummary = "内容与当前已确认事项一致，无需重复创建",
+                    timeUncertain = messageTimestampMillis == null && hasTimeHint(clause),
+                    changeSummary = if (messageTimestampMillis == null && hasTimeHint(clause)) {
+                        "发送时间未知，请核对原文后手动调整事项时间"
+                    } else "内容与当前已确认事项一致，无需重复创建",
                     evidenceQuote = clause,
                     sourceApp = sourceApp,
                     sourceTimestampMillis = messageTimestampMillis,
@@ -299,7 +304,7 @@ class LocalTaskParser(
                     placeKeyword = newPlace,
                     detailAppend = newDetail
                 ),
-                timeUncertain = (newDeadline == null && matchedExisting.deadlineMillis == null),
+                timeUncertain = parsedDeadline == null && hasTimeHint(clause),
                 changeSummary = summaryParts.joinToString("；"),
                 evidenceQuote = clause,
                 sourceApp = sourceApp,
@@ -333,9 +338,13 @@ class LocalTaskParser(
     }
 
     private fun extractTargetPlaceAfterChange(clause: String): String? {
-        val m = Regex("""(?:改到|调到|改为|换到|移至|改至|放至|放到)\s*([A-Za-z0-9\u4e00-\u9fa5]{2,12})""").find(clause)
-        return m?.groupValues?.getOrNull(1)?.trimEnd('上', '下', '中', '里', '的', '，', ',')
+        val target = PLACE_CHANGE.find(clause)?.groupValues?.get(1)?.trimStart() ?: return null
+        if (TIME_PREFIX.containsMatchIn(target) || CLOCK.find(target)?.range?.first == 0) return null
+        return PLACE_TOKEN.find(target)?.value?.trimEnd('上', '下', '中', '里', '的')
     }
+
+    private fun hasTimeHint(clause: String): Boolean =
+        CLOCK.containsMatchIn(clause) || TIME_PREFIX.containsMatchIn(clause.substringAfter("到"))
 
     private fun matchKnownPlace(clause: String, places: List<PlaceEntity>): String? {
         for (p in places) {
@@ -372,13 +381,15 @@ class LocalTaskParser(
      * 若只说“明天上午”无具体钟点，则返回 null，交由本地保留旧时间或请用户核对。
      */
     private fun parseRelativeTime(clause: String, baseMillis: Long): Long? {
-        val hourMatch = Regex("""(?:(上午|早上|中午|下午|晚上|晚))?\s*(\d{1,2})\s*(?:[:：点时]\s*(\d{1,2})?|点半)""").find(clause)
-            ?: return null
-
-        val period = hourMatch.groupValues[1]
-        var hour = hourMatch.groupValues[2].toIntOrNull() ?: return null
-        val isHalf = hourMatch.value.contains("点半")
-        val minute = if (isHalf) 30 else (hourMatch.groupValues[3].toIntOrNull() ?: 0)
+        val hourMatch = CLOCK.find(clause) ?: return null
+        val (period, rawHour, colonMinutes, pointMinutes) = hourMatch.destructured
+        var hour = parseClockNumber(rawHour) ?: return null
+        val rawMinutes = colonMinutes.ifEmpty { pointMinutes }
+        val minute = when (rawMinutes) {
+            "" -> 0
+            "半" -> 30
+            else -> parseClockNumber(rawMinutes) ?: return null
+        }
 
         if ((period == "下午" || period == "晚上" || period == "晚") && hour in 1..11) {
             hour += 12
@@ -397,11 +408,31 @@ class LocalTaskParser(
         return cal.timeInMillis
     }
 
+    private fun parseClockNumber(value: String): Int? {
+        value.toIntOrNull()?.let { return it }
+        val digits = "零一二三四五六七八九"
+        val normalized = value.replace('两', '二').replace('〇', '零')
+        if (normalized.length == 1 && normalized != "十") return digits.indexOf(normalized).takeIf { it >= 0 }
+        val tens = normalized.substringBefore('十', "无")
+        val ones = normalized.substringAfter('十', "无")
+        if (tens.length > 1 || ones.length > 1) return null
+        val tensValue = if (tens.isEmpty()) 1 else digits.indexOf(tens)
+        val onesValue = if (ones.isEmpty()) 0 else digits.indexOf(ones)
+        return if (tensValue < 0 || onesValue < 0) null else tensValue * 10 + onesValue
+    }
+
     companion object {
         private val DELIVERY_HINT = Regex("""取件码|菜鸟|丰巢|驿站|快递|包裹|滞留""")
         private val BILL_HINT = Regex("""自动续费|连续包月|即将扣费|会员到期|账单提醒""")
         private val CAMPUS_EVENT_HINT = Regex("""实验|教室|调课|体测|面试|答辩|班会|宣讲会|作业|报告|图书馆|打印""")
         private val CHANGE_WORDS = Regex("""改到|调到|改为|换到|延期|宽限|顺延|取消|转放|改放|新增|补交""")
+        private val PLACE_CHANGE = Regex("""(?:改到|调到|改为|换到|移至|改至|放至|放到)(.+)""")
+        private val PLACE_TOKEN = Regex("""^[A-Za-z0-9\u4e00-\u9fa5]{2,12}""")
+        private val TIME_PREFIX = Regex("""^(?:今天|明天|明早|明晚|后天|今晚|上午|下午|早上|中午|晚上|凌晨|下?周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}[月日号]|\d{4}[-/年])""")
+        private const val CLOCK_NUMBER = """(?:\d{1,2}|[零〇一二两三四五六七八九十]{1,3})"""
+        private val CLOCK = Regex(
+            """(?<![A-Za-z0-9])(?:(上午|早上|中午|下午|晚上|晚))?\s*($CLOCK_NUMBER)\s*(?:[:：]\s*($CLOCK_NUMBER)|[点时]\s*(半|$CLOCK_NUMBER(?=分|[^\d一二三四五六七八九十]|$))?\s*分?)"""
+        )
         private val PICKUP_CODE_EXTRACT = Regex("""(取件码[为是：:\s]*|凭\s*)([A-Za-z0-9]{1,3}-[A-Za-z0-9]{1,3}-[A-Za-z0-9]{2,5}|\d{6,8})""")
     }
 }

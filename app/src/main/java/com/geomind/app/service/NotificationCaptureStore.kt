@@ -68,7 +68,9 @@ object NotificationCaptureStore {
     private val _isListenerConnected = MutableStateFlow(false)
     val isListenerConnected: StateFlow<Boolean> = _isListenerConnected.asStateFlow()
 
-    private var initialized = false
+    @Volatile private var initialized = false
+    @Volatile var generation = 0L
+        private set
 
     val currentDeviceLabel: String
         get() = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})"
@@ -104,10 +106,14 @@ object NotificationCaptureStore {
         }
     }
 
+    @Synchronized
     fun updateConfig(context: Context, transform: (NotificationWhitelistConfig) -> NotificationWhitelistConfig) {
         ensureLoaded(context)
         val updated = transform(_config.value)
+        generation++
         _config.value = updated
+        _incomingProposals.value = emptyList()
+        _incompleteCards.update { cards -> cards.filter { updated.isPackageAllowed(it.packageName) } }
         val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putBoolean(KEY_MASTER, updated.masterListenEnabled)
@@ -120,6 +126,11 @@ object NotificationCaptureStore {
     fun pushIncomingProposals(proposals: List<ParsedProposalItem>) {
         if (proposals.isEmpty()) return
         _incomingProposals.update { it + proposals }
+    }
+
+    @Synchronized
+    fun pushIncomingProposals(proposals: List<ParsedProposalItem>, expectedGeneration: Long) {
+        if (generation == expectedGeneration) pushIncomingProposals(proposals)
     }
 
     fun consumeIncomingProposals(): List<ParsedProposalItem> =
@@ -155,8 +166,14 @@ object NotificationCaptureStore {
         }
     }
 
-    fun clearMetricsAndPending() {
+    fun clearMetrics() {
         _sourceMetrics.value = emptyList()
+    }
+
+    @Synchronized
+    fun clearMetricsAndPending() {
+        generation++
+        clearMetrics()
         _incompleteCards.value = emptyList()
         _incomingProposals.value = emptyList()
     }

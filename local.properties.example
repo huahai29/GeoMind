@@ -1,11 +1,4 @@
-# 本文件为本地密钥配置模板（请复制为 local.properties 并填入你自己的 Key）
-# 注意：local.properties 已被 .gitignore 忽略，绝对不要将真实 Key 提交到公开仓库！
+# 复制为 local.properties 并配置 Android SDK。API 配置见 secrets.properties.example。
 
 # Android SDK 路径（仅本地编译时需要，使用 GitHub Actions 云端打包可留空）
 # sdk.dir=D\:\\Dev\\Android\\Sdk
-
-# Phase 2: DeepSeek API Key (https://platform.deepseek.com/)
-DEEPSEEK_API_KEY=your_deepseek_api_key_here
-
-# Phase 3: 高德地图 Android SDK 个人免费 Key (https://lbs.amap.com/)
-AMAP_API_KEY=your_amap_android_key_here

@@ -128,6 +128,6 @@
 - 本地需要生成同一签名的调试 APK 时，把环境变量 `GEOMIND_DEBUG_KEYSTORE` 指向同一份 keystore。签名不同的 APK 不能直接覆盖安装。
 
 ## 本地源码运行方式（可选）
-1. 复制根目录 [`secrets.properties.example`](./secrets.properties.example) 为 `secrets.properties`（已在 `.gitignore` 中忽略，切勿提交密钥），填入本地 `DEEPSEEK_API_KEY` 与 `AMAP_API_KEY`；
+1. 如需构建带高德底图的 APK，复制 [`secrets.properties.example`](./secrets.properties.example) 为 `secrets.properties` 并填写 `AMAP_API_KEY`。APK 使用端侧解析，`DEEPSEEK_API_KEY` 仅供显式运行的本地 JVM 评测使用。
 2. 使用 **Android Studio (Ladybug / Jellyfish 及以上，JDK 17)** 打开本项目目录，等待 Gradle Sync 完成后即可编译运行至 Android 8.0+ 真机或模拟器；
 3. 命令行运行全套离线单元测试：`.\gradlew.bat :app:testDebugUnitTest`；如需联网运行 12 条真实 DeepSeek 样本评测：`.\gradlew.bat :app:testDebugUnitTest -DrunLiveDeepSeekEval=true`。

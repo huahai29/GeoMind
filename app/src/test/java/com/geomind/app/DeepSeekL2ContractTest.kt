@@ -1,6 +1,5 @@
 package com.geomind.app
 
-import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.engine.DeepSeekConfig
@@ -106,10 +105,9 @@ class DeepSeekL2ContractTest {
 
         val proposals = parser.parse(
             rawText = "【丰巢】您的包裹已转放5号楼丰巢柜，新取件码884210，超18小时收费，联系13987654321",
-            sourceApp = "短信 · 丰巢",
+            sourceApp = "QQ · 仅用于测试的私密群名",
             messageTimestampMillis = now,
-            activeTasks = listOf(candidateDelivery, candidateOtherWithId),
-            knownPlaces = listOf(PlaceEntity(id = 1, name = "东区菜鸟驿站", latitude = 34.2466, longitude = 108.9148))
+            activeTasks = listOf(candidateDelivery, candidateOtherWithId)
         )
 
         // 核心断言：拦截真正通过 OkHttp 序列化发出的 HTTP 请求体，验证所有敏感值与真实主键 ID 0 出现
@@ -124,12 +122,15 @@ class DeepSeekL2ContractTest {
             "A2-19-07",      // 另一条候选事项的无前缀取件码
             "202301045678",  // 候选事项学号
             "987654",        // 真实数据库主键 ID
-            "445566"         // 真实数据库主键 ID
+            "445566",        // 真实数据库主键 ID
+            "仅用于测试的私密群名",
+            "known_places"
         )
         for (secret in forbiddenSecrets) {
             assertFalse("实际外发 HTTP 请求体绝不能包含敏感值: $secret", serializedBody.contains(secret))
         }
         assertTrue(serializedBody.contains("<PHONE_1>"))
+        assertTrue(serializedBody.contains("SOCIAL_GROUP"))
         assertTrue(serializedBody.contains("<CODE_1>"))
         assertTrue(serializedBody.contains("\\\"T1\\\""))
         assertTrue(serializedBody.contains("\"deepseek-chat\""))
@@ -183,8 +184,7 @@ class DeepSeekL2ContractTest {
             rawText = "大物实验仍在三教204",
             sourceApp = "旧截图",
             messageTimestampMillis = now - 3600_000L,
-            activeTasks = listOf(existing),
-            knownPlaces = emptyList()
+            activeTasks = listOf(existing)
         )
         assertEquals(1, staleResult.size)
         assertEquals(ProposalAction.STALE_SOURCE, staleResult.first().action)
@@ -200,8 +200,7 @@ class DeepSeekL2ContractTest {
             rawText = "明天上午10点改在体育馆二楼",
             sourceApp = "相册截图(时间未知)",
             messageTimestampMillis = null,
-            activeTasks = listOf(existing),
-            knownPlaces = emptyList()
+            activeTasks = listOf(existing)
         )
         val recordedUnknownReq = server.takeRequest().body.readUtf8()
         assertTrue(recordedUnknownReq.contains("\\\"message_time\\\":null"))

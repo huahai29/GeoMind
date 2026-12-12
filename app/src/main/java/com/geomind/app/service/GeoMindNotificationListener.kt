@@ -5,17 +5,13 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import com.geomind.app.BuildConfig
 import com.geomind.app.data.GeoMindDatabase
-import com.geomind.app.engine.DeepSeekConfig
-import com.geomind.app.engine.DeepSeekL2Parser
+import com.geomind.app.data.entity.SourceType
 import com.geomind.app.engine.ExtractionOutcome
 import com.geomind.app.engine.FourFieldNotificationInput
-import com.geomind.app.engine.HybridTaskParseRouter
 import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.MonitoredAppCatalog
 import com.geomind.app.engine.NotificationFourFieldExtractor
-import com.geomind.app.engine.PrivacyMasker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,17 +33,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val recentFingerprints = ConcurrentHashMap<String, Long>()
 
-    private val masker by lazy { PrivacyMasker() }
-    private val hybridRouter by lazy {
-        val cfg = DeepSeekConfig(
-            apiKey = BuildConfig.DEEPSEEK_API_KEY,
-            model = BuildConfig.DEEPSEEK_MODEL
-        )
-        HybridTaskParseRouter(
-            localParser = LocalTaskParser(masker),
-            l2Parser = if (cfg.isConfigured) DeepSeekL2Parser(cfg, masker) else null
-        )
-    }
+    private val localParser by lazy { LocalTaskParser() }
 
     override fun onCreate() {
         super.onCreate()
@@ -74,6 +60,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
         NotificationCaptureStore.ensureLoaded(applicationContext)
+        val generation = NotificationCaptureStore.generation
         val config = NotificationCaptureStore.config.value
 
         // 第一行硬守卫：凡未勾选的 App 直接 return 丢弃（零读取、零日志、零入库、零联网）
@@ -132,10 +119,12 @@ class GeoMindNotificationListener : NotificationListenerService() {
                         val db = GeoMindDatabase.getInstance(appContext)
                         val activeTasks = db.taskDao().getActiveTasks()
                         val allPlaces = db.placeDao().getAllPlaces()
-                        val result = hybridRouter.parse(
+                        val proposals = localParser.parse(
                             rawText = extracted.mergedText,
                             sourceApp = extracted.sourceLabel,
-                            messageTimestampMillis = sbn.postTime,
+                            messageTimestampMillis = input.messageTimestampMillis.takeIf {
+                                extracted.extractedFieldUsed == "EXTRA_MESSAGES"
+                            },
                             activeTasks = activeTasks,
                             knownPlaces = allPlaces
                         )
@@ -145,8 +134,11 @@ class GeoMindNotificationListener : NotificationListenerService() {
                             isCompleteBody = true,
                             latencyMs = elapsedMs
                         )
-                        if (result.proposals.isNotEmpty()) {
-                            NotificationCaptureStore.pushIncomingProposals(result.proposals)
+                        if (proposals.isNotEmpty()) {
+                            NotificationCaptureStore.pushIncomingProposals(
+                                proposals.map { it.copy(sourceType = SourceType.NOTIFICATION) },
+                                expectedGeneration = generation
+                            )
                         }
                     } catch (_: Exception) {
                         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
@@ -172,11 +164,12 @@ class GeoMindNotificationListener : NotificationListenerService() {
         val messagingStyle = runCatching {
             NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
         }.getOrNull()
-        val messageList = messagingStyle?.messages?.mapNotNull { msg ->
+        val messages = messagingStyle?.messages.orEmpty().filter { !it.text.isNullOrBlank() }
+        val messageList = messages.map { msg ->
             val sender = msg.person?.name?.toString()?.takeIf { it.isNotBlank() }
             val content = msg.text?.toString()?.trim().orEmpty()
-            if (content.isEmpty()) null else if (sender != null) "$sender：$content" else content
-        }.orEmpty()
+            if (sender != null) "$sender：$content" else content
+        }
 
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
         val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
@@ -192,7 +185,9 @@ class GeoMindNotificationListener : NotificationListenerService() {
             bigText = bigText,
             textLines = textLines,
             messages = messageList,
-            postTimeMillis = postTimeMillis
+            postTimeMillis = postTimeMillis,
+            messageTimestampMillis = messages.map { it.timestamp }.distinct().singleOrNull()
+                ?.takeIf { it > 0 && it <= postTimeMillis }
         )
     }
 

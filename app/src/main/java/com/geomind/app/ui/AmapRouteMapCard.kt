@@ -49,7 +49,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
-import com.amap.api.maps.MapsInitializer
 import com.amap.api.maps.TextureMapView
 import com.amap.api.maps.model.BitmapDescriptorFactory
 import com.amap.api.maps.model.LatLng
@@ -57,7 +56,7 @@ import com.amap.api.maps.model.LatLngBounds
 import com.amap.api.maps.model.Marker
 import com.amap.api.maps.model.MarkerOptions
 import com.amap.api.maps.model.PolylineOptions
-import com.geomind.app.BuildConfig
+import com.geomind.app.service.AmapStatus
 import com.geomind.app.engine.GeoPoint
 import com.geomind.app.engine.RouteDistanceSource
 import com.geomind.app.engine.RoutePlanResult
@@ -128,8 +127,6 @@ private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
             check(Build.SUPPORTED_ABIS.any { it == "arm64-v8a" || it == "armeabi-v7a" }) {
                 "AMap has no renderer for this device ABI"
             }
-            MapsInitializer.updatePrivacyShow(context, true, true)
-            MapsInitializer.updatePrivacyAgree(context, true)
             val current = TextureMapView(context)
             mapView = current
             current.onCreate(Bundle())
@@ -153,13 +150,14 @@ fun AmapRouteMapCard(
     routePlan: RoutePlanResult,
     isRefreshingRoadNet: Boolean,
     showNativeMap: Boolean,
+    amapStatus: AmapStatus,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
 
-    if (BuildConfig.AMAP_API_KEY.isBlank()) {
+    if (amapStatus != AmapStatus.READY) {
         RouteMapStatus(
-            message = "高德底图未配置，可查看下方路线摘要和站点。",
+            message = amapStatus.message,
             modifier = modifier
         )
         return
@@ -406,6 +404,7 @@ fun AmapPlacePickerDialog(
     initialPlaceName: String,
     initialCenter: GeoPoint,
     editCoordinatesOnly: Boolean,
+    amapStatus: AmapStatus,
     onDismiss: () -> Unit,
     onConfirm: (name: String, lat: Double, lng: Double, closeHour: Int?, isCommonDestination: Boolean) -> Unit
 ) {
@@ -432,7 +431,7 @@ fun AmapPlacePickerDialog(
     }
 
     var mapFailed by remember(context) { mutableStateOf(false) }
-    val mapView = if (BuildConfig.AMAP_API_KEY.isBlank() || mapFailed) {
+    val mapView = if (amapStatus != AmapStatus.READY || mapFailed) {
         null
     } else {
         rememberAmapView { mapFailed = true }

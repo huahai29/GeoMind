@@ -1,6 +1,5 @@
 package com.geomind.app.engine
 
-import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 import okhttp3.MediaType.Companion.toMediaType
@@ -48,8 +47,7 @@ class DeepSeekL2Parser(
         rawText: String,
         sourceApp: String,
         messageTimestampMillis: Long?,
-        activeTasks: List<TaskEntity>,
-        knownPlaces: List<PlaceEntity>
+        activeTasks: List<TaskEntity>
     ): List<ParsedProposalItem> {
         if (!config.isConfigured) {
             throw IOException("DeepSeek API Key 未配置")
@@ -61,8 +59,7 @@ class DeepSeekL2Parser(
         val requestJson = buildChatCompletionsRequestBody(
             bundle = bundle,
             sourceApp = sourceApp,
-            messageTimestampMillis = messageTimestampMillis,
-            knownPlaces = knownPlaces
+            messageTimestampMillis = messageTimestampMillis
         )
 
         val request = Request.Builder()
@@ -73,11 +70,13 @@ class DeepSeekL2Parser(
             .build()
 
         val responseBodyText = client.newCall(request).execute().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IOException("DeepSeek HTTP ${response.code}: ${bodyStr.take(240)}")
+                throw IOException("DeepSeek HTTP ${response.code}")
             }
-            bodyStr
+            response.peekBody(MAX_RESPONSE_BYTES + 1).use { body ->
+                if (body.contentLength() > MAX_RESPONSE_BYTES) throw IOException("DeepSeek 响应过大")
+                body.string()
+            }
         }
 
         val contentJson = extractAssistantContentJson(responseBodyText)
@@ -92,17 +91,15 @@ class DeepSeekL2Parser(
     internal fun buildChatCompletionsRequestBody(
         bundle: PrivacyMasker.MaskedRequestBundle,
         sourceApp: String,
-        messageTimestampMillis: Long?,
-        knownPlaces: List<PlaceEntity>
+        messageTimestampMillis: Long?
     ): JSONObject {
         val userPayload = JSONObject().apply {
-            put("source_app", sourceApp)
+            put("source_app", sourceCategory(sourceApp))
             if (messageTimestampMillis != null) {
                 put("message_time", formatDateTimeWithWeekday(messageTimestampMillis))
             } else {
                 put("message_time", JSONObject.NULL)
             }
-            put("known_places", JSONArray(knownPlaces.map { it.name }))
 
             val candidateArray = JSONArray()
             for (c in bundle.candidates) {
@@ -150,6 +147,14 @@ class DeepSeekL2Parser(
             put("response_format", JSONObject().put("type", "json_object"))
             put("messages", messages)
         }
+    }
+
+    private fun sourceCategory(label: String): String = when (label.substringBefore('·').trim()) {
+        "QQ", "TIM", "微信", "钉钉" -> "SOCIAL_GROUP"
+        "短信", "系统短信", "菜鸟驿站", "丰巢快递柜" -> "DELIVERY_SMS"
+        "学习通", "雨课堂" -> "CAMPUS_APP"
+        "支付宝" -> "BILL_APP"
+        else -> "IMPORTED"
     }
 
     private fun extractAssistantContentJson(responseBodyText: String): JSONObject {
@@ -312,12 +317,14 @@ class DeepSeekL2Parser(
 
     companion object {
         const val ROUTE_LAYER_L2 = "L2_DEEPSEEK"
+        private const val MAX_RESPONSE_BYTES = 128L * 1024
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val EXPLICIT_DATE_REGEX = Regex("""(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}|\d{1,2}月\d{1,2}[日号])""")
         private val RELATIVE_DATE_HINT_REGEX = Regex("""今天|明天|明早|明晚|后天|本周|这周|下周|今晚|明上午""")
 
         fun defaultHttpClient(timeoutSeconds: Long = 20L): OkHttpClient =
             OkHttpClient.Builder()
+                .callTimeout(timeoutSeconds, TimeUnit.SECONDS)
                 .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
                 .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
                 .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
