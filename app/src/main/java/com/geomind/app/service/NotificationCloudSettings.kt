@@ -82,6 +82,13 @@ internal object NotificationCloudSettings {
     @Synchronized
     fun isCurrent(connection: Connection) = active === connection
 
+    @Synchronized
+    fun publishIfCurrent(connection: Connection, publish: () -> Unit): Boolean {
+        if (active !== connection) return false
+        publish()
+        return true
+    }
+
     private fun activate(connection: Connection?) {
         active?.close()
         active = connection

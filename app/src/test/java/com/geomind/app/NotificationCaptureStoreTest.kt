@@ -12,6 +12,30 @@ import java.util.concurrent.TimeUnit
 
 class NotificationCaptureStoreTest {
     @Test
+    fun clearingRejectsOldCapturesWhileResettingMetricsPreservesPendingItems() {
+        val store = NotificationCaptureStore
+        store.clearMetricsAndPending()
+        val current = ParsedProposalItem(
+            action = ProposalAction.CREATE, patch = TaskPatch(title = "测试事项"), evidenceQuote = "测试正文",
+            sourceApp = "测试通知", sourceTimestampMillis = null
+        )
+        try {
+            val generation = store.generation
+            store.pushIncomingProposals(listOf(current), expectedGeneration = generation)
+            store.clearMetrics()
+            assertEquals(listOf(current), store.incomingProposals.value)
+
+            store.clearMetricsAndPending()
+            store.pushIncomingProposals(listOf(current), expectedGeneration = generation)
+            assertEquals(emptyList<ParsedProposalItem>(), store.incomingProposals.value)
+            store.pushIncomingProposals(listOf(current), expectedGeneration = store.generation)
+            assertEquals(listOf(current), store.consumeIncomingProposals())
+        } finally {
+            store.clearMetricsAndPending()
+        }
+    }
+
+    @Test
     fun concurrentNotificationsAreDeliveredExactlyOnceWhileQueueIsDrained() {
         val store = NotificationCaptureStore
         val producerCount = 4

@@ -25,7 +25,8 @@ data class IncompleteNotificationCard(
     val contentIntent: PendingIntent?,
     val receivedAtMillis: Long,
     val notificationTitle: String = "",
-    val hiddenMessages: Boolean = false
+    val hiddenMessages: Boolean = false,
+    val manualReview: Boolean = false
 )
 
 /**
@@ -38,10 +39,11 @@ data class NotificationSourceMetrics(
     val completeBodyCount: Int = 0,
     val emptyShellCount: Int = 0,
     val truncatedCount: Int = 0,
+    val queueFullCount: Int = 0,
     val totalLatencyMs: Long = 0L
 ) {
     val avgLatencyMs: Long
-        get() = if (completeBodyCount > 0) totalLatencyMs / completeBodyCount else 0L
+        get() = (completeBodyCount - queueFullCount).let { parsed -> if (parsed > 0) totalLatencyMs / parsed else 0L }
 }
 
 /**
@@ -71,15 +73,18 @@ object NotificationCaptureStore {
     val isListenerConnected: StateFlow<Boolean> = _isListenerConnected.asStateFlow()
 
     @Volatile private var initialized = false
-    @Volatile var generation = 0L
-        private set
+    private val _generation = MutableStateFlow(0L)
+    val generationChanges = _generation.asStateFlow()
+    val generation: Long get() = _generation.value
     @Volatile var metricsGeneration = 0L
         private set
 
     val currentDeviceLabel: String
         get() = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})"
 
+    @Synchronized
     fun setListenerConnected(connected: Boolean) {
+        if (!connected && _isListenerConnected.value) _generation.value++
         _isListenerConnected.value = connected
     }
 
@@ -115,7 +120,7 @@ object NotificationCaptureStore {
         ensureLoaded(context)
         val updated = transform(_config.value)
         if (updated == _config.value) return
-        generation++
+        _generation.value++
         _config.value = updated
         _incomingProposals.update { it.filter(updated::allowsProposal) }
         _incompleteCards.update { cards ->
@@ -161,7 +166,8 @@ object NotificationCaptureStore {
         isCompleteBody: Boolean = false,
         isEmptyShell: Boolean = false,
         isTruncated: Boolean = false,
-        latencyMs: Long = 0L
+        latencyMs: Long = 0L,
+        queueFull: Boolean = false
     ) {
         if (generation != expectedGeneration || metricsGeneration != expectedMetricsGeneration) return
         val device = currentDeviceLabel
@@ -173,6 +179,7 @@ object NotificationCaptureStore {
                 completeBodyCount = old.completeBodyCount + if (isCompleteBody) 1 else 0,
                 emptyShellCount = old.emptyShellCount + if (isEmptyShell) 1 else 0,
                 truncatedCount = old.truncatedCount + if (isTruncated) 1 else 0,
+                queueFullCount = old.queueFullCount + if (queueFull) 1 else 0,
                 totalLatencyMs = old.totalLatencyMs + if (isCompleteBody) latencyMs else 0L
             )
             if (idx < 0) metrics + updated else metrics.toMutableList().apply { this[idx] = updated }
@@ -187,7 +194,7 @@ object NotificationCaptureStore {
 
     @Synchronized
     fun clearMetricsAndPending() {
-        generation++
+        _generation.value++
         clearMetrics()
         _incompleteCards.value = emptyList()
         _incomingProposals.value = emptyList()
