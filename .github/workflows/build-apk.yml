@@ -31,13 +31,15 @@ jobs:
       - name: Restore team debug signing key
         env:
           GEOMIND_DEBUG_KEYSTORE_BASE64: ${{ secrets.GEOMIND_DEBUG_KEYSTORE_BASE64 }}
+          ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
         run: |
-          if [[ -z "$GEOMIND_DEBUG_KEYSTORE_BASE64" ]]; then
+          raw_b64="${GEOMIND_DEBUG_KEYSTORE_BASE64:-$ANDROID_DEBUG_KEYSTORE_B64}"
+          if [[ -z "$raw_b64" ]]; then
             exit 0
           fi
           umask 077
           keystore="$(mktemp "$RUNNER_TEMP/geomind-debug.XXXXXX")"
-          printf '%s' "$GEOMIND_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          printf '%s' "$raw_b64" | tr -d '\r\n ' | base64 --decode > "$keystore"
           keytool -list -keystore "$keystore" -storepass android -alias androiddebugkey >/dev/null
           printf 'GEOMIND_DEBUG_KEYSTORE=%s\n' "$keystore" >> "$GITHUB_ENV"
 
@@ -51,15 +53,6 @@ jobs:
             printf 'DEEPSEEK_MODEL=deepseek-chat\n'
             printf 'AMAP_API_KEY=%s\n' "${AMAP_API_KEY}"
           } > secrets.properties
-
-      - name: Restore shared Android debug keystore (keeps SHA-1 consistent for AMap)
-        if: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 != '' }}
-        env:
-          ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
-        run: |
-          mkdir -p "$HOME/.android"
-          printf '%s' "${ANDROID_DEBUG_KEYSTORE_B64}" | tr -d '\r\n ' | base64 -d > "$HOME/.android/debug.keystore"
-          keytool -list -v -keystore "$HOME/.android/debug.keystore" -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:" || true
 
       - name: Run Unit Tests & Assemble Debug APK
         run: gradle testDebugUnitTest assembleDebug --stacktrace
