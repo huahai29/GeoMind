@@ -248,6 +248,7 @@ object TaskUpdateEngine {
         val updated = old.copy(
             isCompleted = cancelled || old.isCompleted,
             title = patch.title ?: old.title,
+            category = patch.category ?: old.category,
             detail = mergedDetail,
             deadlineMillis = newDeadline,
             remindAtMillis = newRemindAt,
@@ -377,10 +378,10 @@ object TaskUpdateEngine {
         if (!detailReplace.isNullOrBlank()) {
             val newCodeMatch = PickupCodes.prefixed.find(detailReplace)?.groups?.get(2)
             val oldCodeMatch = PickupCodes.prefixed.find(result)?.groups?.get(2)
-            result = if (newCodeMatch != null && oldCodeMatch != null) {
-                result.replaceRange(oldCodeMatch.range, newCodeMatch.value)
-            } else {
-                detailReplace
+            result = when {
+                newCodeMatch != null && oldCodeMatch != null -> result.replaceRange(oldCodeMatch.range, newCodeMatch.value)
+                newCodeMatch != null && result.isNotBlank() -> "$result | $detailReplace"
+                else -> detailReplace
             }
         }
         if (!detailAppend.isNullOrBlank() && !result.contains(detailAppend)) {

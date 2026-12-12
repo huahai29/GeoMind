@@ -140,13 +140,38 @@ data class FourFieldNotificationInput(
     val textLines: List<String> = emptyList(),
     val messages: List<String> = emptyList(),
     val postTimeMillis: Long = System.currentTimeMillis(),
-    val messageTimestampMillis: Long? = null
+    val messageTimestampMillis: Long? = null,
+    val visibleMessageCount: Int = 1,
+    val isLatest: Boolean = true
 )
 
-internal fun FourFieldNotificationInput.splitMessages(messagesWithTimes: List<Pair<String, Long>>): List<FourFieldNotificationInput> =
-    messagesWithTimes.map { (body, timestamp) ->
-        copy(messages = listOf(body), messageTimestampMillis = timestamp.takeIf { it in 1..postTimeMillis })
-    }.ifEmpty { listOf(this) }
+private val qqMessageCount = Regex("""\d+\s*条新消息""")
+
+internal fun FourFieldNotificationInput.splitMessages(messagesWithTimes: List<Pair<String, Long>>): List<FourFieldNotificationInput> {
+    if (messagesWithTimes.isNotEmpty()) {
+        return messagesWithTimes.mapIndexed { index, (body, timestamp) ->
+            copy(
+                messages = listOf(body), messageTimestampMillis = timestamp.takeIf { it in 1..postTimeMillis },
+                visibleMessageCount = messagesWithTimes.size, isLatest = index == messagesWithTimes.lastIndex
+            )
+        }
+    }
+    val lines = textLines.map(String::trim).filter(String::isNotEmpty).distinct()
+    if (packageName !in MonitoredAppCatalog.QQ_PACKAGES || lines.size < 2 ||
+        !qqMessageCount.containsMatchIn(listOfNotNull(title, text, bigText).joinToString(" "))
+    ) return listOf(this)
+    return lines.mapIndexed { index, line ->
+        val latest = index == lines.lastIndex
+        val expandedLatest = bigText?.takeIf { latest && it.contains(line) && it.lineSequence().count() == 1 }
+        copy(text = if (latest) text else null, bigText = expandedLatest, textLines = listOf(line),
+            visibleMessageCount = lines.size, isLatest = latest)
+    }
+}
+
+internal fun FourFieldNotificationInput.parsingTimestamp(result: NotificationExtractionResult): Long? =
+    messageTimestampMillis ?: postTimeMillis.takeIf {
+        isLatest && it > 0L && packageName in MonitoredAppCatalog.QQ_PACKAGES && result.extractedFieldUsed != "EXTRA_MESSAGES"
+    }
 
 enum class ExtractionOutcome {
     /** 拿到完整可用正文，可直接送入 L1/L2 脱敏解析 */
@@ -171,7 +196,8 @@ data class NotificationExtractionResult(
     val appGroup: AppGroup,
     val extractedFieldUsed: String,
     val mergedText: String,
-    val title: String
+    val title: String,
+    val hasHiddenMessages: Boolean = false
 )
 
 /**
@@ -195,12 +221,18 @@ object NotificationFourFieldExtractor {
 
         val desc = MonitoredAppCatalog.findByPackage(input.packageName, config.dynamicDefaultSmsPackage) ?: return null
         val cleanTitle = input.title?.trim().orEmpty()
+        val isQq = input.packageName in MonitoredAppCatalog.QQ_PACKAGES
+        val appName = when (input.packageName) {
+            "com.tencent.mobileqq" -> "QQ"
+            "com.tencent.tim" -> "TIM"
+            else -> desc.displayName
+        }
 
         // QQ 群名关键词过滤
         if (!config.matchesQqGroupFilter(input.packageName, cleanTitle)) {
             return NotificationExtractionResult(
                 outcome = ExtractionOutcome.FILTERED_BY_QQ_KEYWORD,
-                sourceLabel = buildSourceLabel(desc.displayName, cleanTitle),
+                sourceLabel = buildSourceLabel(appName, cleanTitle),
                 appGroup = desc.group,
                 extractedFieldUsed = "NONE",
                 mergedText = "",
@@ -221,29 +253,23 @@ object NotificationFourFieldExtractor {
             else -> "EXTRA_TITLE_TEXT" to cleanText
         }
 
-        val combined = buildString {
+        val withTitle = buildString {
             if (cleanTitle.isNotEmpty() && !body.startsWith(cleanTitle)) {
                 append(cleanTitle)
                 if (body.isNotEmpty()) append("：")
             }
             append(body)
         }.trim()
+        val combined = if (isQq) body.lineSequence().joinToString("\n") { CampusNotice.cleanEnvelope(it, qq = true) }.trim()
+            else withTitle
+        val reportedCount = qqMessageCount.findAll(listOfNotNull(cleanTitle, input.text, input.bigText, body).joinToString(" "))
+            .mapNotNull { it.value.substringBefore('条').trim().toIntOrNull() }.maxOrNull() ?: 0
+        val hidden = isQq && input.isLatest && reportedCount > input.visibleMessageCount
 
-        val sourceLabel = buildSourceLabel(desc.displayName, cleanTitle)
-
-        if (combined.isBlank()) {
-            return NotificationExtractionResult(
-                outcome = ExtractionOutcome.EMPTY_SHELL,
-                sourceLabel = sourceLabel,
-                appGroup = desc.group,
-                extractedFieldUsed = fieldUsed,
-                mergedText = "",
-                title = cleanTitle
-            )
-        }
+        val sourceLabel = buildSourceLabel(appName, cleanTitle)
 
         // 安全护栏：天然隔离登录/支付验证码
-        if (SENSITIVE_OTP_REGEX.containsMatchIn(combined)) {
+        if (SENSITIVE_OTP_REGEX.containsMatchIn(withTitle)) {
             return NotificationExtractionResult(
                 outcome = ExtractionOutcome.DROPPED_SENSITIVE_OTP,
                 sourceLabel = sourceLabel,
@@ -255,15 +281,16 @@ object NotificationFourFieldExtractor {
         }
 
         // 空壳通知检测（如“你有一条新消息”“[图片]”）
-        val bodyOnly = body.ifEmpty { cleanTitle }
-        if (EMPTY_SHELL_REGEX.matches(bodyOnly) || EMPTY_SHELL_REGEX.matches(combined)) {
+        val bodyOnly = (if (isQq) combined else body.ifEmpty { cleanTitle })
+        if (combined.isBlank() || EMPTY_SHELL_REGEX.matches(bodyOnly) || EMPTY_SHELL_REGEX.matches(combined)) {
             return NotificationExtractionResult(
                 outcome = ExtractionOutcome.EMPTY_SHELL,
                 sourceLabel = sourceLabel,
                 appGroup = desc.group,
                 extractedFieldUsed = fieldUsed,
                 mergedText = bodyOnly,
-                title = cleanTitle
+                title = cleanTitle,
+                hasHiddenMessages = hidden
             )
         }
 
@@ -275,7 +302,8 @@ object NotificationFourFieldExtractor {
                 appGroup = desc.group,
                 extractedFieldUsed = fieldUsed,
                 mergedText = combined,
-                title = cleanTitle
+                title = cleanTitle,
+                hasHiddenMessages = hidden
             )
         }
 
@@ -285,7 +313,8 @@ object NotificationFourFieldExtractor {
             appGroup = desc.group,
             extractedFieldUsed = fieldUsed,
             mergedText = combined,
-            title = cleanTitle
+            title = cleanTitle,
+            hasHiddenMessages = hidden
         )
     }
 

@@ -9,9 +9,11 @@ import com.geomind.app.data.GeoMindDatabase
 import com.geomind.app.data.entity.SourceType
 import com.geomind.app.engine.ExtractionOutcome
 import com.geomind.app.engine.FourFieldNotificationInput
-import com.geomind.app.engine.LocalTaskParser
+import com.geomind.app.engine.HybridTaskParseRouter
 import com.geomind.app.engine.MonitoredAppCatalog
 import com.geomind.app.engine.NotificationFourFieldExtractor
+import com.geomind.app.engine.NotificationExtractionResult
+import com.geomind.app.engine.parsingTimestamp
 import com.geomind.app.engine.splitMessages
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +36,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val replayFilter = NotificationReplayFilter()
 
-    private val localParser by lazy { LocalTaskParser() }
+    private val offlineRouter = HybridTaskParseRouter()
 
     override fun onCreate() {
         super.onCreate()
@@ -87,7 +89,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
         val config = NotificationCaptureStore.config.value
         val extracted = NotificationFourFieldExtractor.extract(input, config) ?: return
         val metricsGeneration = NotificationCaptureStore.metricsGeneration
-        val fingerprint = "$generation|$pkg"
+        val fingerprint = "$generation|$pkg|${extracted.title.replace(QQ_COUNTER, "")}"
         val sourceMetricName = MonitoredAppCatalog.findByPackage(pkg, config.dynamicDefaultSmsPackage)
             ?.displayName?.substringBefore("（") ?: pkg
 
@@ -96,10 +98,13 @@ class GeoMindNotificationListener : NotificationListenerService() {
             ExtractionOutcome.FILTERED_BY_QQ_KEYWORD -> return
 
             ExtractionOutcome.EMPTY_SHELL -> {
+                if (extracted.hasHiddenMessages && !replayFilter.duplicate(fingerprint, extracted.title, null, android.os.SystemClock.elapsedRealtime())) {
+                    addCompletionCard(input, extracted, notification, generation)
+                }
                 NotificationCaptureStore.recordMetric(
                     generation, metricsGeneration,
                     sourceName = sourceMetricName,
-                    isEmptyShell = true
+                    isEmptyShell = true, isTruncated = extracted.hasHiddenMessages
                 )
                 return
             }
@@ -111,43 +116,38 @@ class GeoMindNotificationListener : NotificationListenerService() {
                     sourceName = sourceMetricName,
                     isTruncated = true
                 )
-                NotificationCaptureStore.addIncompleteCard(
-                    IncompleteNotificationCard(
-                        id = System.nanoTime(),
-                        sourceLabel = extracted.sourceLabel,
-                        packageName = pkg,
-                        snippet = extracted.mergedText.take(120),
-                        contentIntent = notification.contentIntent,
-                        receivedAtMillis = input.postTimeMillis,
-                        notificationTitle = extracted.title
-                    ),
-                    expectedGeneration = generation
-                )
+                addCompletionCard(input, extracted, notification, generation)
                 return
             }
 
             ExtractionOutcome.COMPLETE_BODY -> {
                 if (replayFilter.duplicate(fingerprint, extracted.mergedText, input.messageTimestampMillis, android.os.SystemClock.elapsedRealtime())) return
+                if (extracted.hasHiddenMessages) addCompletionCard(input, extracted, notification, generation)
                 val appContext = applicationContext
                 serviceScope.launch {
                     try {
                         val db = GeoMindDatabase.getInstance(appContext)
                         val activeTasks = db.taskDao().getActiveTasks()
                         val allPlaces = db.placeDao().getAllPlaces()
-                        val proposals = localParser.parse(
-                            rawText = extracted.mergedText,
-                            sourceApp = extracted.sourceLabel,
-                            messageTimestampMillis = input.messageTimestampMillis.takeIf {
-                                extracted.extractedFieldUsed == "EXTRA_MESSAGES"
-                            },
-                            activeTasks = activeTasks,
-                            knownPlaces = allPlaces
-                        )
+                        if (NotificationCaptureStore.generation != generation) return@launch
+                        val connection = NotificationCloudSettings.connection(appContext)
+                        if (NotificationCaptureStore.generation != generation) return@launch
+                        val timestamp = input.parsingTimestamp(extracted)
+                        val result = (connection?.router ?: offlineRouter).parse(
+                            extracted.mergedText, extracted.sourceLabel, timestamp, activeTasks, allPlaces
+                        ) {
+                            NotificationCaptureStore.generation == generation && connection != null &&
+                                NotificationCloudSettings.isCurrent(connection)
+                        }
+                        val proposals = if (connection != null && !NotificationCloudSettings.isCurrent(connection)) {
+                            offlineRouter.parse(extracted.mergedText, extracted.sourceLabel, timestamp, activeTasks, allPlaces).proposals
+                        } else result.proposals
                         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
                         NotificationCaptureStore.recordMetric(
                             generation, metricsGeneration,
                             sourceName = sourceMetricName,
                             isCompleteBody = true,
+                            isTruncated = extracted.hasHiddenMessages,
                             latencyMs = elapsedMs
                         )
                         if (proposals.isNotEmpty()) {
@@ -160,18 +160,37 @@ class GeoMindNotificationListener : NotificationListenerService() {
                         }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
+                        Log.w("GeoMindNotification", "Could not parse notification: ${error.javaClass.simpleName}")
                         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
                         NotificationCaptureStore.recordMetric(
                             generation, metricsGeneration,
                             sourceName = sourceMetricName,
                             isCompleteBody = true,
+                            isTruncated = extracted.hasHiddenMessages,
                             latencyMs = elapsedMs
                         )
                     }
                 }
             }
         }
+    }
+
+    private fun addCompletionCard(
+        input: FourFieldNotificationInput,
+        extracted: NotificationExtractionResult,
+        notification: Notification,
+        generation: Long
+    ) {
+        NotificationCaptureStore.addIncompleteCard(
+            IncompleteNotificationCard(
+                id = System.nanoTime(), sourceLabel = extracted.sourceLabel, packageName = input.packageName,
+                snippet = extracted.mergedText.take(120), contentIntent = notification.contentIntent,
+                receivedAtMillis = input.postTimeMillis, notificationTitle = extracted.title,
+                hiddenMessages = extracted.hasHiddenMessages
+            ),
+            expectedGeneration = generation
+        )
     }
 
     private fun readNotificationInput(
@@ -186,11 +205,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
             NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
         }.getOrNull()
         val messages = messagingStyle?.messages.orEmpty().filter { !it.text.isNullOrBlank() }
-        val messageList = messages.map { msg ->
-            val sender = msg.person?.name?.toString()?.takeIf { it.isNotBlank() }
-            val content = msg.text?.toString()?.trim().orEmpty()
-            if (sender != null) "$sender：$content" else content
-        }
+        val messageList = messages.map { it.text?.toString()?.trim().orEmpty() to it.timestamp }
 
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
         val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
@@ -203,7 +218,10 @@ class GeoMindNotificationListener : NotificationListenerService() {
             packageName = packageName, title = title, text = text, bigText = bigText,
             textLines = textLines, postTimeMillis = postTimeMillis
         )
-        return base.splitMessages(messageList.zip(messages.map { it.timestamp }))
+        return base.splitMessages(messageList)
     }
 
+    private companion object {
+        val QQ_COUNTER = Regex("""[（(]\s*\d+\s*条(?:新消息)?\s*[）)]""")
+    }
 }

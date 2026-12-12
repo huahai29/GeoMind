@@ -116,6 +116,7 @@ import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.canChooseDeadline
+import com.geomind.app.engine.canCreateDelivery
 import com.geomind.app.engine.TaskUpdateEngine
 import com.geomind.app.engine.deadlineGroup
 import com.geomind.app.engine.RouteDistanceSource
@@ -155,6 +156,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     val whitelistConfig by viewModel.whitelistConfig.collectAsState()
     val incompleteNotifications by viewModel.incompleteNotifications.collectAsState()
     val notificationMetrics by viewModel.notificationMetrics.collectAsState()
+    val notificationRelay by viewModel.notificationRelay.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
     val isParsing by viewModel.isParsing.collectAsState()
     val parsingStatusText by viewModel.parsingStatusText.collectAsState()
@@ -398,6 +400,9 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                     onChangeLock = onChangeLock,
                     whitelistConfig = whitelistConfig,
                     notificationMetrics = notificationMetrics,
+                    notificationRelay = notificationRelay,
+                    onConfigureRelay = viewModel::configureNotificationRelay,
+                    onDisableRelay = viewModel::disableNotificationRelay,
                     logs = logs,
                     onUpdateWhitelist = viewModel::updateWhitelistConfig,
                     onClearMetrics = viewModel::clearNotificationMetrics,
@@ -531,6 +536,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
             formatTime = viewModel::formatTime,
             onSelect = { viewModel.selectCandidate(currentProposal, it) },
             onSelectDeadline = { viewModel.selectProposalDeadline(currentProposal, it) },
+            onCreateDelivery = { viewModel.createDeliveryFromProposal(currentProposal) },
             onConfirm = { chosenRemindMillis, hasExplicitChoice ->
                 viewModel.confirmProposal(
                     proposal = currentProposal,
@@ -710,16 +716,14 @@ private fun TaskListScreen(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "⚠ 检测到残缺/折叠通知（${card.sourceLabel}）· 待补全",
+                            text = if (card.hiddenMessages) "${card.sourceLabel} 有折叠消息待补全" else "${card.sourceLabel} 的通知正文被截断",
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
                             color = BrandAmber
                         )
-                        Text(
-                            text = "摘要：「${card.snippet}」",
-                            fontSize = 12.sp,
-                            color = Color(0xFF78350F)
-                        )
+                        if (card.snippet.isNotBlank()) {
+                            Text(text = "摘要：「${card.snippet}」", fontSize = 12.sp, color = Color(0xFF78350F))
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (card.contentIntent != null) {
                                 OutlinedButton(onClick = {
@@ -728,16 +732,14 @@ private fun TaskListScreen(
                                     Text("打开原消息", fontSize = 11.sp)
                                 }
                             }
-                            Button(onClick = {
-                                onDismissIncomplete(card.id)
-                                onPickScreenshots()
-                            }) {
+                            Button(onClick = onPickScreenshots) {
                                 Text("截屏补全", fontSize = 11.sp)
                             }
                             TextButton(onClick = { onDismissIncomplete(card.id) }) {
                                 Text("忽略", fontSize = 11.sp)
                             }
                         }
+                        TextButton(onClick = onOpenImport) { Text("粘贴原文补全", fontSize = 11.sp) }
                     }
                 }
             }
@@ -898,18 +900,15 @@ private fun TaskCard(
                 }
                 Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = task.title,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            textDecoration = if (task.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
-                            color = if (task.isCompleted) Color.Gray else Color(0xFF0F172A)
-                        )
-                        if (task.version > 1) {
-                            BadgePill("已更新 v${task.version}", BrandAmberSoft, BrandAmber)
-                        }
-                    }
+                    Text(
+                        text = task.title,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        textDecoration = if (task.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
+                        color = if (task.isCompleted) Color.Gray else Color(0xFF0F172A)
+                    )
                     if (task.detail.isNotBlank()) {
                         Text(text = task.detail, fontSize = 13.sp, color = Color(0xFF334155))
                     }
@@ -927,6 +926,7 @@ private fun TaskCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 BadgePill(task.category.label, Color(0xFFF1F5F9), Color(0xFF475569))
+                if (task.version > 1) BadgePill("已更新 v${task.version}", BrandAmberSoft, BrandAmber)
                 task.placeKeyword?.let {
                     if (task.placeId != null) {
                         BadgePill("📍 $it", BrandGreenSoft, BrandGreen)
@@ -1296,6 +1296,9 @@ private fun PrivacyCenterScreen(
     onChangeLock: (Boolean) -> Unit,
     whitelistConfig: NotificationWhitelistConfig,
     notificationMetrics: List<NotificationSourceMetrics>,
+    notificationRelay: String?,
+    onConfigureRelay: (String, String, (String?) -> Unit) -> Unit,
+    onDisableRelay: () -> Unit,
     logs: List<CaptureLogEntity>,
     onUpdateWhitelist: ((NotificationWhitelistConfig) -> NotificationWhitelistConfig) -> Unit,
     onClearMetrics: () -> Unit,
@@ -1368,13 +1371,15 @@ private fun PrivacyCenterScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("数据存储与联网范围", fontWeight = FontWeight.Bold, color = Color(0xFF065F46), fontSize = 14.sp)
                     Text(
-                        text = "事项、地点、变更历史和审计日志保存在本机。已确认事项可能保留原文和取件码，数据库未单独加密。\n\n仅解析已允许来源的通知。截图识别和事项提取在本机完成，待确认内容暂存在内存中。\n\n授权高德后，地图、定位和路网查询会联网，可能发送位置及路线坐标。",
+                        text = "事项、地点、变更历史和审计日志保存在本机。已确认事项可能保留原文和取件码，数据库未单独加密。\n\n仅解析已允许来源的通知。截图识别在本机完成，待确认内容暂存在内存中。授权高德后，地图、定位和路网查询可能发送位置及路线坐标。",
                         fontSize = 12.sp,
                         color = Color(0xFF047857)
                     )
                 }
             }
         }
+
+        item { NotificationRelayCard(notificationRelay, onConfigureRelay, onDisableRelay) }
 
         item {
             var hidden by remember(lockEnabled) { mutableStateOf(com.geomind.app.PrivacySettings.hidden(context)) }
@@ -1907,6 +1912,7 @@ private fun ProposalDiffConfirmDialog(
     formatTime: (Long?) -> String,
     onSelect: (TaskEntity) -> Unit,
     onSelectDeadline: (Long) -> Unit,
+    onCreateDelivery: () -> Unit,
     onConfirm: (Long?, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -2007,6 +2013,9 @@ private fun ProposalDiffConfirmDialog(
                             Text("${task.title} · ${task.placeKeyword.orEmpty()} · ${formatTime(task.deadlineMillis)} · ${task.detail.take(40)}")
                         }
                     }
+                    if (proposal.canCreateDelivery) {
+                        TextButton(enabled = !saving, onClick = onCreateDelivery) { Text("作为新快递建卡") }
+                    }
                 }
                 if (proposal.patch.deadlineMillis?.let { it <= System.currentTimeMillis() } == true) {
                     Text("解析出的时间已过，请核对后再确认。", color = BrandRed)
@@ -2080,6 +2089,9 @@ private fun BadgePill(text: String, bg: Color, fg: Color) {
             color = fg,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
     }

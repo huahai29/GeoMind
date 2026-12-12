@@ -163,6 +163,71 @@ class ImportRegressionTest {
         assertEquals(preview, TaskUpdateEngine.applyProposalUpdate(math, change, emptyList(), now).updatedTask.remindAtMillis)
     }
 
+    @Test fun courseRequirementsDoNotChangeTheEventIdentityOrCategory() {
+        val original = "大物实验明天上午9点在实验楼B301上课，记得带预习报告"
+        val move = "大物实验从明天上午9点推迟至上午10点半"
+        val initial = parse(original)
+        assertEquals("大物实验", initial.patch.title)
+        assertEquals(TaskCategory.CLASS_VENUE, initial.patch.category)
+        assertTrue(initial.patch.detailAppend.orEmpty().contains("预习报告"))
+        val legacy = TaskEntity(5, "大物实验课（实验楼B301）", category = TaskCategory.STUDY,
+            sourceType = SourceType.NOTIFICATION, sourceTimestampMillis = now - 1,
+            placeKeyword = "实验楼B301", deadlineMillis = at(13, 9))
+        val updated = parse(move, legacy)
+        assertEquals(ProposalAction.UPDATE, updated.action)
+        assertEquals(legacy, updated.targetTask)
+        assertEquals(TaskCategory.CLASS_VENUE, TaskUpdateEngine.applyProposalUpdate(legacy, updated, emptyList(), now).updatedTask.category)
+
+        val combined = parse("$original；$move")
+        assertEquals(ProposalAction.CREATE, combined.action)
+        assertEquals(at(13, 10, 30), combined.patch.deadlineMillis)
+        assertEquals("实验楼B301", combined.patch.placeKeyword)
+        assertTrue(combined.patch.detailAppend.orEmpty().contains("预习报告"))
+        val outOfOrder = listOf(parse(move).copy(sourceTimestampMillis = now + 60_000), initial).distinctProposals().single()
+        assertEquals(at(13, 10, 30), outOfOrder.patch.deadlineMillis)
+        assertEquals(2, parser.parse("$original；大物实验后天上午9点再开一场", "测试", now, emptyList(), emptyList()).size)
+    }
+
+    @Test fun datedPasteAndTrainingAnnouncementsKeepIndependentDatesAndCleanTitles() {
+        val text = "12月10日 班长：年级大会明天上午9点举行\n12月11日 学委：@全体成员 明天上午10点半在图书馆参加志愿服务培训会"
+        val items = parser.parsePastedText(text, "粘贴", now, emptyList(), emptyList())
+        assertEquals(listOf("年级大会", "志愿服务培训会"), items.map { it.patch.title })
+        assertEquals(listOf(at(11, 9), at(12, 10, 30)), items.map { it.patch.deadlineMillis })
+        assertTrue(items.all { it.sourceTimestampMillis == null })
+        assertEquals(2, parser.parse("班会明天下午2点；另外志愿服务培训会后天10点", "测试", now,
+            emptyList(), emptyList()).size)
+    }
+
+    @Test fun lockerMoveCanUpdateAnExistingPackageOrCreateANewOne() {
+        val notice = "快递已换柜至7号楼丰巢柜，新取件码：K9-3-518，超18小时收费"
+        val first = TaskEntity(1, "2号楼丰巢柜取快递", "取件码：A1-2-345 | 备注：纸箱", TaskCategory.DELIVERY,
+            placeKeyword = "2号楼丰巢柜", sourceTimestampMillis = now - 1)
+        val second = first.copy(id = 2, detail = "取件码：B1-2-345")
+        val fresh = parse(notice)
+        assertEquals(ProposalAction.CREATE, fresh.action)
+        assertEquals("7号楼丰巢柜取快递", fresh.patch.title)
+        assertEquals("取件码：K9-3-518 · 超18小时收费", fresh.patch.detailAppend)
+
+        val selected = parse(notice, first)
+        assertEquals(ProposalAction.UPDATE, selected.action)
+        assertEquals("取件码：K9-3-518", selected.patch.detailReplace)
+        assertEquals("7号楼丰巢柜", selected.patch.placeKeyword)
+        assertEquals("7号楼丰巢柜取快递", selected.patch.title)
+        val applied = TaskUpdateEngine.applyProposalUpdate(first, selected, emptyList(), now).updatedTask
+        assertTrue(applied.detail.contains("K9-3-518") && applied.detail.contains("纸箱"))
+        assertFalse(applied.detail.contains("A1-2-345"))
+
+        val ambiguous = parse(notice, first, second)
+        assertEquals(ProposalAction.NEEDS_REVIEW, ambiguous.action)
+        assertEquals(listOf(first, second), ambiguous.candidates)
+        assertTrue(ambiguous.canCreateDelivery)
+        assertEquals(second, parser.selectCandidate(ambiguous, second, emptyList()).targetTask)
+        assertEquals(first, parse("快递换柜至7号楼丰巢柜，原取件码：A1-2-345，新取件码：K9-3-518", first, second).targetTask)
+        val warningOnly = parse("7号楼丰巢柜取件码：K9-3-518，超18小时收费", first)
+        assertNull(warningOnly.targetTask)
+        assertTrue(warningOnly.canCreateDelivery)
+    }
+
     @Test fun independentMessageTimesAndDeadlines() {
         val inputs = FourFieldNotificationInput("test", null, null, null, postTimeMillis = now)
             .splitMessages(listOf("A" to now - 1, "B" to now, "C" to now + 1))
