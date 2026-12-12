@@ -164,7 +164,8 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     val currentLocation by viewModel.currentLocation.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
-    var showAddDialog by remember { mutableStateOf(false) }
+    var showAddDialog by viewModel.addDialogOpen
+    val savingManual by viewModel.savingManual.collectAsState()
     var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
     var confirmCompleteTask by remember { mutableStateOf<TaskEntity?>(null) }
     var confirmDeleteTask by remember { mutableStateOf<TaskEntity?>(null) }
@@ -463,6 +464,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
     // 弹窗 1：手动建清单 / 粘贴消息或选截屏（最多 9 张）离线 OCR 解析
     if (showAddDialog) {
         AddOrParseDialog(
+            saving = savingManual,
             places = places,
             formatTime = viewModel::formatTime,
             onDismiss = { showAddDialog = false },
@@ -474,10 +476,9 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                     placeId = placeId,
                     placeKeywordOverride = customPlace,
                     deadlineHoursFromNow = hours,
-                    customRemindAtMillis = remindMillis
+                    customRemindAtMillis = remindMillis,
+                    onSaved = { requestReminderPermission(remindMillis) }
                 )
-                requestReminderPermission(remindMillis)
-                showAddDialog = false
             },
             onAnalyzeText = { text, source, ts ->
                 viewModel.analyzeIncomingText(text, source, ts)
@@ -555,15 +556,16 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                 Button(
                     onClick = {
                         confirmCompleteTask = null
-                        viewModel.toggleTaskCompleted(target)
-                        coroutineScope.launch {
-                            val result = snackbarHostState.showSnackbar(
-                                message = "已移入「已解决」文件夹",
-                                actionLabel = "撤销",
-                                duration = SnackbarDuration.Short
-                            )
-                            if (result == SnackbarResult.ActionPerformed) {
-                                viewModel.toggleTaskCompleted(target.copy(isCompleted = true))
+                        viewModel.toggleTaskCompleted(target) { completed ->
+                            coroutineScope.launch {
+                                val result = snackbarHostState.showSnackbar(
+                                    message = "已移入「已解决」文件夹",
+                                    actionLabel = "撤销",
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (result == SnackbarResult.ActionPerformed) {
+                                    viewModel.toggleTaskCompleted(completed)
+                                }
                             }
                         }
                     }
@@ -1565,30 +1567,31 @@ private fun AddOrParseDialog(
     places: List<PlaceEntity>,
     formatTime: (Long?) -> String,
     onDismiss: () -> Unit,
+    saving: Boolean,
     onAddManual: (String, String, TaskCategory, Long?, String?, Int?, Long?) -> Unit,
     onAnalyzeText: (String, String, Long?) -> Unit,
     onPickScreenshots: () -> Unit
 ) {
     var modeTab by remember { mutableIntStateOf(0) }
-    var title by remember { mutableStateOf("") }
-    var detail by remember { mutableStateOf("") }
-    var selectedPlaceId by remember { mutableStateOf<Long?>(null) }
-    var customPlaceKeyword by remember { mutableStateOf("") }
-    var deadlineHours by remember { mutableStateOf("") }
+    var title by rememberSaveable { mutableStateOf("") }
+    var detail by rememberSaveable { mutableStateOf("") }
+    var selectedPlaceId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var customPlaceKeyword by rememberSaveable { mutableStateOf("") }
+    var deadlineHours by rememberSaveable { mutableStateOf("") }
     // 默认不设闹钟，用户点击按钮通过月历+双滚轮自选时间
-    var selectedRemindAtMillis by remember { mutableStateOf<Long?>(null) }
-    var showAlarmPicker by remember { mutableStateOf(false) }
+    var selectedRemindAtMillis by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showAlarmPicker by rememberSaveable { mutableStateOf(false) }
 
     var inputText by remember { mutableStateOf("") }
     var sourceName by remember { mutableStateOf("QQ · 软件2301通知群") }
     var simulateStaleOldMsg by remember { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = {
             TabRow(selectedTabIndex = modeTab) {
-                Tab(selected = modeTab == 0, onClick = { modeTab = 0 }, text = { Text("手动建清单") })
-                Tab(selected = modeTab == 1, onClick = { modeTab = 1 }, text = { Text("解析通知/截屏") })
+                Tab(enabled = !saving, selected = modeTab == 0, onClick = { modeTab = 0 }, text = { Text("手动建清单") })
+                Tab(enabled = !saving, selected = modeTab == 1, onClick = { modeTab = 1 }, text = { Text("解析通知/截屏") })
             }
         },
         text = {
@@ -1683,7 +1686,7 @@ private fun AddOrParseDialog(
             }
         },
         confirmButton = {
-            Button(enabled = if (modeTab == 0) title.isNotBlank() else inputText.isNotBlank(), onClick = {
+            Button(enabled = !saving && (if (modeTab == 0) title.isNotBlank() else inputText.isNotBlank()), onClick = {
                 if (modeTab == 0) {
                     onAddManual(
                         title,
@@ -1709,7 +1712,7 @@ private fun AddOrParseDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(enabled = !saving, onClick = onDismiss) { Text("取消") }
         }
     )
 

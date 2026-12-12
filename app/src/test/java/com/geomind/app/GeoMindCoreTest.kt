@@ -276,7 +276,7 @@ class GeoMindCoreTest {
             override fun canScheduleExactAlarms(): Boolean = exactAllowed
             override fun scheduleExact(task: TaskEntity) { exactScheduled.add(task.id) }
             override fun scheduleInexact(task: TaskEntity) { inexactScheduled.add(task.id) }
-            override fun cancel(alarmRequestCode: Int) = Unit
+            override fun cancel(alarmRequestCode: Int, taskId: Long) = Unit
         }
 
         // 场景 A：权限关闭时重启恢复 -> 安全降级为非精确闹钟，跳过已完成与已过期

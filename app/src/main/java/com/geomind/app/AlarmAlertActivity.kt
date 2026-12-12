@@ -122,20 +122,22 @@ class AlarmAlertActivity : ComponentActivity() {
         alarmPayload = payload
         notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
         validation = lifecycleScope.launch {
-            val task = try {
-                (application as GeoMindApplication).database.taskDao().getById(payload.taskId)
+            try {
+                var started = false
+                (application as GeoMindApplication).database.taskDao().observeById(payload.taskId).collect { task ->
+                    if (isFinishing || isDestroyed || alarmPayload != payload) return@collect
+                    if (ReminderDeliveryGuard.evaluate(payload, task) !is ReminderDeliveryDecision.Deliver) {
+                        stopAlarmRingAndVibrate()
+                        finish()
+                    } else if (!started) {
+                        started = true
+                        startAlarmRingAndVibrate()
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                null
-            }
-            if (isFinishing || isDestroyed || alarmPayload != payload) return@launch
-            if (ReminderDeliveryGuard.evaluate(payload, task) is ReminderDeliveryDecision.Deliver) {
-                startAlarmRingAndVibrate()
-            } else {
-                // 同一任务的新通知可复用此 ID，旧页面退出时不能将其清除。
-                notificationId = -1
-                finish()
+                if (alarmPayload == payload) finish()
             }
         }
     }
@@ -226,7 +228,7 @@ class AlarmAlertActivity : ComponentActivity() {
         if (notificationId > 0) {
             runCatching {
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.cancel(notificationId)
+                alarmPayload?.let { nm.cancel(it.notificationTag, notificationId) }
             }
         }
     }

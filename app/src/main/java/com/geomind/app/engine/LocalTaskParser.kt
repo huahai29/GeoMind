@@ -41,7 +41,9 @@ data class ParsedProposalItem(
     val routeLayer: String = "L1_LOCAL",
     val maskedPreview: String = "",
     val sourceType: SourceType = SourceType.SHARE_OCR,
-    val candidates: List<TaskEntity> = emptyList()
+    val candidates: List<TaskEntity> = emptyList(),
+    val notificationPackage: String? = null,
+    val notificationTitle: String = ""
 )
 
 /**
@@ -382,7 +384,11 @@ class LocalTaskParser(
         } else {
             parseCampusEventClause(item.evidenceQuote, item.sourceApp, item.sourceTimestampMillis, listOf(task), places, item.maskedPreview, task)
         }
-        return result.copy(sourceType = item.sourceType)
+        return result.copy(
+            sourceType = item.sourceType,
+            notificationPackage = item.notificationPackage,
+            notificationTitle = item.notificationTitle
+        )
     }
 
     private fun matchKnownPlace(clause: String, places: List<PlaceEntity>): String? {

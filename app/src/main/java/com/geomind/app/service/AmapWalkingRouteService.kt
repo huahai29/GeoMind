@@ -38,7 +38,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
+import com.geomind.app.engine.WalkLegCache
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
@@ -73,7 +73,7 @@ data class WalkMatrixResult(
  */
 class AmapWalkingRouteService(private val access: AmapAccess) {
 
-    private val walkLegCache = ConcurrentHashMap<String, WalkLegMetrics>()
+    private val walkLegCache = WalkLegCache()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun clearCache() = walkLegCache.clear()

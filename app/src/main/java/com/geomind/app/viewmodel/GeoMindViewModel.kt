@@ -95,6 +95,9 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     val pendingProposals: StateFlow<List<ParsedProposalItem>> = _pendingProposals.asStateFlow()
     private val _isConfirming = MutableStateFlow(false)
     val isConfirming = _isConfirming.asStateFlow()
+    val addDialogOpen = androidx.compose.runtime.mutableStateOf(false)
+    private val _savingManual = MutableStateFlow(false)
+    val savingManual = _savingManual.asStateFlow()
     private val taskWrites = Mutex()
     private val imports = Mutex()
 
@@ -140,11 +143,20 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         RouteInputs(allTasks, allPlaces, selectedIds, destId, startPoint)
     }
 
-    // 实时计算的顺路路线结果（优先使用高德步行路网矩阵，缺失路段自动降级并标注离线估算）
+    // 路线页面停留期间更新迟到与闭馆预警，无需重新请求网络。
+    private val routeClock = kotlinx.coroutines.flow.flow {
+        while (true) {
+            val now = System.currentTimeMillis()
+            emit(now)
+            kotlinx.coroutines.delay(60_000L - now % 60_000L)
+        }
+    }
+
     val routePlan: StateFlow<RoutePlanResult> = combine(
         routeInputsFlow,
-        _walkMatrix
-    ) { inputs, walkMatrix ->
+        _walkMatrix,
+        routeClock
+    ) { inputs, walkMatrix, _ ->
         val placeMap = inputs.allPlaces.associateBy { it.id }
         val chosen = inputs.allTasks.filter { !it.isCompleted && it.id in inputs.selectedIds }
         val destination = inputs.destId?.let { placeMap[it] }
@@ -313,49 +325,66 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         placeId: Long?,
         placeKeywordOverride: String? = null,
         deadlineHoursFromNow: Int? = null,
-        customRemindAtMillis: Long? = null
+        customRemindAtMillis: Long? = null,
+        onSaved: () -> Unit
     ) {
-        if (title.isBlank()) return
+        if (title.isBlank() || !_savingManual.compareAndSet(false, true)) return
         viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val allPlaces = placeDao.getAllPlaces()
-            val selectedPlace = placeId?.let { id -> allPlaces.firstOrNull { it.id == id } }
-            val trimmedCustomPlace = placeKeywordOverride?.trim()?.takeIf { it.isNotEmpty() }
-            val matchedCustomPlace = if (selectedPlace == null && trimmedCustomPlace != null) {
-                TaskUpdateEngine.matchKnownPlace(trimmedCustomPlace, allPlaces)
-            } else {
-                null
-            }
-            val resolvedPlace = selectedPlace ?: matchedCustomPlace
-            val resolvedPlaceKeyword = resolvedPlace?.name ?: trimmedCustomPlace
+            var committed = false
+            try {
+                taskWrites.withLock {
+                    val now = System.currentTimeMillis()
+                    if (customRemindAtMillis != null && customRemindAtMillis <= now) {
+                        _toastMessage.value = "闹钟时间已过，请重新选择或关闭闹钟"
+                        return@withLock
+                    }
+                    val allPlaces = placeDao.getAllPlaces()
+                    val selectedPlace = placeId?.let { id -> allPlaces.firstOrNull { it.id == id } }
+                    val trimmedCustomPlace = placeKeywordOverride?.trim()?.takeIf { it.isNotEmpty() }
+                    val matchedCustomPlace = if (selectedPlace == null && trimmedCustomPlace != null) {
+                        TaskUpdateEngine.matchKnownPlace(trimmedCustomPlace, allPlaces)
+                    } else {
+                        null
+                    }
+                    val resolvedPlace = selectedPlace ?: matchedCustomPlace
+                    val resolvedPlaceKeyword = resolvedPlace?.name ?: trimmedCustomPlace
 
-            val remindAt = customRemindAtMillis?.takeIf { it > now }
-            val deadline = when {
-                deadlineHoursFromNow != null && deadlineHoursFromNow > 0 -> now + deadlineHoursFromNow * 3600_000L
-                else -> null
-            }
-            val reqCode = TaskUpdateEngine.nextAlarmRequestCode(0, title.hashCode().toLong(), 1, now)
+                    val remindAt = customRemindAtMillis
+                    val deadline = when {
+                        deadlineHoursFromNow != null && deadlineHoursFromNow > 0 -> now + deadlineHoursFromNow * 3600_000L
+                        else -> null
+                    }
+                    val reqCode = TaskUpdateEngine.nextAlarmRequestCode(0, title.hashCode().toLong(), 1, now)
 
-            val entity = TaskEntity(
-                title = title.trim(),
-                detail = detail.trim(),
-                category = category,
-                sourceType = SourceType.MANUAL,
-                sourceTimestampMillis = now,
-                deadlineMillis = deadline,
-                remindAtMillis = remindAt,
-                alarmRequestCode = reqCode,
-                placeId = resolvedPlace?.id,
-                placeKeyword = resolvedPlaceKeyword
-            )
-            val id = taskDao.insert(entity)
-            if (remindAt != null) {
-                TaskReminderScheduler.scheduleReminder(getApplication(), entity.copy(id = id))
-            }
-            _toastMessage.value = when {
-                remindAt != null -> "已新建并设置闹钟（${formatTime(remindAt)}）"
-                customRemindAtMillis != null -> "所选闹钟时间已过，仅保存事项（未设闹钟）"
-                else -> "已加入事项清单（未设闹钟）"
+                    val entity = TaskEntity(
+                        title = title.trim(),
+                        detail = detail.trim(),
+                        category = category,
+                        sourceType = SourceType.MANUAL,
+                        sourceTimestampMillis = now,
+                        deadlineMillis = deadline,
+                        remindAtMillis = remindAt,
+                        alarmRequestCode = reqCode,
+                        placeId = resolvedPlace?.id,
+                        placeKeyword = resolvedPlaceKeyword
+                    )
+                    val id = taskDao.insert(entity)
+                    committed = true
+                    addDialogOpen.value = false
+                    if (remindAt != null) {
+                        TaskReminderScheduler.scheduleReminder(getApplication(), entity.copy(id = id))
+                        _toastMessage.value = "已新建并设置闹钟（${formatTime(remindAt)}）"
+                    } else {
+                        _toastMessage.value = "已加入事项清单（未设闹钟）"
+                    }
+                    onSaved()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _toastMessage.value = if (committed) "事项已保存，请核对提醒设置" else "保存失败，输入已保留，请重试"
+            } finally {
+                _savingManual.value = false
             }
         }
     }
@@ -377,6 +406,10 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             taskWrites.withLock {
                 try {
+                    if (newRemindAtMillis != null && newRemindAtMillis <= System.currentTimeMillis()) {
+                        _toastMessage.value = "闹钟已过期，请重新选择或关闭闹钟"
+                        return@withLock
+                    }
                     val result = db.withTransaction {
                         val latest = taskDao.getById(task.id) ?: return@withTransaction null
                         if (latest != task) return@withTransaction null
@@ -419,20 +452,28 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     /**
      * 勾选完成/取消完成（完成后自动撤销对应闹钟）
      */
-    fun toggleTaskCompleted(task: TaskEntity) {
+    fun toggleTaskCompleted(task: TaskEntity, onSaved: (TaskEntity) -> Unit = {}) {
         viewModelScope.launch {
             taskWrites.withLock {
-                val updated = db.withTransaction {
-                    val latest = taskDao.getById(task.id) ?: return@withTransaction null
-                    if (latest.isCompleted != task.isCompleted) return@withTransaction null
-                    latest.copy(isCompleted = !latest.isCompleted, updatedAtMillis = System.currentTimeMillis())
-                        .also { taskDao.update(it) }
-                } ?: return@withLock
-                if (updated.isCompleted) {
-                    TaskReminderScheduler.cancelReminder(getApplication(), updated.alarmRequestCode)
-                    _selectedTaskIds.value = _selectedTaskIds.value - updated.id
-                } else {
-                    TaskReminderScheduler.scheduleReminder(getApplication(), updated)
+                try {
+                    val result = db.withTransaction {
+                        val latest = taskDao.getById(task.id)
+                        if (latest != task) return@withTransaction null
+                        val change = TaskUpdateEngine.toggleCompletion(task, System.currentTimeMillis())
+                        writeTaskRevision(task, change, change.changeSummary, "清单操作")
+                        change
+                    }
+                    if (result == null) {
+                        _toastMessage.value = "事项已有变化，请核对后再操作"
+                        return@withLock
+                    }
+                    if (result.updatedTask.isCompleted) _selectedTaskIds.value -= task.id
+                    onSaved(result.updatedTask)
+                    syncTaskReminder(result)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    _toastMessage.value = "操作异常，请核对事项和提醒状态"
                 }
             }
         }
@@ -451,7 +492,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     _toastMessage.value = "事项已变更或删除，请核对后重试"
                     return@withLock
                 }
-                TaskReminderScheduler.cancelReminder(getApplication(), deleted.alarmRequestCode)
+                TaskReminderScheduler.cancelReminder(getApplication(), deleted.alarmRequestCode, deleted.id)
                 _selectedTaskIds.value = _selectedTaskIds.value - deleted.id
             }
         }
@@ -606,6 +647,10 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         var newTask: TaskEntity? = null
         var update: TaskUpdateResult? = null
         var replacement: ParsedProposalItem? = null
+        if (chosenRemindAtMillis != null && chosenRemindAtMillis <= System.currentTimeMillis()) {
+            _toastMessage.value = "闹钟已过期，请重新选择或关闭闹钟"
+            return null
+        }
         val message = db.withTransaction {
             val now = System.currentTimeMillis()
             val text = when (proposal.action) {
@@ -713,7 +758,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
 
     private fun syncTaskReminder(result: TaskUpdateResult) {
         val ctx = getApplication<GeoMindApplication>()
-        if (result.shouldCancelOldAlarm) TaskReminderScheduler.cancelReminder(ctx, result.oldAlarmRequestCode)
+        if (result.shouldCancelOldAlarm) TaskReminderScheduler.cancelReminder(ctx, result.oldAlarmRequestCode, result.updatedTask.id)
         if (result.shouldScheduleNewAlarm) TaskReminderScheduler.scheduleReminder(ctx, result.updatedTask)
         if (result.placeBindingCleared) {
             _selectedTaskIds.value = _selectedTaskIds.value - result.updatedTask.id
@@ -769,6 +814,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 val start = _currentLocation.value
 
                 if (tasksToVisit.isEmpty() && dest == null) {
+                    _walkMatrix.value = emptyMap()
                     _routeNotice.value = "先选一个「下一站」或勾选已绑定地点的待办，再重算步行路线"
                     return@launch
                 }
@@ -948,7 +994,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateWhitelistConfig(transform: (NotificationWhitelistConfig) -> NotificationWhitelistConfig) {
         NotificationCaptureStore.updateConfig(getApplication(), transform)
-        _pendingProposals.value = _pendingProposals.value.filterNot { it.sourceType == SourceType.NOTIFICATION }
+        _pendingProposals.value = _pendingProposals.value.filter(NotificationCaptureStore.config.value::allowsProposal)
     }
 
     fun dismissIncompleteNotification(id: Long) {
@@ -974,7 +1020,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     NotificationCaptureStore.clearMetricsAndPending()
                     _pendingProposals.value = emptyList()
                     _selectedTaskIds.value = emptySet()
-                    active.forEach { TaskReminderScheduler.cancelReminder(getApplication(), it.alarmRequestCode) }
+                    active.forEach { TaskReminderScheduler.cancelReminder(getApplication(), it.alarmRequestCode, it.id) }
                     _toastMessage.value = "已清空全部本地事项、待核对提议、历史记录与脱敏日志"
                 }
             }

@@ -52,6 +52,7 @@ object TaskReminderScheduler {
     internal const val ACTION_DISMISS_ALARM = "com.geomind.app.ACTION_DISMISS_ALARM"
     internal const val ACTION_SNOOZE_ALARM = "com.geomind.app.ACTION_SNOOZE_ALARM"
     internal const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
+    internal const val ALARM_ID = 100
 
     internal fun reminderPayload(intent: Intent): ScheduledReminderPayload? {
         val taskId = intent.getLongExtra(EXTRA_TASK_ID, -1L)
@@ -63,6 +64,8 @@ object TaskReminderScheduler {
     }
 
     internal fun Intent.putReminderPayload(payload: ScheduledReminderPayload) {
+        // PendingIntent 的匹配不比较 extras，使用 URI 隔离不同事项和版本。
+        data = android.net.Uri.parse("geomind://${payload.actionIdentity}")
         putExtra(EXTRA_TASK_ID, payload.taskId)
         putExtra(EXTRA_EXPECTED_VERSION, payload.expectedVersion)
         putExtra(EXTRA_EXPECTED_REMIND_AT, payload.expectedRemindAtMillis)
@@ -90,7 +93,7 @@ object TaskReminderScheduler {
             dao.update(result)
             result
         } ?: return
-        cancelReminder(context, payload.expectedRequestCode)
+        cancelReminder(context, payload.expectedRequestCode, payload.taskId)
         if (snooze) scheduleReminder(context, updated)
     }
 
@@ -155,8 +158,10 @@ object TaskReminderScheduler {
     /**
      * 改期确认、只改教室重挂、关闭闹钟、任务完成或删除时调用：凭 alarmRequestCode 彻底撤销旧闹钟
      */
-    fun cancelReminder(context: Context, alarmRequestCode: Int) {
-        AndroidAlarmGateway(context.applicationContext).cancel(alarmRequestCode)
+    fun cancelReminder(context: Context, alarmRequestCode: Int, taskId: Long) {
+        AndroidAlarmGateway(context.applicationContext).cancel(alarmRequestCode, taskId)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(ScheduledReminderPayload.tag(taskId, alarmRequestCode), ALARM_ID)
     }
 
     /**
@@ -182,6 +187,7 @@ object TaskReminderScheduler {
     ): PendingIntent? {
         val remindAt = task.remindAtMillis ?: return null
         val intent = Intent(context, TaskReminderReceiver::class.java).apply {
+            data = android.net.Uri.parse("geomind://scheduled/${task.id}")
             putExtra(EXTRA_TASK_ID, task.id)
             putExtra(EXTRA_EXPECTED_VERSION, task.version)
             putExtra(EXTRA_EXPECTED_REMIND_AT, remindAt)
@@ -241,6 +247,7 @@ private class AndroidAlarmGateway(private val context: Context) : AlarmGateway {
 
     override fun scheduleExact(task: TaskEntity) {
         val triggerAt = task.remindAtMillis ?: return
+        cancelLegacy(task.alarmRequestCode)
         val pi = TaskReminderScheduler.buildReminderPendingIntent(
             context = context,
             task = task,
@@ -265,6 +272,7 @@ private class AndroidAlarmGateway(private val context: Context) : AlarmGateway {
 
     override fun scheduleInexact(task: TaskEntity) {
         val triggerAt = task.remindAtMillis ?: return
+        cancelLegacy(task.alarmRequestCode)
         val pi = TaskReminderScheduler.buildReminderPendingIntent(
             context = context,
             task = task,
@@ -273,8 +281,20 @@ private class AndroidAlarmGateway(private val context: Context) : AlarmGateway {
         alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
     }
 
-    override fun cancel(alarmRequestCode: Int) {
+    override fun cancel(alarmRequestCode: Int, taskId: Long) {
+        cancelLegacy(alarmRequestCode)
+        val intent = Intent(context, TaskReminderReceiver::class.java).apply {
+            data = android.net.Uri.parse("geomind://scheduled/$taskId")
+        }
+        cancelPending(alarmRequestCode, intent)
+    }
+
+    private fun cancelLegacy(alarmRequestCode: Int) {
         val intent = Intent(context, TaskReminderReceiver::class.java)
+        cancelPending(alarmRequestCode, intent)
+    }
+
+    private fun cancelPending(alarmRequestCode: Int, intent: Intent) {
         val pi = PendingIntent.getBroadcast(
             context,
             alarmRequestCode,
@@ -305,7 +325,7 @@ class TaskReminderReceiver : BroadcastReceiver() {
                 val decision = ReminderDeliveryGuard.evaluate(payload, currentTask)
                 if (decision is ReminderDeliveryDecision.Deliver) {
                     TaskReminderScheduler.ensureChannels(appContext)
-                    val notificationId = (decision.taskId and 0x7FFF).toInt() + 100
+                    val notificationId = TaskReminderScheduler.ALARM_ID
 
                     val alarmActivityIntent = Intent(appContext, AlarmAlertActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -321,6 +341,7 @@ class TaskReminderReceiver : BroadcastReceiver() {
 
                     val dismissIntent = Intent(appContext, AlarmActionReceiver::class.java).apply {
                         action = TaskReminderScheduler.ACTION_DISMISS_ALARM
+                        with(TaskReminderScheduler) { putReminderPayload(payload) }
                         putExtra(TaskReminderScheduler.EXTRA_NOTIFICATION_ID, notificationId)
                     }
                     val dismissPi = PendingIntent.getBroadcast(
@@ -373,7 +394,7 @@ class TaskReminderReceiver : BroadcastReceiver() {
                     notification.flags = notification.flags or Notification.FLAG_INSISTENT
 
                     val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    nm.notify(notificationId, notification)
+                    nm.notify(payload.notificationTag, notificationId, notification)
 
                     // 若当前系统允许直接拉起全屏闹钟界面（如前台/锁屏），直接呼出全屏响铃页
                     runCatching { appContext.startActivity(alarmActivityIntent) }
@@ -394,15 +415,15 @@ class TaskReminderReceiver : BroadcastReceiver() {
  */
 class AlarmActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val payload = TaskReminderScheduler.reminderPayload(intent) ?: return
         val notificationId = intent.getIntExtra(TaskReminderScheduler.EXTRA_NOTIFICATION_ID, -1)
         val appContext = context.applicationContext
         if (notificationId > 0) {
             val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.cancel(notificationId)
+            nm.cancel(payload.notificationTag, notificationId)
         }
 
         if (intent.action == TaskReminderScheduler.ACTION_SNOOZE_ALARM) {
-            val payload = TaskReminderScheduler.reminderPayload(intent) ?: return
             val pendingResult = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {

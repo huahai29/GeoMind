@@ -23,7 +23,8 @@ data class IncompleteNotificationCard(
     val packageName: String,
     val snippet: String,
     val contentIntent: PendingIntent?,
-    val receivedAtMillis: Long
+    val receivedAtMillis: Long,
+    val notificationTitle: String = ""
 )
 
 /**
@@ -71,6 +72,8 @@ object NotificationCaptureStore {
     @Volatile private var initialized = false
     @Volatile var generation = 0L
         private set
+    @Volatile var metricsGeneration = 0L
+        private set
 
     val currentDeviceLabel: String
         get() = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})"
@@ -110,10 +113,13 @@ object NotificationCaptureStore {
     fun updateConfig(context: Context, transform: (NotificationWhitelistConfig) -> NotificationWhitelistConfig) {
         ensureLoaded(context)
         val updated = transform(_config.value)
+        if (updated == _config.value) return
         generation++
         _config.value = updated
-        _incomingProposals.value = emptyList()
-        _incompleteCards.update { cards -> cards.filter { updated.isPackageAllowed(it.packageName) } }
+        _incomingProposals.update { it.filter(updated::allowsProposal) }
+        _incompleteCards.update { cards ->
+            cards.filter { updated.isPackageAllowed(it.packageName) && updated.matchesQqGroupFilter(it.packageName, it.notificationTitle) }
+        }
         val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putBoolean(KEY_MASTER, updated.masterListenEnabled)
@@ -136,7 +142,9 @@ object NotificationCaptureStore {
     fun consumeIncomingProposals(): List<ParsedProposalItem> =
         _incomingProposals.getAndUpdate { emptyList() }
 
-    fun addIncompleteCard(card: IncompleteNotificationCard) {
+    @Synchronized
+    fun addIncompleteCard(card: IncompleteNotificationCard, expectedGeneration: Long) {
+        if (generation != expectedGeneration) return
         _incompleteCards.update { (listOf(card) + it).take(5) }
     }
 
@@ -144,13 +152,17 @@ object NotificationCaptureStore {
         _incompleteCards.update { cards -> cards.filterNot { it.id == id } }
     }
 
+    @Synchronized
     fun recordMetric(
+        expectedGeneration: Long,
+        expectedMetricsGeneration: Long,
         sourceName: String,
         isCompleteBody: Boolean = false,
         isEmptyShell: Boolean = false,
         isTruncated: Boolean = false,
         latencyMs: Long = 0L
     ) {
+        if (generation != expectedGeneration || metricsGeneration != expectedMetricsGeneration) return
         val device = currentDeviceLabel
         _sourceMetrics.update { metrics ->
             val idx = metrics.indexOfFirst { it.deviceModel == device && it.sourceName == sourceName }
@@ -166,7 +178,9 @@ object NotificationCaptureStore {
         }
     }
 
+    @Synchronized
     fun clearMetrics() {
+        metricsGeneration++
         _sourceMetrics.value = emptyList()
     }
 

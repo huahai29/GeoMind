@@ -18,7 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentHashMap
+import com.geomind.app.engine.NotificationReplayFilter
 
 /**
  * Phase 3B Android 官方通知栏监听服务（严禁 AccessibilityService，纯官方 NotificationListenerService）：
@@ -32,7 +32,7 @@ import java.util.concurrent.ConcurrentHashMap
 class GeoMindNotificationListener : NotificationListenerService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val recentFingerprints = ConcurrentHashMap<String, Long>()
+    private val replayFilter = NotificationReplayFilter()
 
     private val localParser by lazy { LocalTaskParser() }
 
@@ -86,7 +86,8 @@ class GeoMindNotificationListener : NotificationListenerService() {
         val pkg = input.packageName
         val config = NotificationCaptureStore.config.value
         val extracted = NotificationFourFieldExtractor.extract(input, config) ?: return
-        val fingerprint = "$pkg|${input.messageTimestampMillis}"
+        val metricsGeneration = NotificationCaptureStore.metricsGeneration
+        val fingerprint = "$generation|$pkg"
         val sourceMetricName = MonitoredAppCatalog.findByPackage(pkg, config.dynamicDefaultSmsPackage)
             ?.displayName?.substringBefore("（") ?: pkg
 
@@ -96,6 +97,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
 
             ExtractionOutcome.EMPTY_SHELL -> {
                 NotificationCaptureStore.recordMetric(
+                    generation, metricsGeneration,
                     sourceName = sourceMetricName,
                     isEmptyShell = true
                 )
@@ -103,8 +105,9 @@ class GeoMindNotificationListener : NotificationListenerService() {
             }
 
             ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION -> {
-                if (isRapidDuplicate(fingerprint, extracted.mergedText)) return
+                if (replayFilter.duplicate(fingerprint, extracted.mergedText, input.messageTimestampMillis, android.os.SystemClock.elapsedRealtime())) return
                 NotificationCaptureStore.recordMetric(
+                    generation, metricsGeneration,
                     sourceName = sourceMetricName,
                     isTruncated = true
                 )
@@ -115,14 +118,16 @@ class GeoMindNotificationListener : NotificationListenerService() {
                         packageName = pkg,
                         snippet = extracted.mergedText.take(120),
                         contentIntent = notification.contentIntent,
-                        receivedAtMillis = input.postTimeMillis
-                    )
+                        receivedAtMillis = input.postTimeMillis,
+                        notificationTitle = extracted.title
+                    ),
+                    expectedGeneration = generation
                 )
                 return
             }
 
             ExtractionOutcome.COMPLETE_BODY -> {
-                if (isRapidDuplicate(fingerprint, extracted.mergedText)) return
+                if (replayFilter.duplicate(fingerprint, extracted.mergedText, input.messageTimestampMillis, android.os.SystemClock.elapsedRealtime())) return
                 val appContext = applicationContext
                 serviceScope.launch {
                     try {
@@ -140,19 +145,25 @@ class GeoMindNotificationListener : NotificationListenerService() {
                         )
                         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
                         NotificationCaptureStore.recordMetric(
+                            generation, metricsGeneration,
                             sourceName = sourceMetricName,
                             isCompleteBody = true,
                             latencyMs = elapsedMs
                         )
                         if (proposals.isNotEmpty()) {
                             NotificationCaptureStore.pushIncomingProposals(
-                                proposals.map { it.copy(sourceType = SourceType.NOTIFICATION) },
+                                proposals.map {
+                                    it.copy(sourceType = SourceType.NOTIFICATION, notificationPackage = pkg, notificationTitle = extracted.title)
+                                },
                                 expectedGeneration = generation
                             )
                         }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
                         NotificationCaptureStore.recordMetric(
+                            generation, metricsGeneration,
                             sourceName = sourceMetricName,
                             isCompleteBody = true,
                             latencyMs = elapsedMs
@@ -195,14 +206,4 @@ class GeoMindNotificationListener : NotificationListenerService() {
         return base.splitMessages(messageList.zip(messages.map { it.timestamp }))
     }
 
-    private fun isRapidDuplicate(pkg: String, body: String): Boolean {
-        val now = System.currentTimeMillis()
-        val key = "$pkg|${body.hashCode()}"
-        val prev = recentFingerprints[key]
-        recentFingerprints[key] = now
-        if (recentFingerprints.size > 64) {
-            recentFingerprints.entries.removeIf { now - it.value > 30_000L }
-        }
-        return prev != null && (now - prev) < 5_000L
-    }
 }

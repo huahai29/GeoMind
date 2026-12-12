@@ -188,29 +188,40 @@ class RouteDetourEngine {
         nowMillis: Long,
         walkMatrix: Map<String, WalkLegMetrics>
     ): List<Pair<TaskEntity, PlaceEntity>> {
+        // 下标 0 为起点，1..n 为各事项，最后一个可选下标为终点。
+        val points = listOf(start) + items.map { (_, p) -> GeoPoint(p.name, p.latitude, p.longitude) } +
+            listOfNotNull(destination?.let { GeoPoint(it.name, it.latitude, it.longitude) })
+        val legs = Array(items.size + 1) { i ->
+            val from = points[i]
+            Array(points.size) { j ->
+                val to = points[j]
+                resolveLeg(from.latitude, from.longitude, to.latitude, to.longitude, walkMatrix)
+            }
+        }
+        val order = IntArray(items.size)
+        val used = BooleanArray(items.size)
         var bestOrder = items
         var bestCost = Double.MAX_VALUE
 
-        fun permute(current: MutableList<Pair<TaskEntity, PlaceEntity>>, used: BooleanArray) {
-            if (current.size == items.size) {
-                val cost = computeOrderCost(start, current, destination, startMinuteOfDay, nowMillis, walkMatrix)
+        fun permute(depth: Int) {
+            if (depth == items.size) {
+                val cost = computeOrderCost(items, order, legs, startMinuteOfDay, nowMillis)
                 if (cost < bestCost) {
                     bestCost = cost
-                    bestOrder = current.toList()
+                    bestOrder = order.map { items[it] }
                 }
                 return
             }
             for (i in items.indices) {
                 if (!used[i]) {
                     used[i] = true
-                    current.add(items[i])
-                    permute(current, used)
-                    current.removeAt(current.lastIndex)
+                    order[depth] = i
+                    permute(depth + 1)
                     used[i] = false
                 }
             }
         }
-        permute(mutableListOf(), BooleanArray(items.size))
+        permute(0)
         return bestOrder
     }
 
@@ -236,21 +247,20 @@ class RouteDetourEngine {
     }
 
     private fun computeOrderCost(
-        start: GeoPoint,
-        order: List<Pair<TaskEntity, PlaceEntity>>,
-        destination: PlaceEntity?,
+        items: List<Pair<TaskEntity, PlaceEntity>>,
+        order: IntArray,
+        legs: Array<Array<WalkLegMetrics>>,
         startMinuteOfDay: Int,
-        nowMillis: Long,
-        walkMatrix: Map<String, WalkLegMetrics>
+        nowMillis: Long
     ): Double {
         var totalMeters = 0.0
         var elapsedMin = 0
         var penalty = 0.0
-        var curLat = start.latitude
-        var curLng = start.longitude
+        var from = 0
 
-        for ((task, place) in order) {
-            val leg = resolveLeg(curLat, curLng, place.latitude, place.longitude, walkMatrix)
+        for (index in order) {
+            val (task, place) = items[index]
+            val leg = legs[from][index + 1]
             totalMeters += leg.distanceMeters
             elapsedMin += leg.durationMinutes
             val arrivalMin = startMinuteOfDay + elapsedMin
@@ -270,13 +280,10 @@ class RouteDetourEngine {
                 }
             }
             elapsedMin += DEFAULT_TASK_STAY_MINUTES
-            curLat = place.latitude
-            curLng = place.longitude
+            from = index + 1
         }
 
-        if (destination != null) {
-            totalMeters += resolveLeg(curLat, curLng, destination.latitude, destination.longitude, walkMatrix).distanceMeters
-        }
+        legs[from].getOrNull(items.size + 1)?.let { totalMeters += it.distanceMeters }
         return totalMeters + penalty
     }
 

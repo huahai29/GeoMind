@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,7 +66,7 @@ private data class CalendarDayCell(
  * 移动端适配版「可折叠月历选日期 + 可折叠小时/分钟双滚轮」闹钟时间选择器
  * - 上半部（日期卡片）：带 ∨/∧ 折叠箭头，展开为周一至周日紧凑月历网格，点一下即选日期（蓝圆高亮）；
  * - 下半部（时间卡片）：带 ∨/∧ 折叠箭头，展开为原生 NumberPicker 小时/分钟双滚轮；
- * - 若未传入已有闹钟时间（initialMillis == null），默认定位到手机当前真实日期、小时与分钟。
+ * - 新提醒默认预选约五分钟后，仅在用户确认时启用。
  */
 @Composable
 fun DateTimeWheelPickerDialog(
@@ -80,25 +81,23 @@ fun DateTimeWheelPickerDialog(
 
     val initCal = remember(initialMillis) {
         Calendar.getInstance().apply {
-            if (initialMillis != null) {
-                timeInMillis = initialMillis
-            }
+            timeInMillis = initialMillis ?: (System.currentTimeMillis() + 5 * 60_000L)
         }
     }
 
-    var displayYear by remember(initialMillis) { mutableIntStateOf(initCal.get(Calendar.YEAR)) }
-    var displayMonth by remember(initialMillis) { mutableIntStateOf(initCal.get(Calendar.MONTH)) }
+    var displayYear by rememberSaveable(initialMillis) { mutableIntStateOf(initCal.get(Calendar.YEAR)) }
+    var displayMonth by rememberSaveable(initialMillis) { mutableIntStateOf(initCal.get(Calendar.MONTH)) }
 
-    var selectedYear by remember(initialMillis) { mutableIntStateOf(initCal.get(Calendar.YEAR)) }
-    var selectedMonth by remember(initialMillis) { mutableIntStateOf(initCal.get(Calendar.MONTH)) }
-    var selectedDay by remember(initialMillis) { mutableIntStateOf(initCal.get(Calendar.DAY_OF_MONTH)) }
+    var selectedYear by rememberSaveable(initialMillis) { mutableIntStateOf(initCal.get(Calendar.YEAR)) }
+    var selectedMonth by rememberSaveable(initialMillis) { mutableIntStateOf(initCal.get(Calendar.MONTH)) }
+    var selectedDay by rememberSaveable(initialMillis) { mutableIntStateOf(initCal.get(Calendar.DAY_OF_MONTH)) }
 
-    var selectedHour by remember(initialMillis) { mutableIntStateOf(initCal.get(Calendar.HOUR_OF_DAY)) }
-    var selectedMinute by remember(initialMillis) { mutableIntStateOf(initCal.get(Calendar.MINUTE)) }
+    var selectedHour by rememberSaveable(initialMillis) { mutableIntStateOf(initCal.get(Calendar.HOUR_OF_DAY)) }
+    var selectedMinute by rememberSaveable(initialMillis) { mutableIntStateOf(initCal.get(Calendar.MINUTE)) }
 
     // 上半部日期月历 & 下半部时间滚轮均支持点击箭头自由折叠/展开
-    var dateExpanded by remember { mutableStateOf(true) }
-    var timeExpanded by remember { mutableStateOf(true) }
+    var dateExpanded by rememberSaveable { mutableStateOf(true) }
+    var timeExpanded by rememberSaveable { mutableStateOf(true) }
 
     val hourLabels = remember { Array(24) { String.format(Locale.CHINA, "%02d", it) } }
     val minuteLabels = remember { Array(60) { String.format(Locale.CHINA, "%02d", it) } }
@@ -394,8 +393,18 @@ fun DateTimeWheelPickerDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onConfirm(selectedMillis) }) {
-                Text("确定")
+            var now by remember { mutableStateOf(System.currentTimeMillis()) }
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                while (true) {
+                    kotlinx.coroutines.delay(60_000L - now % 60_000L)
+                    now = System.currentTimeMillis()
+                }
+            }
+            Button(enabled = selectedMillis > now, onClick = {
+                now = System.currentTimeMillis()
+                if (selectedMillis > now) onConfirm(selectedMillis)
+            }) {
+                Text(if (selectedMillis > now) "确定" else "请选择未来时间")
             }
         },
         dismissButton = {

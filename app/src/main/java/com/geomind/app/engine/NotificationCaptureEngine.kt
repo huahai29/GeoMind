@@ -105,6 +105,12 @@ data class NotificationWhitelistConfig(
     /**
      * 代码第一行零捕获守卫：未勾选的 App 直接返回 false（不读正文、不写日志、不进库、不碰网）
      */
+    fun allowsProposal(item: ParsedProposalItem): Boolean {
+        if (item.sourceType != com.geomind.app.data.entity.SourceType.NOTIFICATION) return true
+        val pkg = item.notificationPackage ?: return false
+        return isPackageAllowed(pkg) && matchesQqGroupFilter(pkg, item.notificationTitle)
+    }
+
     fun isPackageAllowed(packageName: String): Boolean {
         if (!masterListenEnabled) return false
         val desc = MonitoredAppCatalog.findByPackage(packageName, dynamicDefaultSmsPackage) ?: return false

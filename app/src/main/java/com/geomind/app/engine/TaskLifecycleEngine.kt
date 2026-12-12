@@ -11,7 +11,14 @@ data class ScheduledReminderPayload(
     val expectedVersion: Int,
     val expectedRemindAtMillis: Long,
     val expectedRequestCode: Int
-)
+) {
+    val notificationTag: String get() = tag(taskId, expectedRequestCode)
+    val actionIdentity: String get() = "$notificationTag/$expectedVersion/$expectedRemindAtMillis"
+
+    companion object {
+        fun tag(taskId: Long, requestCode: Int) = "reminder/$taskId/$requestCode"
+    }
+}
 
 enum class ReminderDropReason {
     TASK_DELETED,
@@ -46,7 +53,7 @@ object ReminderDeliveryGuard {
         payload: ScheduledReminderPayload,
         currentTask: TaskEntity?
     ): ReminderDeliveryDecision {
-        if (currentTask == null) {
+        if (currentTask == null || currentTask.id != payload.taskId) {
             return ReminderDeliveryDecision.Drop(ReminderDropReason.TASK_DELETED)
         }
         if (currentTask.isCompleted) {
@@ -85,7 +92,7 @@ interface AlarmGateway {
     fun canScheduleExactAlarms(): Boolean
     fun scheduleExact(task: TaskEntity)
     fun scheduleInexact(task: TaskEntity)
-    fun cancel(alarmRequestCode: Int)
+    fun cancel(alarmRequestCode: Int, taskId: Long)
 }
 
 data class RescheduleReport(
@@ -153,6 +160,24 @@ data class TaskUpdateResult(
  *    - 改到未建档的新建筑时立即清除旧 placeId（置空），当次路线移除旧坐标并提示“新地点待选点”。
  */
 object TaskUpdateEngine {
+
+    fun toggleCompletion(old: TaskEntity, nowMillis: Long): TaskUpdateResult {
+        val version = old.version + 1
+        val updated = old.copy(
+            isCompleted = !old.isCompleted,
+            version = version,
+            alarmRequestCode = nextAlarmRequestCode(old.alarmRequestCode, old.id, version, nowMillis),
+            updatedAtMillis = nowMillis
+        )
+        return TaskUpdateResult(
+            updatedTask = updated,
+            oldAlarmRequestCode = old.alarmRequestCode,
+            shouldCancelOldAlarm = true,
+            shouldScheduleNewAlarm = !updated.isCompleted && (updated.remindAtMillis ?: 0L) > nowMillis,
+            placeBindingCleared = false,
+            changeSummary = if (updated.isCompleted) "标记已解决" else "恢复待办"
+        )
+    }
 
     fun previewReminder(old: TaskEntity, patch: TaskPatch, nowMillis: Long): Long? = when {
         old.remindAtMillis == null -> null
