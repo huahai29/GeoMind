@@ -6,7 +6,8 @@
 
 ## P0 级（必须优先修复，直接影响调课结果与隐私安全）
 
-### - [ ] BUG-01（Phase 1 · 数据一致性）：`confirmProposal()` 使用旧快照计算更新，批量提议会覆盖新版本
+### - [x] BUG-01（Phase 1 · 数据一致性）：`confirmProposal()` 使用旧快照计算更新，批量提议会覆盖新版本
+- **修复**（`f5d5dd7`）：在 Room 事务中重读事项，冲突时刷新差异并要求再次确认，来源较旧时拦截更新。事项及历史提交后再同步闹钟。`GeoMindCoreTest` 覆盖 V1 → V2 → V3，`TaskRevisionTransactionTest` 注入历史写入失败，回滚测试待 Android 设备执行。
 - **严重程度**：P0（高危数据覆盖）
 - **问题定位**：`app/src/main/java/com/geomind/app/viewmodel/GeoMindViewModel.kt`（`confirmProposal`）
 - **复现路径**：
@@ -24,7 +25,8 @@
 
 ---
 
-### - [ ] BUG-02（Phase 2 · 时间归属错误）：OCR 整图共用最后一个时间条 & 分享文本误将导入时间当消息时间
+### - [x] BUG-02（Phase 2 · 时间归属错误）：OCR 整图共用最后一个时间条 & 分享文本误将导入时间当消息时间
+- **修复**（`f5d5dd7`）：OCR 按聊天时间条分段，粘贴和分享采用未知发送时间。通知仅使用能够归属到正文的消息时间。`ScreenshotOcrProcessorTest` 和 `GeoMindCoreTest` 覆盖分段、跨年、时间待核对与地点保留。
 - **严重程度**：P0（高危日期算错）
 - **问题定位**：
   - `app/src/main/java/com/geomind/app/engine/ScreenshotOcrEngine.kt`（`OcrChatTextProcessor.cleanAndExtract`）
@@ -42,6 +44,7 @@
 ---
 
 ### - [ ] BUG-03（Phase 2 · 隐私面与密钥安全）：DeepSeek 外发范围偏宽 & 试用包直接内嵌真实 API Key
+- **已处理**（`f5d5dd7`）：Debug、Release 和 CI 的应用构建均移除模型凭据注入，APK 使用本地解析。`DeepSeekL2ContractTest` 覆盖 JVM 联网评测报文中的来源分类和脱敏。带鉴权和限流的服务代理及历史发布包核查仍待完成。
 - **严重程度**：P0（隐私合规与密钥防盗刷）
 - **问题定位**：
   - `app/src/main/java/com/geomind/app/engine/DeepSeekL2Parser.kt`（请求体构造）
