@@ -5,8 +5,6 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.View
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,9 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -68,7 +64,6 @@ import com.geomind.app.ui.theme.BrandBlue
 import com.geomind.app.ui.theme.BrandGreen
 import com.geomind.app.ui.theme.BrandGreenSoft
 import java.util.Locale
-import kotlin.math.cos
 
 @Composable
 private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
@@ -148,11 +143,7 @@ private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
     return view
 }
 
-/**
- * Phase 3A 高德单校区主动顺路底图卡片：
- * - 使用 TextureMapView 替代 GLSurfaceView 形式的 MapView，适配 LazyColumn 与圆角裁切；
- * - 设备架构不支持或地图 SDK 调用失败时，展示 Compose 校园路线示意图。
- */
+/** 高德路线底图。底图不可用时显示状态，路线摘要和站点由路线页展示。 */
 @Composable
 fun AmapRouteMapCard(
     routePlan: RoutePlanResult,
@@ -163,10 +154,8 @@ fun AmapRouteMapCard(
     val context = LocalContext.current
 
     if (BuildConfig.AMAP_API_KEY.isBlank()) {
-        FallbackCampusTopologyCard(
-            routePlan = routePlan,
-            bannerTitle = "高德底图未配置 Key（当前使用纯离线估算）",
-            bannerSubtitle = "请在本地 secrets.properties 中配置 AMAP_API_KEY 后重新编译。",
+        RouteMapStatus(
+            message = "高德底图未配置，可查看下方路线摘要和站点。",
             modifier = modifier
         )
         return
@@ -177,12 +166,10 @@ fun AmapRouteMapCard(
     val mapView = if (mapFailed || !showNativeMap) null else rememberAmapView { mapFailed = true }
 
     if (mapView == null) {
-        FallbackCampusTopologyCard(
-            routePlan = routePlan,
-            bannerTitle = "校园路线示意图",
-            bannerSubtitle = when {
-                mapFailed -> "高德底图无法加载，仍可查看路线与地点。"
+        RouteMapStatus(
+            message = when {
                 !showNativeMap -> "正在选点，关闭选点后恢复地图。"
+                mapFailed -> "高德底图暂不可用，可查看下方路线摘要和站点。"
                 else -> "正在加载高德底图。"
             },
             modifier = modifier
@@ -278,102 +265,19 @@ fun AmapRouteMapCard(
     }
 }
 
-/**
- * 纯 Compose 轻量校园拓扑降级卡片（当模拟器不支持高德 3D OpenGL 或未配 Key 时自动展示）
- */
 @Composable
-private fun FallbackCampusTopologyCard(
-    routePlan: RoutePlanResult,
-    bannerTitle: String,
-    bannerSubtitle: String,
-    modifier: Modifier = Modifier
-) {
-    val allPoints = buildList {
-        add(routePlan.startPoint.name to Pair(routePlan.startPoint.latitude, routePlan.startPoint.longitude))
-        routePlan.stops.forEachIndexed { idx, s ->
-            add("${idx + 1}.${s.place.name}" to Pair(s.place.latitude, s.place.longitude))
-        }
-        routePlan.destination?.let { d ->
-            add("终:${d.name}" to Pair(d.latitude, d.longitude))
-        }
-    }
-
-    Card(
+private fun RouteMapStatus(message: String, modifier: Modifier = Modifier) {
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        shape = RoundedCornerShape(12.dp),
+        color = BrandAmberSoft
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Surface(color = BrandAmberSoft, shape = RoundedCornerShape(10.dp)) {
-                Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(bannerTitle, fontWeight = FontWeight.Bold, color = BrandAmber, fontSize = 12.sp)
-                    Text(bannerSubtitle, fontSize = 11.sp, color = Color(0xFF78350F))
-                }
-            }
-
-            // 底图不可用时，仍按同一比例绘制路网轨迹与地点。
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(140.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFFF1F5F9))
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize().padding(20.dp)) {
-                    val coordinates = allPoints.map { it.second } +
-                        routePlan.routePolyline.map { it.latitude to it.longitude }
-                    val minLat = coordinates.minOf { it.first }
-                    val maxLat = coordinates.maxOf { it.first }
-                    val minLng = coordinates.minOf { it.second }
-                    val maxLng = coordinates.maxOf { it.second }
-                    val centerLat = (minLat + maxLat) / 2
-                    val centerLng = (minLng + maxLng) / 2
-                    val lngScale = cos(Math.toRadians(centerLat)).coerceAtLeast(0.01)
-                    val scale = minOf(
-                        size.width / ((maxLng - minLng) * lngScale).coerceAtLeast(0.0001),
-                        size.height / (maxLat - minLat).coerceAtLeast(0.0001)
-                    )
-                    fun project(lat: Double, lng: Double): Offset = Offset(
-                        size.width / 2 + ((lng - centerLng) * lngScale * scale).toFloat(),
-                        size.height / 2 - ((lat - centerLat) * scale).toFloat()
-                    )
-
-                    val estimated = PathEffect.dashPathEffect(floatArrayOf(14f, 8f), 0f)
-                    routePlan.routeLegs.forEach { leg ->
-                        leg.polylinePoints.zipWithNext().forEach { (from, to) ->
-                            drawLine(
-                                color = if (leg.isRoadNetwork) BrandBlue else BrandAmber,
-                                start = project(from.latitude, from.longitude),
-                                end = project(to.latitude, to.longitude),
-                                strokeWidth = 6f,
-                                pathEffect = if (leg.isRoadNetwork) null else estimated
-                            )
-                        }
-                    }
-
-                    allPoints.forEachIndexed { idx, (_, coord) ->
-                        val pt = project(coord.first, coord.second)
-                        val dotColor = when (idx) {
-                            0 -> BrandBlue
-                            allPoints.lastIndex -> BrandGreen
-                            else -> BrandAmber
-                        }
-                        drawCircle(color = dotColor, radius = 12f, center = pt)
-                        drawCircle(color = Color.White, radius = 5f, center = pt)
-                    }
-                }
-                Text(
-                    text = allPoints.joinToString(" → ") { it.first },
-                    fontSize = 11.sp,
-                    color = Color(0xFF334155),
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                )
-            }
-        }
+        Text(
+            text = message,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            fontSize = 13.sp,
+            color = Color(0xFF78350F)
+        )
     }
 }
 
