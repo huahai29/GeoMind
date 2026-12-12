@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -86,6 +87,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -594,6 +596,7 @@ private fun TaskListScreen(
             if (items.isEmpty()) null else group to items
         }
     }
+    var revisionsExpanded by rememberSaveable { mutableStateOf(false) }
     val urgentCount = tasks.count { !it.isCompleted && it.deadlineMillis != null }
 
     LazyColumn(
@@ -765,13 +768,26 @@ private fun TaskListScreen(
         if (revisions.isNotEmpty()) {
             item {
                 Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { revisionsExpanded = !revisionsExpanded },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Icon(Icons.Rounded.History, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("最近变更审计记录（已撤旧闹钟）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        "最近变更审计记录（已撤旧闹钟）",
+                        modifier = Modifier.weight(1f),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (revisionsExpanded) "收起" else "展开", color = BrandBlue, fontSize = 13.sp)
                 }
             }
-            items(revisions.take(5), key = { "revision_${it.id}" }) { rev ->
+            items(if (revisionsExpanded) revisions.take(5) else emptyList(), key = { "revision_${it.id}" }) { rev ->
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color.White),
                     shape = RoundedCornerShape(12.dp)
