@@ -154,7 +154,12 @@ data class TaskUpdateResult(
  */
 object TaskUpdateEngine {
 
-    private val PICKUP_CODE_VALUE_REGEX = Regex("""([A-Za-z0-9]{1,3}-[A-Za-z0-9]{1,3}-[A-Za-z0-9]{2,5}|\b\d{6,8}\b)""")
+    fun previewReminder(old: TaskEntity, patch: TaskPatch, nowMillis: Long): Long? = when {
+        old.remindAtMillis == null -> null
+        patch.deadlineMillis != null && patch.deadlineMillis != old.deadlineMillis ->
+            computeDefaultRemindAt(patch.deadlineMillis, nowMillis)
+        else -> old.remindAtMillis.takeIf { it > nowMillis }
+    }
 
     fun reviewProposal(proposal: ParsedProposalItem, latest: TaskEntity): ParsedProposalItem {
         val sentAt = proposal.sourceTimestampMillis
@@ -187,11 +192,11 @@ object TaskUpdateEngine {
         // 闹钟默认可选：
         // - 若用户在确认弹窗中显式设置了/关闭了闹钟（useOverrideRemindAt == true），以用户选择为准；
         // - 否则仅在原事项原本已开启闹钟时保留或跟随新截止时间重算，未开闹钟的事项绝不擅自打开。
+        val cancelled = proposal.action == ProposalAction.CANCEL
         val newRemindAt = when {
-            useOverrideRemindAt -> overrideRemindAtMillis
-            old.remindAtMillis == null -> null
-            deadlineChanged -> computeDefaultRemindAt(newDeadline, nowMillis)
-            else -> old.remindAtMillis
+            cancelled -> null
+            useOverrideRemindAt -> overrideRemindAtMillis?.takeIf { it > nowMillis }
+            else -> previewReminder(old, patch, nowMillis)
         }
 
         val (newPlaceId, newPlaceKeyword, bindingCleared) = resolveUpdatedPlace(
@@ -216,6 +221,7 @@ object TaskUpdateEngine {
         } ?: old.sourceTimestampMillis
 
         val updated = old.copy(
+            isCompleted = cancelled || old.isCompleted,
             title = patch.title ?: old.title,
             detail = mergedDetail,
             deadlineMillis = newDeadline,
@@ -344,8 +350,8 @@ object TaskUpdateEngine {
     ): String {
         var result = oldDetail
         if (!detailReplace.isNullOrBlank()) {
-            val newCodeMatch = PICKUP_CODE_VALUE_REGEX.find(detailReplace)
-            val oldCodeMatch = PICKUP_CODE_VALUE_REGEX.find(result)
+            val newCodeMatch = PickupCodes.prefixed.find(detailReplace)?.groups?.get(2)
+            val oldCodeMatch = PickupCodes.prefixed.find(result)?.groups?.get(2)
             result = if (newCodeMatch != null && oldCodeMatch != null) {
                 result.replaceRange(oldCodeMatch.range, newCodeMatch.value)
             } else {

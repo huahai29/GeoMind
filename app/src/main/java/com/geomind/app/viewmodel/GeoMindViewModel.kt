@@ -21,6 +21,8 @@ import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.PrivacyMasker
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.RouteDetourEngine
+import com.geomind.app.engine.distinctProposals
+import com.geomind.app.engine.matchesImport
 import com.geomind.app.engine.RoutePlanResult
 import com.geomind.app.engine.ScreenshotOcrEngine
 import com.geomind.app.engine.TaskUpdateEngine
@@ -198,7 +200,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 if (incoming.isNotEmpty()) {
                     val batch = NotificationCaptureStore.consumeIncomingProposals()
                     if (batch.isNotEmpty()) {
-                        _pendingProposals.value = _pendingProposals.value + batch
+                        _pendingProposals.value = (_pendingProposals.value + batch).distinctProposals()
                         _toastMessage.value = "通知栏捕获到 ${batch.size} 条待核对事项"
                     }
                 }
@@ -480,7 +482,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             if (proposals.isEmpty()) {
                 _toastMessage.value = "未识别到可执行的日程或变更事项"
             } else {
-                _pendingProposals.value = _pendingProposals.value + proposals
+                _pendingProposals.value = (_pendingProposals.value + proposals).distinctProposals()
             }
         } catch (e: CancellationException) {
             throw e
@@ -541,7 +543,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             }
 
             if (allProposals.isNotEmpty()) {
-                _pendingProposals.value = _pendingProposals.value + allProposals
+                _pendingProposals.value = (_pendingProposals.value + allProposals).distinctProposals()
             }
 
             _toastMessage.value = buildString {
@@ -554,7 +556,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     append("（${ocrSummary.failedCount} 张失败：${firstErr ?: "读取异常"}）")
                 }
                 if (allProposals.isNotEmpty()) {
-                    append("，提取 ${allProposals.size} 条待核对事项")
+                    append("，提取 ${allProposals.distinctProposals().size} 条待核对事项")
                 } else if (ocrSummary.failedCount == 0) {
                     append("，未发现可执行日程或变更")
                 }
@@ -568,9 +570,12 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /**
-     * 用户确认某条解析提议（默认不擅自设闹钟；若用户在弹窗里自选了闹钟时间，则按选定时间设置）
-     */
+    fun selectCandidate(item: ParsedProposalItem, task: TaskEntity) {
+        if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== item) return
+        val selected = localParser.selectCandidate(item, task, places.value)
+        _pendingProposals.value = listOf(selected) + _pendingProposals.value.drop(1)
+    }
+
     fun confirmProposal(
         proposal: ParsedProposalItem,
         chosenRemindAtMillis: Long? = null,
@@ -605,10 +610,15 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             val now = System.currentTimeMillis()
             val text = when (proposal.action) {
                 ProposalAction.CREATE -> {
-                    newTask = insertProposedTask(proposal, chosenRemindAtMillis, now)
-                    "已确认新建：${newTask?.title}"
+                    if (taskDao.getActiveTasks().any { it.matchesImport(proposal) }) {
+                        "该事项已存在，已保留原事项"
+                    } else {
+                        newTask = insertProposedTask(proposal, chosenRemindAtMillis, now)
+                        "已确认新建：${newTask?.title}"
+                    }
                 }
-                ProposalAction.UPDATE -> {
+                ProposalAction.NEEDS_REVIEW -> "未修改事项，请按原文核对"
+                ProposalAction.CANCEL, ProposalAction.UPDATE -> {
                     val latest = proposal.targetTask?.let { taskDao.getById(it.id) }
                     when {
                         latest == null || latest.isCompleted -> "目标事项已删除或完成，已移除此提议"
@@ -632,7 +642,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                             )
                             writeTaskRevision(latest, result, proposal.evidenceQuote, proposal.sourceApp)
                             update = result
-                            "已更新至 v${result.updatedTask.version}"
+                            if (proposal.action == ProposalAction.CANCEL) "已取消事项和提醒" else "已更新至 v${result.updatedTask.version}"
                         }
                     }
                 }

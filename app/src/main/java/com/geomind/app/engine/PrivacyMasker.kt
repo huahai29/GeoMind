@@ -150,9 +150,7 @@ class PrivacyMasker {
 
     companion object {
         private val PHONE_REGEX = Regex("""(?<!\d)1[3-9]\d{9}(?!\d)""")
-        private val PREFIXED_PICKUP_CODE_REGEX = Regex(
-            """((?:新?取件码|取货码|提货码|新码|验证码)[为是：:\s]*|凭\s*)([A-Za-z0-9]{1,3}-[A-Za-z0-9]{1,3}-[A-Za-z0-9]{2,5}|[A-Za-z]\d{1,2}-\d{2,5}|\d{6,8})"""
-        )
+        private val PREFIXED_PICKUP_CODE_REGEX = PickupCodes.prefixed
         private val STANDALONE_HYPHEN_CODE_REGEX = Regex(
             """(?<![A-Za-z0-9-])([A-Za-z]?\d{1,2}-\d{1,3}-\d{2,5})(?![A-Za-z0-9-])"""
         )

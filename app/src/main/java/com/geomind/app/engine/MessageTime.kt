@@ -1,0 +1,96 @@
+package com.geomind.app.engine
+
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+internal object MessageTime {
+    val change = Regex("""改到|调到|改为|调整为|调整到|变更为|延期至|延期到|推迟到|移至|改至|换到|顺延至""")
+    private val absolute = Regex("""(?<!\d)(?:(\d{4})[年/-])?(\d{1,2})[月/-](\d{1,2})[日号]?(?!\d)""")
+    private val week = Regex("""(下下|下|本|这)?(?:周|星期|礼拜)([一二三四五六日天])""")
+    private val relative = Regex("""大后天|后天|明天|明早|明晚|今天|今晚|今早|昨天""")
+    private val unknown = Regex("""周|星期|礼拜|下月|下个月|月底|月初|下次|另行|待定|假期|[一二三四五六七八九十\d]+(?:[年月日]|号(?!楼|柜))|[一二三四五六七八九十\d]+天后""")
+    private const val NUMBER = """(?:\d{1,2}|[零〇一二两三四五六七八九十]{1,3})"""
+    private val clock = Regex(
+        """(?<![A-Za-z0-9])(?:(凌晨|上午|早上|中午|下午|晚上|晚))?\s*($NUMBER)\s*(?:[:：]\s*($NUMBER)(?!\d)|[点时]\s*(半|$NUMBER(?=分|[^\d一二三四五六七八九十]|$))?\s*分?)"""
+    )
+
+    fun target(text: String) = change.findAll(text).lastOrNull()?.let { text.substring(it.range.last + 1).trim() } ?: text
+    fun hinted(text: String) = clock.containsMatchIn(text) || absolute.containsMatchIn(text) ||
+        relative.containsMatchIn(text) || unknown.containsMatchIn(text) ||
+        Regex("凌晨|上午|早上|中午|下午|晚上").containsMatchIn(text)
+
+    fun date(text: String, base: Long?): LocalDate? {
+        val day = base?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+        val dates = absolute.findAll(text).toList()
+        val weeks = week.findAll(text).toList()
+        val days = relative.findAll(text).toList()
+        if (dates.size + weeks.size + days.size > 1) return null
+        val remaining = relative.replace(week.replace(absolute.replace(text, ""), ""), "")
+        if (unknown.containsMatchIn(remaining)) return null
+        dates.firstOrNull()?.let {
+            val (y, m, d) = it.destructured
+            val year = y.toIntOrNull() ?: day?.year ?: return null
+            return try {
+                LocalDate.of(year, m.toInt(), d.toInt())
+            } catch (_: DateTimeException) {
+                null
+            }
+        }
+        day ?: return null
+        weeks.firstOrNull()?.let {
+            val (prefix, dow) = it.destructured
+            val delta = "一二三四五六日天".indexOf(dow).coerceAtMost(6) + 1 - day.dayOfWeek.value
+            val offset = when (prefix) {
+                "下下" -> 14
+                "下" -> 7
+                "" -> if (delta < 0) 7 else 0
+                else -> 0
+            }
+            return day.plusDays((delta + offset).toLong())
+        }
+        return day.plusDays(when (days.firstOrNull()?.value) {
+            "大后天" -> 3L
+            "后天" -> 2L
+            "明天", "明晚", "明早" -> 1L
+            "昨天" -> -1L
+            else -> 0L
+        })
+    }
+
+    fun parse(clause: String, base: Long?): Long? {
+        val text = target(clause)
+        val match = clock.findAll(text).singleOrNull() ?: return null
+        val (period, rawHour, colonMinutes, pointMinutes) = match.destructured
+        var hour = parseClockNumber(rawHour) ?: return null
+        val minute = when (val m = colonMinutes.ifEmpty { pointMinutes }) {
+            "" -> 0
+            "半" -> 30
+            else -> parseClockNumber(m) ?: return null
+        }
+        when (period) {
+            "中午" -> if (hour in 1..3) hour += 12 else if (hour !in 11..13) return null
+            "下午", "晚上", "晚" -> if (hour in 1..11) hour += 12
+            "凌晨" -> if (hour == 12) hour = 0
+        }
+        if (hour !in 0..23 || minute !in 0..59) return null
+        val before = clause.removeSuffix(text)
+        // 只改钟点时继承原日期，目标明确给出日期时不再参考原日期。
+        val dateText = if (hinted(clock.replace(text, ""))) text else before + text
+        return date(dateText, base)?.atTime(hour, minute)?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
+    }
+
+    private fun parseClockNumber(value: String): Int? {
+        value.toIntOrNull()?.let { return it }
+        val digits = "零一二三四五六七八九"
+        val normalized = value.replace('两', '二').replace('〇', '零')
+        if (normalized.length == 1 && normalized != "十") return digits.indexOf(normalized).takeIf { it >= 0 }
+        val tens = normalized.substringBefore('十', "无")
+        val ones = normalized.substringAfter('十', "无")
+        if (tens.length > 1 || ones.length > 1) return null
+        val tensValue = if (tens.isEmpty()) 1 else digits.indexOf(tens)
+        val onesValue = if (ones.isEmpty()) 0 else digits.indexOf(ones)
+        return if (tensValue < 0 || onesValue < 0) null else tensValue * 10 + onesValue
+    }
+}

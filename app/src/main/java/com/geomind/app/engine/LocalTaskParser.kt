@@ -4,11 +4,12 @@ import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.SourceType
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
-import java.util.Calendar
 
 enum class ProposalAction {
     CREATE,
     UPDATE,
+    CANCEL,
+    NEEDS_REVIEW,
     DUPLICATE,
     STALE_SOURCE, // 旧消息/旧截图时间戳早于已确认新安排，阻止倒覆盖
     IGNORE
@@ -39,7 +40,8 @@ data class ParsedProposalItem(
     val sourceTimestampMillis: Long?,
     val routeLayer: String = "L1_LOCAL",
     val maskedPreview: String = "",
-    val sourceType: SourceType = SourceType.SHARE_OCR
+    val sourceType: SourceType = SourceType.SHARE_OCR,
+    val candidates: List<TaskEntity> = emptyList()
 )
 
 /**
@@ -81,10 +83,11 @@ class LocalTaskParser(
                 maskedPreview = maskedBundle.session.maskText(clause)
             )
             if (item != null) {
-                proposals.add(item)
+                val past = item.patch.deadlineMillis?.let { it <= System.currentTimeMillis() } == true
+                proposals.add(if (past) item.copy(timeUncertain = true) else item)
             }
         }
-        return proposals
+        return proposals.distinctProposals()
     }
 
     private fun parseSingleClause(
@@ -121,18 +124,23 @@ class LocalTaskParser(
         knownPlaces: List<PlaceEntity>,
         maskedPreview: String
     ): ParsedProposalItem {
-        val code = PICKUP_CODE_EXTRACT.find(clause)?.groupValues?.getOrNull(2)
-        val placeMatch = matchKnownPlace(clause, knownPlaces) ?: extractRawPlace(clause) ?: "菜鸟驿站"
+        val code = PickupCodes.read(clause)
+        val placeMatch = matchKnownPlace(clause, knownPlaces) ?: extractRawPlace(clause)
         val isOverdueWarning = clause.contains("收费") || clause.contains("滞留") || clause.contains("超时")
         val isCabinetMoved = clause.contains("转放") || clause.contains("改放") || clause.contains("转至") || clause.contains("更新")
 
-        // 查找已存在的快递事项进行去重或换柜更新
-        val existing = activeTasks.firstOrNull { task ->
-            task.category == TaskCategory.DELIVERY && (
-                (code != null && task.detail.contains(code)) ||
-                (isCabinetMoved || isOverdueWarning) && task.placeKeyword?.let { clause.contains(it) || it.contains("驿站") || it.contains("丰巢") } == true
+        val packages = activeTasks.filter { it.category == TaskCategory.DELIVERY && !it.isCompleted }
+        val candidates = if (code != null) packages.filter { PickupCodes.read(it.detail) == code }
+            else if (isCabinetMoved || isOverdueWarning) packages else emptyList()
+        if (candidates.size > 1 || (candidates.isEmpty() && (isOverdueWarning || isCabinetMoved))) {
+            return ParsedProposalItem(
+                ProposalAction.NEEDS_REVIEW, patch = TaskPatch(), candidates = candidates,
+                changeSummary = if (candidates.isEmpty()) "无法匹配包裹，请核对取件码" else "请选择对应的包裹",
+                evidenceQuote = clause, sourceApp = sourceApp, sourceTimestampMillis = messageTimestampMillis,
+                maskedPreview = maskedPreview
             )
         }
+        val existing = candidates.singleOrNull()
 
         if (existing != null) {
             if (messageTimestampMillis != null && messageTimestampMillis < existing.sourceTimestampMillis) {
@@ -147,7 +155,7 @@ class LocalTaskParser(
                     maskedPreview = maskedPreview
                 )
             }
-            if (code != null && existing.detail.contains(code) && !isOverdueWarning && !isCabinetMoved) {
+            if (code != null && !isOverdueWarning && !isCabinetMoved) {
                 return ParsedProposalItem(
                     action = ProposalAction.DUPLICATE,
                     targetTask = existing,
@@ -159,13 +167,11 @@ class LocalTaskParser(
                     maskedPreview = maskedPreview
                 )
             }
-            val detailReplace = if (code != null && !existing.detail.contains(code)) "取件码：$code" else null
             val detailAppend = if (isOverdueWarning) "滞留/超时收费预警" else null
 
-            val newPlace = if (placeMatch != existing.placeKeyword) placeMatch else null
+            val newPlace = if (isCabinetMoved && placeMatch != existing.placeKeyword) placeMatch else null
             val summary = buildList {
                 if (newPlace != null) add("地点：${existing.placeKeyword ?: "原地点"} → $newPlace")
-                if (detailReplace != null) add("替换新取件码：$code")
                 if (detailAppend != null) add(detailAppend)
             }.joinToString("；").ifBlank { "快递状态更新" }
 
@@ -174,7 +180,6 @@ class LocalTaskParser(
                 targetTask = existing,
                 patch = TaskPatch(
                     detailAppend = detailAppend,
-                    detailReplace = detailReplace,
                     placeKeyword = newPlace
                 ),
                 changeSummary = summary,
@@ -185,11 +190,11 @@ class LocalTaskParser(
             )
         }
 
-        val parsedDeadline = messageTimestampMillis?.let { parseRelativeTime(clause, it) }
+        val parsedDeadline = MessageTime.parse(clause, messageTimestampMillis)
         return ParsedProposalItem(
             action = ProposalAction.CREATE,
             patch = TaskPatch(
-                title = "${placeMatch}取快递",
+                title = "${placeMatch.orEmpty()}取快递",
                 detailAppend = buildString {
                     if (code != null) append("取件码：$code")
                     if (isOverdueWarning) append("（超时收费预警）")
@@ -213,18 +218,19 @@ class LocalTaskParser(
         maskedPreview: String
     ): ParsedProposalItem {
         val amount = Regex("""(\d+(?:\.\d{1,2})?\s*元)""").find(clause)?.value
-        val explicitDeadline = messageTimestampMillis?.let { parseRelativeTime(clause, it) }
-        val deadline = explicitDeadline ?: messageTimestampMillis?.let { it + 24L * 3600_000L }
+        val explicitDeadline = MessageTime.parse(clause, messageTimestampMillis)
+        val chargeDate = if (MessageTime.hinted(clause)) MessageTime.date(clause, messageTimestampMillis) else null
         return ParsedProposalItem(
             action = ProposalAction.CREATE,
             patch = TaskPatch(
                 title = "会员自动续费防反薅预警",
                 detailAppend = listOfNotNull(
+                    chargeDate?.let { "扣费日期：$it" },
                     amount?.let { "预计扣费：$it" },
                     "请核对是否需要提前关闭自动续费"
                 ).joinToString(" · "),
                 category = TaskCategory.BILL,
-                deadlineMillis = deadline
+                deadlineMillis = explicitDeadline
             ),
             timeUncertain = explicitDeadline == null,
             evidenceQuote = clause,
@@ -240,19 +246,41 @@ class LocalTaskParser(
         messageTimestampMillis: Long?,
         activeTasks: List<TaskEntity>,
         knownPlaces: List<PlaceEntity>,
-        maskedPreview: String
+        maskedPreview: String,
+        selected: TaskEntity? = null
     ): ParsedProposalItem {
-        val isChangeIntent = CHANGE_WORDS.containsMatchIn(clause)
-        val parsedPlace = extractTargetPlaceAfterChange(clause)
-            ?: matchKnownPlace(clause, knownPlaces)
-            ?: extractRawPlace(clause)
-        val parsedDeadline = messageTimestampMillis?.let { parseRelativeTime(clause, it) }
+        val isChangeIntent = CHANGE_WORDS.containsMatchIn(clause) || MessageTime.change.containsMatchIn(clause)
+        val target = MessageTime.target(clause)
+        val parsedPlace = matchKnownPlace(target, knownPlaces) ?: extractRawPlace(target)
+            ?: extractTargetPlaceAfterChange(clause)
+        val parsedDeadline = MessageTime.parse(clause, messageTimestampMillis)
         val carryNote = extractCarryItem(clause)
-
-        // 尝试匹配已有未完成事项（如“大物实验”“体测”“高数作业”“班会”）
-        val matchedExisting = activeTasks.singleOrNull { task ->
-            val coreKeywords = listOf("大物实验", "物理实验", "实验课", "体测", "高数", "英语课", "班会", "宣讲会", "面试", "答辩", "报告", "作业")
-            coreKeywords.any { kw -> task.title.contains(kw) && clause.contains(kw) }
+        val category = when {
+            clause.contains("作业") || clause.contains("报告") -> TaskCategory.STUDY
+            clause.contains("教室") || clause.contains("实验") || clause.contains("调课") -> TaskCategory.CLASS_VENUE
+            else -> TaskCategory.LIFE
+        }
+        val cancel = Regex("""(?<!不)(?<!未)(?<!没有)(?:取消|停课)""").containsMatchIn(clause)
+        val possible = activeTasks.filter { task ->
+            !task.isCompleted && (task.category == category || task.category == TaskCategory.LIFE) &&
+                (EVENTS.any { it in task.title && it in clause } || task.title in clause)
+        }
+        val exact = possible.filter {
+            val name = it.title.substringBefore("（").trim().removeSuffix("课")
+            name.length >= 2 && name !in GENERIC && name in clause
+        }
+        val oldTime = if (target != clause) MessageTime.parse(clause.removeSuffix(target), messageTimestampMillis) else null
+        val matchedExisting = selected ?: exact.singleOrNull() ?: oldTime?.let { old ->
+            exact.singleOrNull { it.deadlineMillis == old }
+        }
+        if (matchedExisting == null && (cancel || possible.isNotEmpty() || "取消" in clause || "停课" in clause)) {
+            return ParsedProposalItem(
+                ProposalAction.NEEDS_REVIEW, patch = TaskPatch(), candidates = exact.ifEmpty { possible },
+                timeUncertain = parsedDeadline == null,
+                changeSummary = if (possible.isEmpty()) "未找到可取消的事项，请核对原文" else "请选择对应事项，若均不匹配请忽略",
+                evidenceQuote = clause, sourceApp = sourceApp, sourceTimestampMillis = messageTimestampMillis,
+                maskedPreview = maskedPreview
+            )
         }
 
         if (matchedExisting != null) {
@@ -275,13 +303,22 @@ class LocalTaskParser(
             val newDeadline = if (parsedDeadline != null && parsedDeadline != matchedExisting.deadlineMillis) parsedDeadline else null
             val newDetail = if (carryNote != null && !matchedExisting.detail.contains(carryNote)) carryNote else null
 
+            if (cancel || (isChangeIntent && parsedDeadline == null && newPlace == null && newDetail == null)) {
+                return ParsedProposalItem(
+                    action = if (cancel) ProposalAction.CANCEL else ProposalAction.NEEDS_REVIEW,
+                    targetTask = matchedExisting, patch = TaskPatch(), timeUncertain = !cancel,
+                    changeSummary = if (cancel) "确认取消「${matchedExisting.title}」并撤销提醒" else "无法确定新的安排，请核对原文后手动修改",
+                    evidenceQuote = clause, sourceApp = sourceApp, sourceTimestampMillis = messageTimestampMillis,
+                    maskedPreview = maskedPreview
+                )
+            }
             if (newPlace == null && newDeadline == null && newDetail == null) {
                 return ParsedProposalItem(
                     action = ProposalAction.DUPLICATE,
                     targetTask = matchedExisting,
                     patch = TaskPatch(),
-                    timeUncertain = messageTimestampMillis == null && hasTimeHint(clause),
-                    changeSummary = if (messageTimestampMillis == null && hasTimeHint(clause)) {
+                    timeUncertain = messageTimestampMillis == null && MessageTime.hinted(clause),
+                    changeSummary = if (messageTimestampMillis == null && MessageTime.hinted(clause)) {
                         "发送时间未知，请核对原文后手动调整事项时间"
                     } else "内容与当前已确认事项一致，无需重复创建",
                     evidenceQuote = clause,
@@ -304,7 +341,7 @@ class LocalTaskParser(
                     placeKeyword = newPlace,
                     detailAppend = newDetail
                 ),
-                timeUncertain = parsedDeadline == null && hasTimeHint(clause),
+                timeUncertain = parsedDeadline == null && MessageTime.hinted(clause),
                 changeSummary = summaryParts.joinToString("；"),
                 evidenceQuote = clause,
                 sourceApp = sourceApp,
@@ -314,11 +351,6 @@ class LocalTaskParser(
         }
 
         // 未命中旧事项 -> 创建新事项
-        val category = when {
-            clause.contains("作业") || clause.contains("报告") -> TaskCategory.STUDY
-            clause.contains("教室") || clause.contains("实验") || clause.contains("调课") -> TaskCategory.CLASS_VENUE
-            else -> TaskCategory.LIFE
-        }
         val title = inferEventTitle(clause, parsedPlace)
         return ParsedProposalItem(
             action = ProposalAction.CREATE,
@@ -339,12 +371,19 @@ class LocalTaskParser(
 
     private fun extractTargetPlaceAfterChange(clause: String): String? {
         val target = PLACE_CHANGE.find(clause)?.groupValues?.get(1)?.trimStart() ?: return null
-        if (TIME_PREFIX.containsMatchIn(target) || CLOCK.find(target)?.range?.first == 0) return null
+        if (MessageTime.hinted(target)) return null
         return PLACE_TOKEN.find(target)?.value?.trimEnd('上', '下', '中', '里', '的')
     }
 
-    private fun hasTimeHint(clause: String): Boolean =
-        CLOCK.containsMatchIn(clause) || TIME_PREFIX.containsMatchIn(clause.substringAfter("到"))
+    fun selectCandidate(item: ParsedProposalItem, task: TaskEntity, places: List<PlaceEntity>): ParsedProposalItem {
+        require(task in item.candidates)
+        val result = if (task.category == TaskCategory.DELIVERY) {
+            parseDeliveryClause(item.evidenceQuote, item.sourceApp, item.sourceTimestampMillis, listOf(task), places, item.maskedPreview)
+        } else {
+            parseCampusEventClause(item.evidenceQuote, item.sourceApp, item.sourceTimestampMillis, listOf(task), places, item.maskedPreview, task)
+        }
+        return result.copy(sourceType = item.sourceType)
+    }
 
     private fun matchKnownPlace(clause: String, places: List<PlaceEntity>): String? {
         for (p in places) {
@@ -375,64 +414,14 @@ class LocalTaskParser(
         }
     }
 
-    /**
-     * 相对时间解析：严格以原消息时间戳 messageTimestampMillis 为基准，
-     * 仅在明确出现具体时刻（如 14:30、下午4点、晚10点）时生成时间戳；
-     * 若只说“明天上午”无具体钟点，则返回 null，交由本地保留旧时间或请用户核对。
-     */
-    private fun parseRelativeTime(clause: String, baseMillis: Long): Long? {
-        val hourMatch = CLOCK.find(clause) ?: return null
-        val (period, rawHour, colonMinutes, pointMinutes) = hourMatch.destructured
-        var hour = parseClockNumber(rawHour) ?: return null
-        val rawMinutes = colonMinutes.ifEmpty { pointMinutes }
-        val minute = when (rawMinutes) {
-            "" -> 0
-            "半" -> 30
-            else -> parseClockNumber(rawMinutes) ?: return null
-        }
-
-        if ((period == "下午" || period == "晚上" || period == "晚") && hour in 1..11) {
-            hour += 12
-        }
-        if (hour !in 0..23 || minute !in 0..59) return null
-
-        val cal = Calendar.getInstance().apply { timeInMillis = baseMillis }
-        when {
-            clause.contains("后天") -> cal.add(Calendar.DAY_OF_YEAR, 2)
-            clause.contains("明天") || clause.contains("明晚") || clause.contains("明早") -> cal.add(Calendar.DAY_OF_YEAR, 1)
-        }
-        cal.set(Calendar.HOUR_OF_DAY, hour)
-        cal.set(Calendar.MINUTE, minute)
-        cal.set(Calendar.SECOND, 0)
-        cal.set(Calendar.MILLISECOND, 0)
-        return cal.timeInMillis
-    }
-
-    private fun parseClockNumber(value: String): Int? {
-        value.toIntOrNull()?.let { return it }
-        val digits = "零一二三四五六七八九"
-        val normalized = value.replace('两', '二').replace('〇', '零')
-        if (normalized.length == 1 && normalized != "十") return digits.indexOf(normalized).takeIf { it >= 0 }
-        val tens = normalized.substringBefore('十', "无")
-        val ones = normalized.substringAfter('十', "无")
-        if (tens.length > 1 || ones.length > 1) return null
-        val tensValue = if (tens.isEmpty()) 1 else digits.indexOf(tens)
-        val onesValue = if (ones.isEmpty()) 0 else digits.indexOf(ones)
-        return if (tensValue < 0 || onesValue < 0) null else tensValue * 10 + onesValue
-    }
-
     companion object {
         private val DELIVERY_HINT = Regex("""取件码|菜鸟|丰巢|驿站|快递|包裹|滞留""")
         private val BILL_HINT = Regex("""自动续费|连续包月|即将扣费|会员到期|账单提醒""")
-        private val CAMPUS_EVENT_HINT = Regex("""实验|教室|调课|体测|面试|答辩|班会|宣讲会|作业|报告|图书馆|打印""")
+        private val CAMPUS_EVENT_HINT = Regex("""停课|课程|实验|教室|调课|体测|面试|答辩|班会|宣讲会|作业|报告|图书馆|打印""")
         private val CHANGE_WORDS = Regex("""改到|调到|改为|换到|延期|宽限|顺延|取消|转放|改放|新增|补交""")
         private val PLACE_CHANGE = Regex("""(?:改到|调到|改为|换到|移至|改至|放至|放到)(.+)""")
         private val PLACE_TOKEN = Regex("""^[A-Za-z0-9\u4e00-\u9fa5]{2,12}""")
-        private val TIME_PREFIX = Regex("""^(?:今天|明天|明早|明晚|后天|今晚|上午|下午|早上|中午|晚上|凌晨|下?周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}[月日号]|\d{4}[-/年])""")
-        private const val CLOCK_NUMBER = """(?:\d{1,2}|[零〇一二两三四五六七八九十]{1,3})"""
-        private val CLOCK = Regex(
-            """(?<![A-Za-z0-9])(?:(上午|早上|中午|下午|晚上|晚))?\s*($CLOCK_NUMBER)\s*(?:[:：]\s*($CLOCK_NUMBER)|[点时]\s*(半|$CLOCK_NUMBER(?=分|[^\d一二三四五六七八九十]|$))?\s*分?)"""
-        )
-        private val PICKUP_CODE_EXTRACT = Regex("""(取件码[为是：:\s]*|凭\s*)([A-Za-z0-9]{1,3}-[A-Za-z0-9]{1,3}-[A-Za-z0-9]{2,5}|\d{6,8})""")
+        private val GENERIC = setOf("作业", "报告", "实验", "面试", "课程", "答辩", "宣讲会")
+        private val EVENTS = GENERIC + setOf("班会", "体测")
     }
 }

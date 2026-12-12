@@ -137,6 +137,11 @@ data class FourFieldNotificationInput(
     val messageTimestampMillis: Long? = null
 )
 
+internal fun FourFieldNotificationInput.splitMessages(messagesWithTimes: List<Pair<String, Long>>): List<FourFieldNotificationInput> =
+    messagesWithTimes.map { (body, timestamp) ->
+        copy(messages = listOf(body), messageTimestampMillis = timestamp.takeIf { it in 1..postTimeMillis })
+    }.ifEmpty { listOf(this) }
+
 enum class ExtractionOutcome {
     /** 拿到完整可用正文，可直接送入 L1/L2 脱敏解析 */
     COMPLETE_BODY,

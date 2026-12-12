@@ -159,7 +159,7 @@ class RouteDetourEngine {
             findGreedyOrder(start, paired, orderMatrix)
         }
 
-        return evaluateOrder(start, ordered, destination, startMinuteOfDay, directMetric, walkMatrix)
+        return evaluateOrder(start, ordered, destination, startMinuteOfDay, nowMillis, directMetric, walkMatrix)
     }
 
     private fun resolveLeg(
@@ -285,6 +285,7 @@ class RouteDetourEngine {
         order: List<Pair<TaskEntity, PlaceEntity>>,
         destination: PlaceEntity?,
         startMinuteOfDay: Int,
+        nowMillis: Long,
         directMetric: WalkLegMetrics?,
         walkMatrix: Map<String, WalkLegMetrics>
     ): RoutePlanResult {
@@ -322,6 +323,13 @@ class RouteDetourEngine {
                     left <= 25 -> {
                         warning = "距 ${closeH}:00 关门仅剩约 ${left} 分钟，建议优先"
                     }
+                }
+            }
+            task.deadlineMillis?.let { deadline ->
+                val late = nowMillis + elapsedMin * 60_000L - deadline
+                if (late > 0) {
+                    allFeasible = false
+                    warning = listOfNotNull(warning, "预计迟到 ${(late + 59_999L) / 60_000L} 分钟").joinToString(" · ")
                 }
             }
 

@@ -115,6 +115,8 @@ import com.geomind.app.engine.NotificationWhitelistConfig
 import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
+import com.geomind.app.engine.TaskUpdateEngine
+import com.geomind.app.engine.deadlineGroup
 import com.geomind.app.engine.RouteDistanceSource
 import com.geomind.app.engine.RoutePlanResult
 import com.geomind.app.engine.TaskAppGroupClassifier
@@ -520,6 +522,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
             remainingCount = proposals.size,
             saving = isConfirming,
             formatTime = viewModel::formatTime,
+            onSelect = { viewModel.selectCandidate(currentProposal, it) },
             onConfirm = { chosenRemindMillis, hasExplicitChoice ->
                 viewModel.confirmProposal(
                     proposal = currentProposal,
@@ -621,9 +624,17 @@ private fun TaskListScreen(
     val activeTasks = remember(tasks) { tasks.filter { !it.isCompleted } }
     val activeCount = activeTasks.size
     val resolvedCount = tasks.count { it.isCompleted }
-    val filtered = remember(tasks, selectedFilter) {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000)
+            now = System.currentTimeMillis()
+        }
+    }
+    val filtered = remember(tasks, selectedFilter, now) {
         when (selectedFilter) {
-            "URGENT" -> tasks.filter { !it.isCompleted && it.deadlineMillis != null }
+            "DATED" -> activeTasks.filter { it.deadlineMillis != null }
+            "OVERDUE", "URGENT", "WEEK", "FUTURE" -> activeTasks.filter { deadlineGroup(it.deadlineMillis, now) == selectedFilter }
             "PLACE" -> tasks.filter { !it.isCompleted && it.placeKeyword != null }
             "DONE" -> tasks.filter { it.isCompleted }
             else -> tasks.filter { !it.isCompleted }
@@ -732,7 +743,11 @@ private fun TaskListScreen(
                 listOf(
                     "ACTIVE" to "待办中 ($activeCount)",
                     "APP_GROUP" to "按 App 分组",
-                    "URGENT" to "有截止时间",
+                    "DATED" to "有截止时间",
+                    "OVERDUE" to "已逾期",
+                    "URGENT" to "24 小时内",
+                    "WEEK" to "1 至 7 天",
+                    "FUTURE" to "7 天后",
                     "PLACE" to "带顺路地点",
                     "DONE" to "📂 已解决 ($resolvedCount)"
                 ).forEach { (key, label) ->
@@ -1023,7 +1038,7 @@ private fun GeoRouteScreen(
                         val destName = routePlan.destination?.name ?: "下一站"
                         val prefix = if (isRoadNet) "多绕行约" else "估算多绕行约"
                         Text(
-                            text = "相对直接去「$destName」$prefix $detour 分钟 · ${if (routePlan.isAllFeasible) "时间充裕 ✓" else "部分地点接近闭馆 ⚠"}",
+                            text = "相对直接去「$destName」$prefix $detour 分钟 · ${if (routePlan.isAllFeasible) "时间充裕 ✓" else "预计迟到或已闭馆 ⚠"}",
                             color = if (routePlan.isAllFeasible) Color(0xFF34D399) else Color(0xFFFBBF24),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
@@ -1557,7 +1572,7 @@ private fun AddOrParseDialog(
     var modeTab by remember { mutableIntStateOf(0) }
     var title by remember { mutableStateOf("") }
     var detail by remember { mutableStateOf("") }
-    var selectedPlaceId by remember { mutableStateOf(places.firstOrNull()?.id) }
+    var selectedPlaceId by remember { mutableStateOf<Long?>(null) }
     var customPlaceKeyword by remember { mutableStateOf("") }
     var deadlineHours by remember { mutableStateOf("") }
     // 默认不设闹钟，用户点击按钮通过月历+双滚轮自选时间
@@ -1579,7 +1594,8 @@ private fun AddOrParseDialog(
         text = {
             if (modeTab == 0) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("事项标题") }, singleLine = true)
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("事项标题") }, singleLine = true,
+                        isError = title.isBlank(), supportingText = { if (title.isBlank()) Text("请填写事项标题") })
                     OutlinedTextField(value = detail, onValueChange = { detail = it }, label = { Text("备注（取件码/必带物品）") })
                     OutlinedTextField(
                         value = deadlineHours,
@@ -1667,7 +1683,7 @@ private fun AddOrParseDialog(
             }
         },
         confirmButton = {
-            Button(onClick = {
+            Button(enabled = if (modeTab == 0) title.isNotBlank() else inputText.isNotBlank(), onClick = {
                 if (modeTab == 0) {
                     onAddManual(
                         title,
@@ -1729,7 +1745,8 @@ private fun EditTaskDialog(
         title = { Text("编辑事项（当前 v${task.version}）", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("事项标题") }, singleLine = true)
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("事项标题") }, singleLine = true,
+                        isError = title.isBlank(), supportingText = { if (title.isBlank()) Text("请填写事项标题") })
                 OutlinedTextField(value = detail, onValueChange = { detail = it }, label = { Text("备注/必带物品") })
                 OutlinedTextField(
                     value = placeKeyword,
@@ -1762,7 +1779,7 @@ private fun EditTaskDialog(
             }
         },
         confirmButton = {
-            Button(onClick = {
+            Button(enabled = title.isNotBlank(), onClick = {
                 onSave(
                     title,
                     detail,
@@ -1851,13 +1868,16 @@ private fun ProposalDiffConfirmDialog(
     remainingCount: Int,
     saving: Boolean,
     formatTime: (Long?) -> String,
+    onSelect: (TaskEntity) -> Unit,
     onConfirm: (Long?, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     // CREATE 默认不设闹钟；UPDATE 默认沿用原事项闹钟状态（原无则无）
     var chosenRemindAtMillis by remember(proposal) {
         mutableStateOf(
-            if (proposal.action == ProposalAction.UPDATE) proposal.targetTask?.remindAtMillis else null
+            if (proposal.action == ProposalAction.UPDATE) proposal.targetTask?.let {
+                TaskUpdateEngine.previewReminder(it, proposal.patch, System.currentTimeMillis())
+            } else null
         )
     }
     var hasExplicitChoice by remember(proposal) { mutableStateOf(false) }
@@ -1866,6 +1886,8 @@ private fun ProposalDiffConfirmDialog(
     val badgeTitle = when (proposal.action) {
         ProposalAction.CREATE -> "✨ 发现新事项（共 $remainingCount 条待核对）"
         ProposalAction.UPDATE -> "🔄 检测到原事项变更（确认后自动撤旧闹钟）"
+        ProposalAction.CANCEL -> "取消事项"
+        ProposalAction.NEEDS_REVIEW -> "请人工核对"
         ProposalAction.DUPLICATE -> "♻ 跨来源重复通知（建议合并去重）"
         ProposalAction.STALE_SOURCE -> "🛡 拦截过时旧消息（防倒覆盖保护）"
         ProposalAction.IGNORE -> "忽略"
@@ -1941,6 +1963,16 @@ private fun ProposalDiffConfirmDialog(
                     )
                 } else {
                     Text(proposal.changeSummary ?: "", fontSize = 13.sp, color = Color(0xFF334155))
+                    proposal.candidates.forEach { task ->
+                        TextButton(enabled = !saving, onClick = { onSelect(task) }) {
+                            Text("${task.title} · ${task.placeKeyword.orEmpty()} · ${formatTime(task.deadlineMillis)} · ${task.detail.take(40)}")
+                        }
+                    }
+                }
+                if (proposal.patch.deadlineMillis?.let { it <= System.currentTimeMillis() } == true) {
+                    Text("解析出的时间已过，请核对后再确认。", color = BrandRed)
+                } else if (proposal.action == ProposalAction.UPDATE && proposal.timeUncertain) {
+                    Text("时间不确定，请对照原文核对。", color = BrandAmber)
                 }
 
                 HorizontalDivider()
@@ -1955,10 +1987,13 @@ private fun ProposalDiffConfirmDialog(
             }
         },
         confirmButton = {
-            Button(enabled = !saving, onClick = { onConfirm(chosenRemindAtMillis, hasExplicitChoice) }) {
+            Button(enabled = !saving, onClick = { onConfirm(chosenRemindAtMillis, hasExplicitChoice || proposal.action == ProposalAction.UPDATE) }) {
                 Text(
                     if (saving) "正在保存…" else when (proposal.action) {
                         ProposalAction.UPDATE -> if (chosenRemindAtMillis != null) "确认更新并重挂闹钟" else "确认更新"
+                        ProposalAction.CANCEL -> "确认取消并撤销提醒"
+                        ProposalAction.NEEDS_REVIEW -> "暂不修改"
+                        ProposalAction.DUPLICATE -> "知道了，保留原事项"
                         ProposalAction.STALE_SOURCE -> "知道了（保留新安排）"
                         else -> if (chosenRemindAtMillis != null) "确认写入并设闹钟" else "确认写入清单"
                     }

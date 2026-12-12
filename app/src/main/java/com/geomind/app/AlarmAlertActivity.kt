@@ -59,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import com.geomind.app.engine.ScheduledReminderPayload
+import com.geomind.app.engine.ReminderDeliveryGuard
+import com.geomind.app.engine.ReminderDeliveryDecision
 import com.geomind.app.service.TaskReminderScheduler
 import com.geomind.app.ui.theme.BrandBlue
 import com.geomind.app.ui.theme.BrandGreen
@@ -83,6 +85,7 @@ class AlarmAlertActivity : ComponentActivity() {
     private var vibrator: Vibrator? = null
     private var alarmPayload: ScheduledReminderPayload? = null
     private var notificationId: Int = -1
+    private var validation: kotlinx.coroutines.Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -114,11 +117,27 @@ class AlarmAlertActivity : ComponentActivity() {
             finish()
             return
         }
-        if (alarmPayload == payload) return
+        validation?.cancel()
         stopAlarmRingAndVibrate(cancelNotification = false)
         alarmPayload = payload
         notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
-        startAlarmRingAndVibrate()
+        validation = lifecycleScope.launch {
+            val task = try {
+                (application as GeoMindApplication).database.taskDao().getById(payload.taskId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (isFinishing || isDestroyed || alarmPayload != payload) return@launch
+            if (ReminderDeliveryGuard.evaluate(payload, task) is ReminderDeliveryDecision.Deliver) {
+                startAlarmRingAndVibrate()
+            } else {
+                // 同一任务的新通知可复用此 ID，旧页面退出时不能将其清除。
+                notificationId = -1
+                finish()
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -214,6 +233,7 @@ class AlarmAlertActivity : ComponentActivity() {
 
     private fun applyReminderAction(snooze: Boolean) {
         val payload = alarmPayload ?: return
+        validation?.cancel()
         stopAlarmRingAndVibrate()
         lifecycleScope.launch {
             try {

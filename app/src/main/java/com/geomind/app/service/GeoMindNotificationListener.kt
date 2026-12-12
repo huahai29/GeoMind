@@ -12,6 +12,7 @@ import com.geomind.app.engine.FourFieldNotificationInput
 import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.MonitoredAppCatalog
 import com.geomind.app.engine.NotificationFourFieldExtractor
+import com.geomind.app.engine.splitMessages
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -68,7 +69,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
 
         val notification = sbn.notification ?: return
         val startNs = System.nanoTime()
-        val input = try {
+        val inputs = try {
             readNotificationInput(notification, pkg, sbn.postTime)
         } catch (e: RuntimeException) {
             // Do not log notification content or exception messages from the sender.
@@ -76,7 +77,16 @@ class GeoMindNotificationListener : NotificationListenerService() {
             null
         } ?: return
 
+        inputs.forEach { input ->
+            processMessage(input, notification, generation, startNs)
+        }
+    }
+
+    private fun processMessage(input: FourFieldNotificationInput, notification: Notification, generation: Long, startNs: Long) {
+        val pkg = input.packageName
+        val config = NotificationCaptureStore.config.value
         val extracted = NotificationFourFieldExtractor.extract(input, config) ?: return
+        val fingerprint = "$pkg|${input.messageTimestampMillis}"
         val sourceMetricName = MonitoredAppCatalog.findByPackage(pkg, config.dynamicDefaultSmsPackage)
             ?.displayName?.substringBefore("（") ?: pkg
 
@@ -93,7 +103,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
             }
 
             ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION -> {
-                if (isRapidDuplicate(pkg, extracted.mergedText)) return
+                if (isRapidDuplicate(fingerprint, extracted.mergedText)) return
                 NotificationCaptureStore.recordMetric(
                     sourceName = sourceMetricName,
                     isTruncated = true
@@ -105,14 +115,14 @@ class GeoMindNotificationListener : NotificationListenerService() {
                         packageName = pkg,
                         snippet = extracted.mergedText.take(120),
                         contentIntent = notification.contentIntent,
-                        receivedAtMillis = sbn.postTime
+                        receivedAtMillis = input.postTimeMillis
                     )
                 )
                 return
             }
 
             ExtractionOutcome.COMPLETE_BODY -> {
-                if (isRapidDuplicate(pkg, extracted.mergedText)) return
+                if (isRapidDuplicate(fingerprint, extracted.mergedText)) return
                 val appContext = applicationContext
                 serviceScope.launch {
                     try {
@@ -157,7 +167,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
         notification: Notification,
         packageName: String,
         postTimeMillis: Long
-    ): FourFieldNotificationInput? {
+    ): List<FourFieldNotificationInput>? {
         val extras = notification.extras ?: return null
 
         // 四字段全量提取
@@ -178,17 +188,11 @@ class GeoMindNotificationListener : NotificationListenerService() {
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
 
-        return FourFieldNotificationInput(
-            packageName = packageName,
-            title = title,
-            text = text,
-            bigText = bigText,
-            textLines = textLines,
-            messages = messageList,
-            postTimeMillis = postTimeMillis,
-            messageTimestampMillis = messages.map { it.timestamp }.distinct().singleOrNull()
-                ?.takeIf { it > 0 && it <= postTimeMillis }
+        val base = FourFieldNotificationInput(
+            packageName = packageName, title = title, text = text, bigText = bigText,
+            textLines = textLines, postTimeMillis = postTimeMillis
         )
+        return base.splitMessages(messageList.zip(messages.map { it.timestamp }))
     }
 
     private fun isRapidDuplicate(pkg: String, body: String): Boolean {
