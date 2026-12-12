@@ -140,7 +140,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GeoMindApp(viewModel: GeoMindViewModel) {
+fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: (Boolean) -> Unit) {
     val tasks by viewModel.tasks.collectAsState()
     val places by viewModel.places.collectAsState()
     val revisions by viewModel.recentRevisions.collectAsState()
@@ -390,6 +390,8 @@ fun GeoMindApp(viewModel: GeoMindViewModel) {
                 )
 
                 else -> PrivacyCenterScreen(
+                    lockEnabled = lockEnabled,
+                    onChangeLock = onChangeLock,
                     whitelistConfig = whitelistConfig,
                     notificationMetrics = notificationMetrics,
                     logs = logs,
@@ -1281,6 +1283,8 @@ private fun GeoRouteScreen(
 
 @Composable
 private fun PrivacyCenterScreen(
+    lockEnabled: Boolean,
+    onChangeLock: (Boolean) -> Unit,
     whitelistConfig: NotificationWhitelistConfig,
     notificationMetrics: List<NotificationSourceMetrics>,
     logs: List<CaptureLogEntity>,
@@ -1353,12 +1357,33 @@ private fun PrivacyCenterScreen(
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("数据诚实与隐私边界声明", fontWeight = FontWeight.Bold, color = Color(0xFF065F46), fontSize = 14.sp)
+                    Text("数据存储与联网范围", fontWeight = FontWeight.Bold, color = Color(0xFF065F46), fontSize = 14.sp)
                     Text(
-                        text = "• 所有事项清单、常用地点与历史记录均保存在手机本地数据库；\n• 未勾选的 App 在监听代码第一行直接 return 零捕获；严禁无障碍扫屏；\n• 启用 DeepSeek L2 时仅对脱敏占位后的短文本外发，绝不上传原始截屏及手机号/取件码。",
+                        text = "事项、地点、变更历史和审计日志保存在本机。已确认事项可能保留原文和取件码，数据库未单独加密。\n\n仅解析已允许来源的通知。截图识别和事项提取在本机完成，待确认内容暂存在内存中。\n\n授权高德后，地图、定位和路网查询会联网，可能发送位置及路线坐标。",
                         fontSize = 12.sp,
                         color = Color(0xFF047857)
                     )
+                }
+            }
+        }
+
+        item {
+            var hidden by remember(lockEnabled) { mutableStateOf(com.geomind.app.PrivacySettings.hidden(context)) }
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("隐私保护", fontWeight = FontWeight.Bold)
+                    ToggleRow("应用锁", lockEnabled, onChangeLock)
+                    Text("开启后，进入知途或从后台返回时需要系统身份验证。主界面禁止截屏和录屏。闹钟仍会正常触发。", fontSize = 12.sp)
+                    HorizontalDivider()
+                    if (lockEnabled) {
+                        Text("应用锁已强制隐藏新通知中的事项详情", fontSize = 13.sp)
+                    } else {
+                        ToggleRow("隐藏新通知中的事项详情", hidden) {
+                            com.geomind.app.PrivacySettings.setHidden(context, it)
+                            hidden = it
+                        }
+                    }
+                    Text("适用于之后发出的闹钟和顺路提醒。已发出的通知请手动清除。", fontSize = 12.sp)
                 }
             }
         }

@@ -22,6 +22,8 @@ import com.geomind.app.engine.AlarmGateway
 import com.geomind.app.engine.AlarmRescheduleCoordinator
 import com.geomind.app.engine.ReminderDeliveryDecision
 import com.geomind.app.engine.ReminderDeliveryGuard
+import com.geomind.app.PrivacySettings
+import com.geomind.app.ReminderText
 import com.geomind.app.engine.RescheduleReport
 import com.geomind.app.engine.ScheduledReminderPayload
 import com.geomind.app.engine.TaskUpdateEngine
@@ -208,10 +210,8 @@ object TaskReminderScheduler {
         ensureChannels(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val detourHint = detourMinutes?.let { "（估算顺路仅多走约 ${it} 分钟）" } ?: ""
-        val contentLines = tasksAtPlace.joinToString("\n") { t ->
-            val extra = t.detail.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
-            "• ${t.title}$extra"
-        }
+        val content = ReminderText.detour(PrivacySettings.hidden(context), placeName, tasksAtPlace, detourHint)
+        val publicText = ReminderText.detour(true, placeName, tasksAtPlace, detourHint)
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -225,9 +225,14 @@ object TaskReminderScheduler {
 
         val notification = NotificationCompat.Builder(context, CHANNEL_DETOUR)
             .setSmallIcon(android.R.drawable.ic_dialog_map)
-            .setContentTitle("顺路提醒：$placeName 有 ${tasksAtPlace.size} 件事可顺手办$detourHint")
-            .setContentText(tasksAtPlace.firstOrNull()?.let { "${it.title} ${it.detail}" } ?: "")
-            .setStyle(NotificationCompat.BigTextStyle().bigText(contentLines))
+            .setContentTitle(content.title)
+            .setContentText(content.body)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(NotificationCompat.Builder(context, CHANNEL_DETOUR)
+                .setSmallIcon(android.R.drawable.ic_dialog_map)
+                .setContentTitle(publicText.title)
+                .setContentText(publicText.body).build())
+            .setStyle(NotificationCompat.BigTextStyle().bigText(content.expanded))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(contentPi)
@@ -371,11 +376,12 @@ class TaskReminderReceiver : BroadcastReceiver() {
                         .setContentText("有事项提醒")
                         .build()
 
+                    val content = ReminderText.alarm(PrivacySettings.hidden(appContext), decision.title, decision.detail)
                     val notification = NotificationCompat.Builder(appContext, TaskReminderScheduler.CHANNEL_REMINDER)
                         .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                        .setContentTitle("⏰ ${decision.title.removePrefix("防漏提醒：")}")
-                        .setContentText(decision.detail)
-                        .setStyle(NotificationCompat.BigTextStyle().bigText(decision.detail))
+                        .setContentTitle(content.title)
+                        .setContentText(content.body)
+                        .setStyle(NotificationCompat.BigTextStyle().bigText(content.expanded))
                         .setCategory(NotificationCompat.CATEGORY_ALARM)
                         .setPriority(NotificationCompat.PRIORITY_MAX)
                         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)

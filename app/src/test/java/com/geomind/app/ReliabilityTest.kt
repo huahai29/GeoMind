@@ -7,6 +7,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReliabilityTest {
+    @Test fun privacyLockOverridesNotificationPreferences() {
+        assertTrue(PrivacySettings.hideDetails(false))
+        assertTrue(PrivacySettings.hideDetails(true, false))
+        assertFalse(PrivacySettings.hideDetails(false, false))
+    }
+
+    @Test fun hidingDetailsAlsoProtectsExpandedNotifications() {
+        val task = TaskEntity(title = "私人包裹", detail = "取件码 729145")
+        val alarm = ReminderText.alarm(true, task.title, task.detail)
+        val route = ReminderText.detour(true, "宿舍楼下", listOf(task), "路线细节")
+        for (content in listOf(alarm, route)) {
+            for (text in listOf(content.title, content.body, content.expanded)) {
+                assertFalse(listOf("私人包裹", "729145", "宿舍楼下", "路线细节").any { it in text })
+            }
+        }
+        assertTrue(ReminderText.detour(false, "驿站", listOf(task), "").expanded.contains("729145"))
+        assertEquals(task.detail, ReminderText.alarm(false, task.title, task.detail).body)
+    }
+
     @Test fun undoHasNewIdentityAndNeverRestoresStaleAlarm() {
         val task = TaskEntity(1, "会议", remindAtMillis = 5000L, alarmRequestCode = 9)
         val original = ScheduledReminderPayload(1, 1, 5000, 9)

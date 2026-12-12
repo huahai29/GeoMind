@@ -1,6 +1,11 @@
 package com.geomind.app
 
 import android.content.Intent
+import android.app.KeyguardManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.Build
+import android.os.CancellationSignal
+import android.view.WindowManager
 import android.net.Uri
 import android.os.BadParcelableException
 import android.os.Bundle
@@ -9,6 +14,15 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.core.content.IntentCompat
 import com.geomind.app.ui.GeoMindApp
 import com.geomind.app.ui.theme.GeoMindTheme
@@ -17,14 +31,51 @@ import com.geomind.app.viewmodel.GeoMindViewModel
 class MainActivity : ComponentActivity() {
 
     private val viewModel: GeoMindViewModel by viewModels()
+    private var lockEnabled by mutableStateOf(false)
+    private var needsUnlock by mutableStateOf(false)
+    private var authSignal: CancellationSignal? = null
+    private var afterAuth: (() -> Unit)? = null
+    private var waitingShare: Intent? = null
+    private val verifyPin = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        finishAuth(it.resultCode == RESULT_OK)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) handleIncomingShare(intent)
+        lockEnabled = PrivacySettings.locked(this)
+        needsUnlock = lockEnabled
+        if (lockEnabled) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (savedInstanceState == null || savedInstanceState.getBoolean("waitingShare")) receiveShare(intent)
 
         setContent {
             GeoMindTheme {
-                GeoMindApp(viewModel = viewModel)
+                val holder = rememberSaveableStateHolder()
+                if (needsUnlock) {
+                    Surface(Modifier.fillMaxSize()) {
+                        Column(
+                            modifier = Modifier.padding(28.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("知途已锁定", style = MaterialTheme.typography.headlineMedium)
+                            Spacer(Modifier.height(12.dp))
+                            Text("请使用系统身份验证查看事项")
+                            Spacer(Modifier.height(24.dp))
+                            Button(onClick = {
+                                authenticate {
+                                    needsUnlock = false
+                                    val pending = waitingShare
+                                    waitingShare = null
+                                    handleIncomingShare(pending)
+                                }
+                            }) { Text("解锁知途") }
+                        }
+                    }
+                } else {
+                    holder.SaveableStateProvider("home") {
+                        GeoMindApp(viewModel, lockEnabled, ::changeLock)
+                    }
+                }
             }
         }
     }
@@ -32,7 +83,96 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingShare(intent)
+        receiveShare(intent)
+    }
+
+    private fun receiveShare(incoming: Intent?) {
+        if (incoming?.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) return
+        if (needsUnlock) waitingShare = incoming else handleIncomingShare(incoming)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("waitingShare", waitingShare != null)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // 用户可能在另一个分享入口开启了应用锁。
+        val enabled = PrivacySettings.locked(this)
+        if (enabled != lockEnabled) {
+            lockEnabled = enabled
+            needsUnlock = enabled
+            if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    override fun onStop() {
+        if (lockEnabled && !isChangingConfigurations) needsUnlock = true
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        afterAuth = null
+        authSignal?.cancel()
+        super.onDestroy()
+    }
+
+    private fun changeLock(enabled: Boolean) {
+        authenticate {
+            PrivacySettings.setLock(this, enabled)
+            lockEnabled = enabled
+            needsUnlock = false
+            if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    private fun finishAuth(success: Boolean) {
+        val action = afterAuth
+        afterAuth = null
+        authSignal = null
+        if (success && !isDestroyed && !isFinishing && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            action?.invoke()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun authenticate(success: () -> Unit) {
+        if (afterAuth != null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (keyguard?.isDeviceSecure != true) {
+            Toast.makeText(this, "请先在系统设置中设置锁屏密码", Toast.LENGTH_LONG).show()
+            return
+        }
+        afterAuth = success
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                val signal = CancellationSignal()
+                authSignal = signal
+                BiometricPrompt.Builder(this)
+                    .setTitle("知途身份验证")
+                    .setAllowedAuthenticators(
+                        android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                            android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    ).build().authenticate(signal, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                            if (authSignal === signal && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) finishAuth(true)
+                            else if (authSignal === signal) finishAuth(false)
+                        }
+
+                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                            if (authSignal === signal) finishAuth(false)
+                        }
+                    })
+            } else {
+                verifyPin.launch(requireNotNull(keyguard.createConfirmDeviceCredentialIntent("知途身份验证", null)))
+            }
+        } catch (_: RuntimeException) {
+            finishAuth(false)
+            Toast.makeText(this, "无法启动系统验证，请检查锁屏设置", Toast.LENGTH_LONG).show()
+        }
     }
 
     /**
