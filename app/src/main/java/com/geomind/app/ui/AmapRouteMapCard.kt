@@ -362,10 +362,20 @@ fun AmapPlacePickerDialog(
     var placeName by remember(initialPlaceName) { mutableStateOf(initialPlaceName) }
     var closeHourText by remember { mutableStateOf("22") }
     var isCommonDest by remember { mutableStateOf(false) }
-    var latInput by remember(initialCenter) { mutableStateOf(initialCenter.latitude.toString()) }
-    var lngInput by remember(initialCenter) { mutableStateOf(initialCenter.longitude.toString()) }
+    var latInput by rememberSaveable { mutableStateOf(initialCenter.latitude.toString()) }
+    var lngInput by rememberSaveable { mutableStateOf(initialCenter.longitude.toString()) }
+    var hasPickedPoint by rememberSaveable { mutableStateOf(false) }
+    var showManualCoordinates by rememberSaveable { mutableStateOf(false) }
+    var centerUnavailable by remember { mutableStateOf(false) }
     val latitude = latInput.toDoubleOrNull()?.takeIf { it in -90.0..90.0 }
     val longitude = lngInput.toDoubleOrNull()?.takeIf { it in -180.0..180.0 }
+    val coordinatesChanged = latitude != initialCenter.latitude || longitude != initialCenter.longitude
+    val selectPoint: (LatLng) -> Unit = { point ->
+        latInput = point.latitude.toString()
+        lngInput = point.longitude.toString()
+        hasPickedPoint = true
+        centerUnavailable = false
+    }
 
     var mapFailed by remember(context) { mutableStateOf(false) }
     val mapView = if (BuildConfig.AMAP_API_KEY.isBlank() || mapFailed) {
@@ -387,6 +397,7 @@ fun AmapPlacePickerDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (mapView != null) {
+                    Text("点地图或地点图标选点，也可以拖动后使用地图中心。", fontSize = 12.sp)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -398,13 +409,16 @@ fun AmapPlacePickerDialog(
                                 mapView.apply {
                                     runCatching {
                                         val aMap = checkNotNull(map)
-                                        val center = LatLng(initialCenter.latitude, initialCenter.longitude)
+                                        val center = LatLng(
+                                            latitude ?: initialCenter.latitude,
+                                            longitude ?: initialCenter.longitude
+                                        )
                                         aMap.showBuildings(true)
                                         aMap.showMapText(true)
                                         aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(center, 18f))
-                                        aMap.setOnMapClickListener { latLng ->
-                                            latInput = latLng.latitude.toString()
-                                            lngInput = latLng.longitude.toString()
+                                        aMap.setOnMapClickListener { selectPoint(it) }
+                                        aMap.setOnPOIClickListener { poi ->
+                                            poi.coordinate?.let(selectPoint)
                                         }
                                     }.onFailure {
                                         Log.w("GeoMindMap", "Place picker map unavailable", it)
@@ -438,19 +452,38 @@ fun AmapPlacePickerDialog(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            val target = runCatching { mapView.map?.cameraPosition?.target }.getOrNull()
+                            if (target != null) selectPoint(target) else centerUnavailable = true
+                        }) {
+                            Text("使用地图中心")
+                        }
+                        TextButton(onClick = { showManualCoordinates = !showManualCoordinates }) {
+                            Text(if (showManualCoordinates) "收起坐标" else "手动输入坐标")
+                        }
+                    }
+                    if (centerUnavailable) {
+                        Text("地图中心暂不可用，请稍后重试或手动输入。", fontSize = 12.sp)
+                    }
                 } else {
                     Surface(color = BrandAmberSoft, shape = RoundedCornerShape(10.dp)) {
                         Text(
-                            text = "可手动输入坐标建档",
+                            text = "底图暂不可用，可手动输入 GCJ-02 坐标。",
                             fontSize = 11.sp,
                             color = Color(0xFF78350F),
                             modifier = Modifier.padding(10.dp)
                         )
                     }
+                }
+                if (mapView == null || showManualCoordinates) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
                             value = latInput,
-                            onValueChange = { latInput = it },
+                            onValueChange = {
+                                latInput = it
+                                hasPickedPoint = true
+                            },
                             isError = latitude == null,
                             label = { Text("纬度", fontSize = 11.sp) },
                             singleLine = true,
@@ -458,7 +491,10 @@ fun AmapPlacePickerDialog(
                         )
                         OutlinedTextField(
                             value = lngInput,
-                            onValueChange = { lngInput = it },
+                            onValueChange = {
+                                lngInput = it
+                                hasPickedPoint = true
+                            },
                             isError = longitude == null,
                             label = { Text("经度", fontSize = 11.sp) },
                             singleLine = true,
@@ -469,7 +505,12 @@ fun AmapPlacePickerDialog(
 
                 Text(
                     text = if (latitude != null && longitude != null) {
-                        String.format(Locale.US, "已选坐标(GCJ-02)：%.5f, %.5f", latitude, longitude)
+                        val label = when {
+                            hasPickedPoint && (!editCoordinatesOnly || coordinatesChanged) -> "已选坐标"
+                            editCoordinatesOnly -> "原坐标"
+                            else -> "初始位置"
+                        }
+                        String.format(Locale.US, "%s（GCJ-02） %.5f, %.5f", label, latitude, longitude)
                     } else {
                         "请输入有效的纬度和经度"
                     },
@@ -505,7 +546,8 @@ fun AmapPlacePickerDialog(
         },
         confirmButton = {
             Button(
-                enabled = placeName.isNotBlank() && latitude != null && longitude != null,
+                enabled = placeName.isNotBlank() && latitude != null && longitude != null &&
+                    hasPickedPoint && (!editCoordinatesOnly || coordinatesChanged),
                 onClick = {
                     val closeH = closeHourText.toIntOrNull()?.takeIf { it in 0..23 }
                     onConfirm(
