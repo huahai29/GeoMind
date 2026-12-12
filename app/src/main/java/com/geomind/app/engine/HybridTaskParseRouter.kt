@@ -2,6 +2,7 @@ package com.geomind.app.engine
 
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
+import java.util.concurrent.CancellationException
 
 data class HybridParseResult(
     val proposals: List<ParsedProposalItem>,
@@ -25,7 +26,8 @@ class HybridTaskParseRouter(
         sourceApp: String,
         messageTimestampMillis: Long?,
         activeTasks: List<TaskEntity>,
-        knownPlaces: List<PlaceEntity>
+        knownPlaces: List<PlaceEntity>,
+        allowCloud: () -> Boolean = { true }
     ): HybridParseResult {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) {
@@ -46,20 +48,34 @@ class HybridTaskParseRouter(
         }
 
         // 复杂口语/多事项/疑似变更 -> 尝试走全请求脱敏 L2 DeepSeek
-        if (l2Parser != null) {
+        if (l2Parser != null && allowCloud()) {
             return try {
                 val l2Proposals = l2Parser.parse(
                     rawText = trimmed,
                     sourceApp = sourceApp,
                     messageTimestampMillis = messageTimestampMillis,
-                    activeTasks = activeTasks
+                    activeTasks = activeTasks,
+                    allowRequest = allowCloud
                 )
-                HybridParseResult(l2Proposals, DeepSeekL2Parser.ROUTE_LAYER_L2)
+                // 本地对应关系、时间待核对和取消范围优先，仅用云端补全遗漏的原文片段。
+                val additions = l2Proposals.filter { item ->
+                    val quote = item.evidenceQuote.trim()
+                    quote.isNotEmpty() && quote in trimmed && item.action == ProposalAction.CREATE &&
+                        localProposals.none { local ->
+                            val localQuote = local.evidenceQuote.trim()
+                            localQuote.isNotEmpty() && (quote in localQuote || localQuote in quote)
+                        }
+                }
+                val combined = (localProposals + additions).distinctProposals()
+                HybridParseResult(combined, if (combined.any { it.routeLayer == DeepSeekL2Parser.ROUTE_LAYER_L2 })
+                    DeepSeekL2Parser.ROUTE_LAYER_L2 else ROUTE_LAYER_L1)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 HybridParseResult(
                     proposals = localProposals,
                     routeLayer = ROUTE_LAYER_L1,
-                    fallbackReason = e.message ?: "L2 网络不可用，已自动降级为 L1 本地解析"
+                    fallbackReason = "云解析不可用，已使用本地解析"
                 )
             }
         }
@@ -72,7 +88,7 @@ class HybridTaskParseRouter(
 
     internal fun shouldStayOnL1(rawText: String, localProposals: List<ParsedProposalItem>): Boolean {
         if (localProposals.size != 1) return false
-        if (MULTI_CLAUSE_SPLITTER.containsMatchIn(rawText)) return false
+        if (CampusNotice.clauses(rawText).size != 1) return false
         val only = localProposals.first()
         // 标准新建快递取件码 / 自动续费预警（不涉及变更/去重/复杂校园语境）直接走 L1 离线
         return only.action == ProposalAction.CREATE &&
@@ -83,7 +99,6 @@ class HybridTaskParseRouter(
 
     companion object {
         const val ROUTE_LAYER_L1 = "L1_LOCAL"
-        private val MULTI_CLAUSE_SPLITTER = Regex("""[；;\n]""")
         private val COMPLEX_CHANGE_WORDS = Regex("""改到|调到|改为|换到|转放|改放|转至|取消|延期|顺延|另外|顺便|还有""")
     }
 }

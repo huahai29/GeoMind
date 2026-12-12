@@ -24,7 +24,8 @@ data class IncompleteNotificationCard(
     val snippet: String,
     val contentIntent: PendingIntent?,
     val receivedAtMillis: Long,
-    val notificationTitle: String = ""
+    val notificationTitle: String = "",
+    val hiddenMessages: Boolean = false
 )
 
 /**

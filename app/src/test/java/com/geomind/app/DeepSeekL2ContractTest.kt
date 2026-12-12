@@ -255,4 +255,34 @@ class DeepSeekL2ContractTest {
         assertTrue(fallbackResult.fallbackReason != null)
         assertEquals(2, fallbackResult.proposals.size)
     }
+
+    @Test
+    fun hybridRoutingSupplementsAComplexNotificationWithoutReplacingLocalResults() {
+        val local = "班会明天下午2点"
+        val additional = "迎新志愿者周末领取服务证"
+        val items = org.json.JSONArray().apply {
+            put(org.json.JSONObject().put("action", "CREATE").put("evidence_quote", local)
+                .put("patch", org.json.JSONObject().put("title", "错误重复项")))
+            put(org.json.JSONObject().put("action", "CREATE").put("evidence_quote", additional)
+                .put("patch", org.json.JSONObject().put("title", "领取志愿服务证").put("category", "LIFE")))
+        }
+        val message = org.json.JSONObject().put("content", org.json.JSONObject().put("items", items).toString())
+        val response = org.json.JSONObject().put("choices", org.json.JSONArray().put(org.json.JSONObject().put("message", message)))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(response.toString()))
+        val cloud = DeepSeekL2Parser(DeepSeekConfig("test-only-relay-token", endpointUrl = server.url("/chat/completions").toString()))
+        val result = HybridTaskParseRouter(LocalTaskParser(), cloud).parse("$local；$additional", "QQ · 示例群",
+            System.currentTimeMillis(), emptyList(), emptyList())
+        assertEquals(listOf("班会", "领取志愿服务证"), result.proposals.map { it.patch.title })
+        assertEquals(listOf(HybridTaskParseRouter.ROUTE_LAYER_L1, DeepSeekL2Parser.ROUTE_LAYER_L2), result.proposals.map { it.routeLayer })
+        val request = server.takeRequest()
+        assertEquals("Bearer test-only-relay-token", request.getHeader("Authorization"))
+        assertFalse(request.body.readUtf8().contains("示例群"))
+
+        var checks = 0
+        val revoked = HybridTaskParseRouter(LocalTaskParser(), cloud).parse("$local；$additional", "QQ",
+            System.currentTimeMillis(), emptyList(), emptyList()) { ++checks == 1 }
+        assertEquals(listOf("班会"), revoked.proposals.map { it.patch.title })
+        assertEquals(2, checks)
+        assertEquals(1, server.requestCount)
+    }
 }

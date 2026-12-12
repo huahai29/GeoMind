@@ -50,6 +50,53 @@ class ImportRegressionTest {
         assertEquals(ProposalAction.NEEDS_REVIEW, fuzzy.action)
     }
 
+    @Test fun yearlessDatesRollForwardFromTheMessageDate() {
+        val nextYear = LocalDateTime.of(2027, 1, 2, 15, 0)
+            .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        assertEquals(nextYear, parse("班会改到1月2日下午3点").patch.deadlineMillis)
+        assertEquals(at(12, 15), parse("班会改到12月12日下午3点").patch.deadlineMillis)
+        val unknown = parser.parse("班会改到1月2日下午3点", "测试", null, emptyList(), emptyList()).single()
+        assertEquals(ProposalAction.NEEDS_REVIEW, unknown.action)
+        assertNull(unknown.patch.deadlineMillis)
+        assertTrue(unknown.canChooseDeadline)
+        val reviewed = unknown.withReviewedDeadline(nextYear)
+        assertEquals(ProposalAction.CREATE, reviewed.action)
+        assertEquals("班会", reviewed.patch.title)
+        assertEquals(nextYear, reviewed.patch.deadlineMillis)
+    }
+
+    @Test fun rescheduleWordingUsesTheNewTimeAndPreservesTheOriginalDate() {
+        val physics = math.copy(title = "物理实验", category = TaskCategory.CLASS_VENUE, deadlineMillis = at(13, 14))
+        for (word in listOf("改到", "推迟至", "更改为", "改期至", "调整至", "统一改为", "提前至", "变为")) {
+            val original = if (word == "变为") "由" else "从"
+            val item = parse("物理实验${original}明天下午2点${word}下午4点", physics)
+            assertEquals(word, ProposalAction.UPDATE, item.action)
+            assertEquals(word, at(13, 16), item.patch.deadlineMillis)
+        }
+        val ambiguous = parse("物理实验调整至明天下午3点或4点", physics)
+        assertEquals(ProposalAction.NEEDS_REVIEW, ambiguous.action)
+        assertNull(ambiguous.patch.deadlineMillis)
+        val reviewed = ambiguous.withReviewedDeadline(at(13, 16))
+        assertEquals(ProposalAction.UPDATE, reviewed.action)
+        assertEquals(physics, reviewed.targetTask)
+        assertEquals(at(13, 16), reviewed.patch.deadlineMillis)
+        assertEquals(ProposalAction.NEEDS_REVIEW, parse("物理实验明天下午2点或4点", physics).action)
+    }
+
+    @Test fun similarCourseNamesRequireAnExactSubjectForAutomaticMatching() {
+        val physics = math.copy(title = "物理实验", category = TaskCategory.CLASS_VENUE)
+        val quantum = physics.copy(id = 2, title = "量子物理实验")
+        val text = "量子物理实验改到明天下午3点"
+        assertEquals(ProposalAction.NEEDS_REVIEW, parse(text, physics).action)
+        assertNull(parse(text, physics).targetTask)
+        assertEquals(quantum, parse(text, physics, quantum).targetTask)
+        assertEquals(physics, parse("物理实验课改到明天下午3点", physics, quantum).targetTask)
+        assertNull(parse("物理实验（第二组）改到明天下午3点", physics).targetTask)
+        val legacy = physics.copy(title = "物理实验（三教204）", placeKeyword = "实验楼B301")
+        assertEquals(legacy, parse("物理实验改到明天下午3点", legacy).targetTask)
+        assertNull(parse("物理实验变为四人小组", physics).patch.placeKeyword)
+    }
+
     @Test fun cancelRequiresConfirmationAndDisarms() {
         val cancel = parse("高数作业取消", math)
         assertEquals(ProposalAction.CANCEL, cancel.action)
@@ -58,6 +105,27 @@ class ImportRegressionTest {
         assertNull(result.updatedTask.remindAtMillis)
         assertFalse(result.shouldScheduleNewAlarm)
         assertEquals(ProposalAction.NEEDS_REVIEW, parse("班会取消").action)
+    }
+
+    @Test fun cancellationScopePreservesTasksAndReminders() {
+        val meeting = math.copy(title = "班会", category = TaskCategory.LIFE)
+        val signIn = parse("班会取消签到要求", meeting)
+        assertEquals(ProposalAction.UPDATE, signIn.action)
+        assertEquals("最新要求：无需签到", signIn.patch.detailAppend)
+        val result = TaskUpdateEngine.applyProposalUpdate(meeting, signIn, emptyList(), now)
+        assertFalse(result.updatedTask.isCompleted)
+        assertEquals(meeting.remindAtMillis, result.updatedTask.remindAtMillis)
+        assertTrue(result.shouldScheduleNewAlarm)
+        assertEquals("最新要求：无需携带实验材料", parse("班会取消携带实验材料要求", meeting).patch.detailAppend)
+        assertEquals(ProposalAction.NEEDS_REVIEW, parse("高数作业取消延期，仍按原计划提交", math).action)
+        assertEquals(ProposalAction.NEEDS_REVIEW, parse("班会签到要求取消", meeting).action)
+        assertFalse(parse("高数作业取消延期，仍按原计划提交", math).canChooseDeadline)
+        assertEquals(ProposalAction.NEEDS_REVIEW, parse("班会暂未取消", meeting).action)
+        assertEquals(ProposalAction.NEEDS_REVIEW, parse("英语课取消").action)
+        val english = meeting.copy(id = 2, title = "英语课")
+        assertEquals(ProposalAction.CANCEL, parse("英语课取消", english).action)
+        assertEquals(ProposalAction.CANCEL, parse("取消英语课", english).action)
+        assertEquals(ProposalAction.CANCEL, parse("英语课停课", english).action)
     }
 
     @Test fun parcelCodeBeforePlace() {
@@ -93,6 +161,71 @@ class ImportRegressionTest {
         val preview = TaskUpdateEngine.previewReminder(math, change.patch, now)
         assertEquals(at(13, 13), preview)
         assertEquals(preview, TaskUpdateEngine.applyProposalUpdate(math, change, emptyList(), now).updatedTask.remindAtMillis)
+    }
+
+    @Test fun courseRequirementsDoNotChangeTheEventIdentityOrCategory() {
+        val original = "大物实验明天上午9点在实验楼B301上课，记得带预习报告"
+        val move = "大物实验从明天上午9点推迟至上午10点半"
+        val initial = parse(original)
+        assertEquals("大物实验", initial.patch.title)
+        assertEquals(TaskCategory.CLASS_VENUE, initial.patch.category)
+        assertTrue(initial.patch.detailAppend.orEmpty().contains("预习报告"))
+        val legacy = TaskEntity(5, "大物实验课（实验楼B301）", category = TaskCategory.STUDY,
+            sourceType = SourceType.NOTIFICATION, sourceTimestampMillis = now - 1,
+            placeKeyword = "实验楼B301", deadlineMillis = at(13, 9))
+        val updated = parse(move, legacy)
+        assertEquals(ProposalAction.UPDATE, updated.action)
+        assertEquals(legacy, updated.targetTask)
+        assertEquals(TaskCategory.CLASS_VENUE, TaskUpdateEngine.applyProposalUpdate(legacy, updated, emptyList(), now).updatedTask.category)
+
+        val combined = parse("$original；$move")
+        assertEquals(ProposalAction.CREATE, combined.action)
+        assertEquals(at(13, 10, 30), combined.patch.deadlineMillis)
+        assertEquals("实验楼B301", combined.patch.placeKeyword)
+        assertTrue(combined.patch.detailAppend.orEmpty().contains("预习报告"))
+        val outOfOrder = listOf(parse(move).copy(sourceTimestampMillis = now + 60_000), initial).distinctProposals().single()
+        assertEquals(at(13, 10, 30), outOfOrder.patch.deadlineMillis)
+        assertEquals(2, parser.parse("$original；大物实验后天上午9点再开一场", "测试", now, emptyList(), emptyList()).size)
+    }
+
+    @Test fun datedPasteAndTrainingAnnouncementsKeepIndependentDatesAndCleanTitles() {
+        val text = "12月10日 班长：年级大会明天上午9点举行\n12月11日 学委：@全体成员 明天上午10点半在图书馆参加志愿服务培训会"
+        val items = parser.parsePastedText(text, "粘贴", now, emptyList(), emptyList())
+        assertEquals(listOf("年级大会", "志愿服务培训会"), items.map { it.patch.title })
+        assertEquals(listOf(at(11, 9), at(12, 10, 30)), items.map { it.patch.deadlineMillis })
+        assertTrue(items.all { it.sourceTimestampMillis == null })
+        assertEquals(2, parser.parse("班会明天下午2点；另外志愿服务培训会后天10点", "测试", now,
+            emptyList(), emptyList()).size)
+    }
+
+    @Test fun lockerMoveCanUpdateAnExistingPackageOrCreateANewOne() {
+        val notice = "快递已换柜至7号楼丰巢柜，新取件码：K9-3-518，超18小时收费"
+        val first = TaskEntity(1, "2号楼丰巢柜取快递", "取件码：A1-2-345 | 备注：纸箱", TaskCategory.DELIVERY,
+            placeKeyword = "2号楼丰巢柜", sourceTimestampMillis = now - 1)
+        val second = first.copy(id = 2, detail = "取件码：B1-2-345")
+        val fresh = parse(notice)
+        assertEquals(ProposalAction.CREATE, fresh.action)
+        assertEquals("7号楼丰巢柜取快递", fresh.patch.title)
+        assertEquals("取件码：K9-3-518 · 超18小时收费", fresh.patch.detailAppend)
+
+        val selected = parse(notice, first)
+        assertEquals(ProposalAction.UPDATE, selected.action)
+        assertEquals("取件码：K9-3-518", selected.patch.detailReplace)
+        assertEquals("7号楼丰巢柜", selected.patch.placeKeyword)
+        assertEquals("7号楼丰巢柜取快递", selected.patch.title)
+        val applied = TaskUpdateEngine.applyProposalUpdate(first, selected, emptyList(), now).updatedTask
+        assertTrue(applied.detail.contains("K9-3-518") && applied.detail.contains("纸箱"))
+        assertFalse(applied.detail.contains("A1-2-345"))
+
+        val ambiguous = parse(notice, first, second)
+        assertEquals(ProposalAction.NEEDS_REVIEW, ambiguous.action)
+        assertEquals(listOf(first, second), ambiguous.candidates)
+        assertTrue(ambiguous.canCreateDelivery)
+        assertEquals(second, parser.selectCandidate(ambiguous, second, emptyList()).targetTask)
+        assertEquals(first, parse("快递换柜至7号楼丰巢柜，原取件码：A1-2-345，新取件码：K9-3-518", first, second).targetTask)
+        val warningOnly = parse("7号楼丰巢柜取件码：K9-3-518，超18小时收费", first)
+        assertNull(warningOnly.targetTask)
+        assertTrue(warningOnly.canCreateDelivery)
     }
 
     @Test fun independentMessageTimesAndDeadlines() {

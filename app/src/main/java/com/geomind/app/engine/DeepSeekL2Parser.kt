@@ -47,7 +47,8 @@ class DeepSeekL2Parser(
         rawText: String,
         sourceApp: String,
         messageTimestampMillis: Long?,
-        activeTasks: List<TaskEntity>
+        activeTasks: List<TaskEntity>,
+        allowRequest: () -> Boolean = { true }
     ): List<ParsedProposalItem> {
         if (!config.isConfigured) {
             throw IOException("DeepSeek API Key 未配置")
@@ -69,6 +70,7 @@ class DeepSeekL2Parser(
             .post(requestJson.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
+        if (!allowRequest()) throw IOException("云解析授权已关闭")
         val responseBodyText = client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw IOException("DeepSeek HTTP ${response.code}")
@@ -328,6 +330,8 @@ class DeepSeekL2Parser(
                 .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
                 .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
                 .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .build()
 
         private val SYSTEM_PROMPT = """

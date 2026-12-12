@@ -7,6 +7,11 @@ import com.geomind.app.engine.AppGroup
 import com.geomind.app.engine.ExtractionOutcome
 import com.geomind.app.engine.FourFieldNotificationInput
 import com.geomind.app.engine.NotificationFourFieldExtractor
+import com.geomind.app.engine.LocalTaskParser
+import com.geomind.app.engine.parsingTimestamp
+import com.geomind.app.engine.splitMessages
+import java.time.LocalDateTime
+import java.time.ZoneId
 import com.geomind.app.engine.NotificationWhitelistConfig
 import com.geomind.app.engine.TaskAppGroupClassifier
 import org.junit.Assert.assertEquals
@@ -20,6 +25,44 @@ import org.junit.Test
  * Phase 3B 通知监听白名单零捕获、QQ 群名关键词过滤、四字段全量提取、残缺兜底与 App 分组单测
  */
 class NotificationCaptureEngineTest {
+
+    @Test
+    fun qqTextFallbackUsesPostTimeAndRemovesSenderAndGroupEnvelope() {
+        val zone = ZoneId.systemDefault()
+        val post = LocalDateTime.of(2026, 12, 12, 18, 5).atZone(zone).toInstant().toEpochMilli()
+        val config = NotificationWhitelistConfig(enabledAppIds = NotificationWhitelistConfig().enabledAppIds + "qq")
+        val body = "示例同学(3条新消息)：@全体成员 明天上午10点半在图书馆参加志愿服务培训会"
+        val input = FourFieldNotificationInput("com.tencent.mobileqq", "班级通知群", body, null, postTimeMillis = post)
+        for (source in listOf(input, input.copy(text = "展开预览", bigText = body))) {
+            val extracted = NotificationFourFieldExtractor.extract(source, config)!!
+            assertEquals(ExtractionOutcome.COMPLETE_BODY, extracted.outcome)
+            assertTrue(extracted.hasHiddenMessages)
+            assertFalse(extracted.mergedText.contains("示例同学"))
+            assertFalse(extracted.mergedText.contains("班级通知群"))
+            val result = LocalTaskParser().parse(extracted.mergedText, extracted.sourceLabel,
+                source.parsingTimestamp(extracted), emptyList(), emptyList()).single()
+            assertEquals("志愿服务培训会", result.patch.title)
+            assertEquals(LocalDateTime.of(2026, 12, 13, 10, 30).atZone(zone).toInstant().toEpochMilli(), result.patch.deadlineMillis)
+            assertEquals(post, result.sourceTimestampMillis)
+        }
+    }
+
+    @Test
+    fun collapsedQqLinesRetainVisibleMessagesAndDoNotDateHistoricalLinesByPostTime() {
+        val config = NotificationWhitelistConfig(enabledAppIds = NotificationWhitelistConfig().enabledAppIds + "qq")
+        val input = FourFieldNotificationInput("com.tencent.mobileqq", "班级通知群 (3条新消息)",
+            "学委：明天上午10点半开培训会", null,
+            textLines = listOf("班长：明天上午9点开年级大会", "学委：明天上午10点半开培训会"), postTimeMillis = 100_000)
+        val messages = input.splitMessages(emptyList())
+        val extracted = messages.map { NotificationFourFieldExtractor.extract(it, config)!! }
+        assertEquals(2, messages.size)
+        assertEquals(listOf(null, 100_000L), messages.zip(extracted).map { (item, result) -> item.parsingTimestamp(result) })
+        assertEquals(listOf(false, true), extracted.map { it.hasHiddenMessages })
+        assertTrue(extracted.first().mergedText.startsWith("明天上午9点"))
+
+        val style = input.splitMessages(listOf("历史消息" to 45_000L, "无有效时间" to 102_000L))
+        assertEquals(listOf(45_000L, null), style.map { it.parsingTimestamp(NotificationFourFieldExtractor.extract(it, config)!!) })
+    }
 
     @Test
     fun testUncheckedAppsHaveZeroCaptureByDefault() {

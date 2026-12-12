@@ -1,6 +1,5 @@
 package com.geomind.app.ui
 
-import android.graphics.Color as AndroidColor
 import android.graphics.Point
 import android.os.Build
 import android.os.Bundle
@@ -8,6 +7,8 @@ import android.util.Log
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +57,7 @@ import com.amap.api.maps.model.LatLng
 import com.amap.api.maps.model.LatLngBounds
 import com.amap.api.maps.model.Marker
 import com.amap.api.maps.model.MarkerOptions
+import com.amap.api.maps.model.Polyline
 import com.amap.api.maps.model.PolylineOptions
 import com.geomind.app.service.AmapStatus
 import com.geomind.app.engine.GeoPoint
@@ -144,16 +147,37 @@ private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
     return view
 }
 
+internal class RouteMapHost(
+    val view: TextureMapView?,
+    val overlays: RouteMapOverlays,
+    val failed: Boolean,
+    val onFailure: () -> Unit
+)
+
+// 地图由页面容器持有。离开路线页只卸载原生视图，撤回授权时释放 SDK 资源。
+@Composable
+internal fun rememberRouteMapHost(amapStatus: AmapStatus, visible: Boolean): RouteMapHost? {
+    if (amapStatus != AmapStatus.READY) return null
+    val context = LocalContext.current
+    var opened by remember(context) { mutableStateOf(false) }
+    var failed by remember(context) { mutableStateOf(false) }
+    if (visible && !opened) SideEffect { opened = true }
+    val view = if (opened && !failed) rememberAmapView { failed = true } else null
+    val overlays = remember(view) { RouteMapOverlays() }
+    return RouteMapHost(view, overlays, failed) { failed = true }
+}
+
 /** 高德路线底图。底图不可用时显示状态，路线摘要和站点由路线页展示。 */
 @Composable
-fun AmapRouteMapCard(
+internal fun AmapRouteMapCard(
     routePlan: RoutePlanResult,
+    currentLocation: GeoPoint,
     isRefreshingRoadNet: Boolean,
     showNativeMap: Boolean,
     amapStatus: AmapStatus,
+    host: RouteMapHost?,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
 
     if (amapStatus != AmapStatus.READY) {
         RouteMapStatus(
@@ -163,15 +187,12 @@ fun AmapRouteMapCard(
         return
     }
 
-    var mapFailed by remember(context) { mutableStateOf(false) }
-    var satellite by rememberSaveable { mutableStateOf(false) }
-    val mapView = if (mapFailed || !showNativeMap) null else rememberAmapView { mapFailed = true }
-
-    if (mapView == null) {
+    val mapView = host?.view
+    if (mapView == null || !showNativeMap) {
         RouteMapStatus(
             message = when {
                 !showNativeMap -> "正在选点，关闭选点后恢复地图。"
-                mapFailed -> "高德底图暂不可用，可查看下方路线摘要和站点。"
+                host?.failed == true -> "高德底图暂不可用，可查看下方路线摘要和站点。"
                 else -> "正在加载高德底图。"
             },
             modifier = modifier
@@ -179,9 +200,13 @@ fun AmapRouteMapCard(
         return
     }
 
-    LaunchedEffect(mapView, satellite) {
+    val overlays = host.overlays
+    LaunchedEffect(mapView, overlays.satellite) {
         runCatching {
-            mapView.map?.mapType = if (satellite) AMap.MAP_TYPE_SATELLITE else AMap.MAP_TYPE_NORMAL
+            val aMap = checkNotNull(mapView.map)
+            overlays.configure(aMap)
+            val mapType = if (overlays.satellite) AMap.MAP_TYPE_SATELLITE else AMap.MAP_TYPE_NORMAL
+            if (aMap.mapType != mapType) aMap.mapType = mapType
         }.onFailure { Log.w("GeoMindMap", "Could not switch map layer", it) }
     }
 
@@ -198,34 +223,26 @@ fun AmapRouteMapCard(
                 .clip(RoundedCornerShape(18.dp))
         ) {
             AndroidView(
-                factory = {
-                    mapView.apply {
-                        try {
-                            val aMap = checkNotNull(map)
-                            aMap.showBuildings(true)
-                            aMap.showMapText(true)
-                            aMap.uiSettings.apply {
-                                isZoomControlsEnabled = true
-                                isCompassEnabled = true
-                                isScaleControlsEnabled = true
-                            }
-                        } catch (t: Throwable) {
-                            Log.w("GeoMindMap", "Could not configure route map", t)
-                            mapFailed = true
-                        }
+                factory = { context ->
+                    FrameLayout(context).apply {
+                        (mapView.parent as? ViewGroup)?.removeView(mapView)
+                        addView(mapView, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                     }
                 },
-                update = { mv ->
-                    mv.doOnLayout {
-                        if (it.isAttachedToWindow) {
-                            runCatching { renderRouteOnMap(checkNotNull(mv.map), routePlan, it.width, it.height) }
+                update = { container ->
+                    container.doOnLayout {
+                        if (it.isAttachedToWindow && mapView.parent === container) {
+                            runCatching {
+                                overlays.render(checkNotNull(mapView.map), routePlan, currentLocation, it.width, it.height)
+                            }
                                 .onFailure { error ->
                                     Log.w("GeoMindMap", "Could not render route map", error)
-                                    mapFailed = true
+                                    host.onFailure()
                                 }
                         }
                     }
                 },
+                onRelease = { it.removeAllViews() },
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -234,8 +251,8 @@ fun AmapRouteMapCard(
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
             ) {
-                TextButton(onClick = { satellite = !satellite }) {
-                    Text(if (satellite) "切换街道图" else "切换卫星图", fontSize = 12.sp)
+                TextButton(onClick = { overlays.satellite = !overlays.satellite }) {
+                    Text(if (overlays.satellite) "切换街道图" else "切换卫星图", fontSize = 12.sp)
                 }
             }
 
@@ -283,68 +300,133 @@ private fun RouteMapStatus(message: String, modifier: Modifier = Modifier) {
     }
 }
 
-private fun renderRouteOnMap(aMap: AMap, routePlan: RoutePlanResult, width: Int, height: Int) {
-    aMap.clear()
+internal class RouteMapOverlays {
+    var satellite by mutableStateOf(false)
 
-    val boundsBuilder = LatLngBounds.Builder()
-
-    // 1. 起点
-    val startLatLng = LatLng(routePlan.startPoint.latitude, routePlan.startPoint.longitude)
-    aMap.addMarker(
-        MarkerOptions()
-            .position(startLatLng)
-            .title("起点：${routePlan.startPoint.name}")
-            .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE))
-    )
-    boundsBuilder.include(startLatLng)
-
-    // 2. 推荐顺路待办点（1..N）
-    routePlan.stops.forEachIndexed { idx, stop ->
-        val pos = LatLng(stop.place.latitude, stop.place.longitude)
-        aMap.addMarker(
-            MarkerOptions()
-                .position(pos)
-                .title("${idx + 1}. ${stop.place.name}")
-                .snippet("${stop.task.title} · 步行约 ${stop.legWalkMinutes} 分钟")
-                .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_ORANGE))
-        )
-        boundsBuilder.include(pos)
+    private enum class Waypoint { START, STOP, DESTINATION }
+    private data class MarkerKey(val waypoint: Waypoint, val id: Long = 0L)
+    private data class MarkerSpec(val position: LatLng, val title: String, val hue: Float, val snippet: String? = null)
+    private data class LegKey(val start: MarkerKey, val end: MarkerKey)
+    private data class LineSpec(val points: List<LatLng>, val roadNetwork: Boolean) {
+        val width: Float get() = if (roadNetwork) 14f else 10f
+        val color: Int get() = if (roadNetwork) 0xFF2563EB.toInt() else 0xFFD97706.toInt()
     }
 
-    // 3. 下一站终点
-    routePlan.destination?.let { dest ->
-        val destLatLng = LatLng(dest.latitude, dest.longitude)
-        aMap.addMarker(
-            MarkerOptions()
-                .position(destLatLng)
-                .title("下一站终点：${dest.name}")
-                .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_GREEN))
-        )
-        boundsBuilder.include(destLatLng)
+    private val markers = mutableMapOf<MarkerKey, Pair<Marker, MarkerSpec>>()
+    private val lines = mutableMapOf<LegKey, Pair<Polyline, LineSpec>>()
+    private var configured = false
+    private var fittedWaypoints: Map<MarkerKey, LatLng>? = null
+    private var fittedSize: Pair<Int, Int>? = null
+
+    fun configure(map: AMap) {
+        if (configured) return
+        map.showBuildings(true)
+        map.showMapText(true)
+        map.uiSettings.apply {
+            isZoomControlsEnabled = true
+            isCompassEnabled = true
+            isScaleControlsEnabled = true
+        }
+        configured = true
     }
 
-    // 保留每段实际轨迹，只有缺少高德结果的路段才使用虚线。
-    for (leg in routePlan.routeLegs) {
-        val points = leg.polylinePoints.map { LatLng(it.latitude, it.longitude) }
-        if (points.size < 2 || points.all { it == points.first() }) continue
-        val isRoadNet = leg.isRoadNetwork
-        aMap.addPolyline(
-            PolylineOptions()
-                .addAll(points)
-                .width(if (isRoadNet) 14f else 10f)
-                .color(if (isRoadNet) AndroidColor.parseColor("#2563EB") else AndroidColor.parseColor("#D97706"))
-                .setDottedLine(!isRoadNet)
+    fun render(map: AMap, plan: RoutePlanResult, location: GeoPoint, width: Int, height: Int) {
+        val startKey = MarkerKey(Waypoint.START)
+        val start = LatLng(plan.startPoint.latitude, plan.startPoint.longitude)
+        val waypoints = linkedMapOf(startKey to start)
+        val wantedMarkers = linkedMapOf(
+            startKey to MarkerSpec(
+                LatLng(location.latitude, location.longitude), "起点：${location.name}", BitmapDescriptorFactory.HUE_AZURE
+            )
         )
-        points.forEach { boundsBuilder.include(it) }
+        plan.stops.forEachIndexed { index, stop ->
+            val key = MarkerKey(Waypoint.STOP, stop.task.id)
+            val point = LatLng(stop.place.latitude, stop.place.longitude)
+            waypoints[key] = point
+            wantedMarkers[key] = MarkerSpec(point, "${index + 1}. ${stop.place.name}", BitmapDescriptorFactory.HUE_ORANGE,
+                "${stop.task.title} · 步行约 ${stop.legWalkMinutes} 分钟")
+        }
+        plan.destination?.let { destination ->
+            val key = MarkerKey(Waypoint.DESTINATION, destination.id)
+            val point = LatLng(destination.latitude, destination.longitude)
+            waypoints[key] = point
+            wantedMarkers[key] = MarkerSpec(point, "下一站终点：${destination.name}", BitmapDescriptorFactory.HUE_GREEN)
+        }
+        syncMarkers(map, wantedMarkers)
+
+        val legKeys = waypoints.keys.zipWithNext(::LegKey)
+        val wantedLines = buildMap {
+            plan.routeLegs.forEachIndexed { index, leg ->
+                val key = legKeys.getOrNull(index) ?: return@forEachIndexed
+                val points = leg.polylinePoints.map { LatLng(it.latitude, it.longitude) }
+                if (points.size >= 2 && points.any { it != points.first() }) {
+                    put(key, LineSpec(points, leg.isRoadNetwork))
+                }
+            }
+        }
+        syncLines(map, wantedLines)
+        if (width > 0 && height > 0 && (waypoints != fittedWaypoints || fittedSize != (width to height))) {
+            fitCamera(map, waypoints.values, wantedLines.values, width, height)
+            fittedWaypoints = waypoints
+            fittedSize = width to height
+        }
     }
 
-    // 地图布局完成后再计算视野，避免使用尚未测出的宽高。
-    val bounds = boundsBuilder.build()
-    if (bounds.southwest != bounds.northeast && width > 0 && height > 0) {
-        val padding = (minOf(width, height) / 8).coerceAtMost(90)
-        aMap.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds, width, height, padding))
-    } else {
-        aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(startLatLng, 18f))
+    private fun syncMarkers(map: AMap, wanted: Map<MarkerKey, MarkerSpec>) {
+        (markers.keys - wanted.keys).forEach { markers.remove(it)?.first?.remove() }
+        for ((key, spec) in wanted) {
+            val existing = markers[key]
+            if (existing == null) {
+                val created = checkNotNull(map.addMarker(
+                    MarkerOptions().position(spec.position).title(spec.title).snippet(spec.snippet)
+                        .icon(BitmapDescriptorFactory.defaultMarker(spec.hue))
+                ))
+                markers[key] = created to spec
+                continue
+            }
+            val (marker, previous) = existing
+            if (previous.position != spec.position) marker.position = spec.position
+            if (previous.title != spec.title) marker.title = spec.title
+            if (previous.snippet != spec.snippet) marker.snippet = spec.snippet
+            if (previous != spec) markers[key] = marker to spec
+        }
+    }
+
+    private fun syncLines(map: AMap, wanted: Map<LegKey, LineSpec>) {
+        (lines.keys - wanted.keys).forEach { lines.remove(it)?.first?.remove() }
+        for ((key, spec) in wanted) {
+            val existing = lines[key]
+            if (existing == null) {
+                val created = checkNotNull(map.addPolyline(
+                    PolylineOptions().addAll(spec.points).width(spec.width).color(spec.color)
+                        .setDottedLine(!spec.roadNetwork)
+                ))
+                lines[key] = created to spec
+            } else {
+                val (line, previous) = existing
+                if (previous.points != spec.points) line.points = spec.points
+                if (previous.roadNetwork != spec.roadNetwork) {
+                    line.width = spec.width
+                    line.color = spec.color
+                    line.setDottedLine(!spec.roadNetwork)
+                }
+                if (previous != spec) lines[key] = line to spec
+            }
+        }
+    }
+
+    private fun fitCamera(map: AMap, waypoints: Collection<LatLng>, lines: Collection<LineSpec>, width: Int, height: Int) {
+        val bounds = LatLngBounds.Builder().apply {
+            waypoints.forEach { include(it) }
+            lines.forEach { line -> line.points.forEach { include(it) } }
+        }.build()
+        val update = if (bounds.southwest != bounds.northeast) {
+            val padding = (minOf(width, height) / 8).coerceAtMost(90)
+            CameraUpdateFactory.newLatLngBounds(bounds, width, height, padding)
+        } else {
+            CameraUpdateFactory.newLatLngZoom(waypoints.first(), 18f)
+        }
+        map.moveCamera(update)
     }
 }
 
