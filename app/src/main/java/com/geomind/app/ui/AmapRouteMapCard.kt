@@ -1,9 +1,12 @@
 package com.geomind.app.ui
 
 import android.graphics.Color as AndroidColor
+import android.graphics.Point
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.View
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,6 +67,7 @@ import com.geomind.app.ui.theme.BrandBlue
 import com.geomind.app.ui.theme.BrandGreen
 import com.geomind.app.ui.theme.BrandGreenSoft
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
@@ -346,9 +350,57 @@ private fun renderRouteOnMap(aMap: AMap, routePlan: RoutePlanResult, width: Int,
     }
 }
 
-/**
- * 校园高德地图一键选点建档弹窗（支持 TextureMapView + 模拟器降级坐标微调）
- */
+private fun AMap.listenForPlaceSelection(
+    view: View,
+    onPointSelected: (LatLng) -> Unit,
+    onTapPending: (Boolean) -> Unit,
+    onTapUnavailable: () -> Unit
+) {
+    var reportedBySdk = false
+    var tappedCoordinate: LatLng? = null
+    var gestureStartTime = 0L
+
+    fun selectFromSdk(point: LatLng) {
+        if (!view.isAttachedToWindow) return
+        reportedBySdk = true
+        onPointSelected(point)
+    }
+
+    setOnMapClickListener { selectFromSdk(it) }
+    setOnPOIClickListener { poi -> poi.coordinate?.let(::selectFromSdk) }
+
+    // 在抬手时读取投影，防止确认单击前的地图移动改变该屏幕位置对应的坐标。
+    val detector = GestureDetector(view.context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(event: MotionEvent): Boolean {
+            gestureStartTime = event.downTime
+            reportedBySdk = false
+            tappedCoordinate = null
+            onTapPending(false)
+            return true
+        }
+
+        override fun onSingleTapUp(event: MotionEvent): Boolean {
+            if (!reportedBySdk && view.isAttachedToWindow) {
+                val pixel = Point(event.x.roundToInt(), event.y.roundToInt())
+                tappedCoordinate = runCatching { projection?.fromScreenLocation(pixel) }.getOrNull()
+                onTapPending(true)
+            }
+            return true
+        }
+
+        override fun onSingleTapConfirmed(event: MotionEvent): Boolean {
+            if (view.isAttachedToWindow && event.downTime == gestureStartTime && !reportedBySdk) {
+                onTapPending(false)
+                val point = tappedCoordinate
+                if (point != null) onPointSelected(point) else onTapUnavailable()
+            }
+            return true
+        }
+    })
+    setOnMapTouchListener { event -> detector.onTouchEvent(event) }
+}
+
+/** 支持地图点选、地图中心和手动经纬度输入的地点编辑弹窗。 */
 @Composable
 fun AmapPlacePickerDialog(
     initialPlaceName: String,
@@ -366,7 +418,8 @@ fun AmapPlacePickerDialog(
     var lngInput by rememberSaveable { mutableStateOf(initialCenter.longitude.toString()) }
     var hasPickedPoint by rememberSaveable { mutableStateOf(false) }
     var showManualCoordinates by rememberSaveable { mutableStateOf(false) }
-    var centerUnavailable by remember { mutableStateOf(false) }
+    var tapPending by remember { mutableStateOf(false) }
+    var selectionError by remember { mutableStateOf<String?>(null) }
     val latitude = latInput.toDoubleOrNull()?.takeIf { it in -90.0..90.0 }
     val longitude = lngInput.toDoubleOrNull()?.takeIf { it in -180.0..180.0 }
     val coordinatesChanged = latitude != initialCenter.latitude || longitude != initialCenter.longitude
@@ -374,7 +427,8 @@ fun AmapPlacePickerDialog(
         latInput = point.latitude.toString()
         lngInput = point.longitude.toString()
         hasPickedPoint = true
-        centerUnavailable = false
+        tapPending = false
+        selectionError = null
     }
 
     var mapFailed by remember(context) { mutableStateOf(false) }
@@ -416,10 +470,14 @@ fun AmapPlacePickerDialog(
                                         aMap.showBuildings(true)
                                         aMap.showMapText(true)
                                         aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(center, 18f))
-                                        aMap.setOnMapClickListener { selectPoint(it) }
-                                        aMap.setOnPOIClickListener { poi ->
-                                            poi.coordinate?.let(selectPoint)
-                                        }
+                                        aMap.listenForPlaceSelection(
+                                            view = this,
+                                            onPointSelected = selectPoint,
+                                            onTapPending = { tapPending = it },
+                                            onTapUnavailable = {
+                                                selectionError = "暂未读到点击位置，请重试或使用地图中心。"
+                                            }
+                                        )
                                     }.onFailure {
                                         Log.w("GeoMindMap", "Place picker map unavailable", it)
                                         mapFailed = true
@@ -455,7 +513,11 @@ fun AmapPlacePickerDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = {
                             val target = runCatching { mapView.map?.cameraPosition?.target }.getOrNull()
-                            if (target != null) selectPoint(target) else centerUnavailable = true
+                            if (target != null) {
+                                selectPoint(target)
+                            } else {
+                                selectionError = "地图中心暂不可用，请稍后重试或手动输入。"
+                            }
                         }) {
                             Text("使用地图中心")
                         }
@@ -463,8 +525,8 @@ fun AmapPlacePickerDialog(
                             Text(if (showManualCoordinates) "收起坐标" else "手动输入坐标")
                         }
                     }
-                    if (centerUnavailable) {
-                        Text("地图中心暂不可用，请稍后重试或手动输入。", fontSize = 12.sp)
+                    selectionError?.let {
+                        Text(it, fontSize = 12.sp)
                     }
                 } else {
                     Surface(color = BrandAmberSoft, shape = RoundedCornerShape(10.dp)) {
@@ -483,6 +545,8 @@ fun AmapPlacePickerDialog(
                             onValueChange = {
                                 latInput = it
                                 hasPickedPoint = true
+                                tapPending = false
+                                selectionError = null
                             },
                             isError = latitude == null,
                             label = { Text("纬度", fontSize = 11.sp) },
@@ -494,6 +558,8 @@ fun AmapPlacePickerDialog(
                             onValueChange = {
                                 lngInput = it
                                 hasPickedPoint = true
+                                tapPending = false
+                                selectionError = null
                             },
                             isError = longitude == null,
                             label = { Text("经度", fontSize = 11.sp) },
@@ -504,7 +570,9 @@ fun AmapPlacePickerDialog(
                 }
 
                 Text(
-                    text = if (latitude != null && longitude != null) {
+                    text = if (tapPending) {
+                        "正在读取点选坐标…"
+                    } else if (latitude != null && longitude != null) {
                         val label = when {
                             hasPickedPoint && (!editCoordinatesOnly || coordinatesChanged) -> "已选坐标"
                             editCoordinatesOnly -> "原坐标"
@@ -547,7 +615,8 @@ fun AmapPlacePickerDialog(
         confirmButton = {
             Button(
                 enabled = placeName.isNotBlank() && latitude != null && longitude != null &&
-                    hasPickedPoint && (!editCoordinatesOnly || coordinatesChanged),
+                    hasPickedPoint && !tapPending && selectionError == null &&
+                    (!editCoordinatesOnly || coordinatesChanged),
                 onClick = {
                     val closeH = closeHourText.toIntOrNull()?.takeIf { it in 0..23 }
                     onConfirm(
