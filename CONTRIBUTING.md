@@ -34,12 +34,13 @@
 ## 三、 Git 分支与提交规范（保障开发过程可追溯）
 
 ### 1. 分支约定
-- `main`：**主干分支，必须时刻保持可编译、GitHub Actions 绿灯 ✅**。
-- 开发新特性或修复 Bug 时，优先基于最新 `main` 拉取短生命周期分支，完成后通过 Pull Request（或本地 rebase 验证后）合入：
+- `develop` 用于集成和日常功能测试，`main` 用于整体验收和正式版本。
+- 开始新任务时，先获取最新的 `origin/develop`，再从它创建短期分支。检查通过后将 PR 提交到 `develop`：
   - `feat/<简短英文名>`：新功能（如 `feat/mlkit-chinese-ocr`、`feat/deepseek-l2-patch`）
   - `fix/<简短英文名>`：缺陷修复（如 `fix/alarm-stale-check`）
   - `docs/<简短英文名>`：文档与比赛材料（如 `docs/design-v2.2`）
-- 每次开始写代码前先执行 `git pull --rebase origin main`，减少合并冲突。
+- 同一轮日常测试使用同一个 `develop` APK 下载链接。测试通过后由 `develop` 向 `main` 提交 PR，完成整体验收后在对应的 `main` 提交上打版本标签。各用途的入口见[下载测试 APK](./README.md#下载测试-apk)。
+- `main` 上已验证的紧急修复应同步回 `develop`。短期分支的改动被合入并验证后，可以结束该分支的开发。
 
 ### 2. Commit Message 规范（Conventional Commits）
 格式：`<type>: <简洁清晰的变动描述>`
@@ -82,7 +83,7 @@ com.geomind.app
 
 ## 五、 测试、CI 门禁与验收准入规范
 
-1. **CI 绿灯准入**：每次推送到 `main` 后，必须检查 [GitHub Actions](https://github.com/huahai29/GeoMind/actions) 的 `Build GeoMind Debug APK` 是否为绿色 ✅；若变红，**当前提交者优先在 30 分钟内修复，不允许带红继续叠代码**。
+1. **CI 绿灯准入**：推送到 `develop` 或 `main` 后，检查 [Build GeoMind Debug APK](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml) 中对应提交的构建结果。构建失败时由提交者优先在 30 分钟内修复，成功后再分发本轮 APK。
 2. **核心引擎必配单测**：凡修改 `engine/` 下的脱敏、解析、变更 Patch、顺路排序逻辑，必须在 `app/src/test/` 同步补充或更新对应单元测试。
 3. **诚实记录评测数据**：真机测试与 Phase 4 校园实测时，所有指标一律同时记录 **分子 / 分母**（如错合并数/总合并提议数、旧闹钟误响数/总改期次数、收到通知数/拿到完整正文数），严禁虚报或篡改数据。
 
