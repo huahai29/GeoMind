@@ -15,6 +15,7 @@ val secretsProps = Properties().apply {
 }
 val amapApiKey = (secretsProps.getProperty("AMAP_API_KEY") ?: "").trim()
 val debugKeystorePath = providers.environmentVariable("GEOMIND_DEBUG_KEYSTORE").orNull
+val emulatorTests = providers.gradleProperty("geomind.emulatorTests").orNull == "true"
 
 android {
     namespace = "com.geomind.app"
@@ -54,6 +55,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (emulatorTests) {
+                ndk {
+                    abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+                }
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
