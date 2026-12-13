@@ -161,6 +161,7 @@
   - `masked_text`: 本地脱敏后的通知或 OCR 文本
 * **客户端配置**：通知解析默认使用端侧引擎。用户可在「隐私感知」为已授权的通知启用 HTTPS 代理，代理须鉴权、限流，并在服务器端保管 DeepSeek 凭据。手机只保存设备自己的代理令牌，通过 Android Keystore 加密。公开 APK 不包含模型密钥或代理令牌。代理不可用时自动回退到端侧解析。直连 DeepSeek 仅用于显式运行的本地 JVM 评测。
 * **执行约束**：通知解析队列有 32 个待处理位置，由一个消费者顺序处理。授权变化或清理会取消旧批次中的网络请求。代理响应由客户端验证体积、条数、字段长度和原文证据。
+* **团队中继实现**：[Cloudflare Worker](./cloud/notification-relay/worker.mjs) 提供 `/chat/completions`，并由 [Wrangler 配置](./cloud/notification-relay/wrangler.jsonc) 绑定限流规则。服务端从运行环境读取 `DEEPSEEK_API_KEY` 和 `GEOMIND_RELAY_TOKEN`，客户端仍由用户按需配置代理。
 * **强制返回 JSON**（`UPDATE` 时仅填写**本次消息明确改动**的字段，未提及字段一律为 `null`，由本地保留原值；`detail_append` 仅用于追加新要求，`detail_replace` 优先定位并替换旧取件码等需更新的局部值，保留同一条详情里的柜号/货架等其余有效信息）：
   ```json
   {
