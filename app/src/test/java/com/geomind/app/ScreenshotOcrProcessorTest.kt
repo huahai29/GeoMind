@@ -4,6 +4,15 @@ import com.geomind.app.engine.MessageTimeConfidence
 import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.OcrChatTextProcessor
+import com.geomind.app.engine.OcrImportCoordinator
+import com.geomind.app.data.entity.SourceType
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -93,7 +102,8 @@ class ScreenshotOcrProcessorTest {
         )
         val parser = LocalTaskParser()
         val deadlines = segments.map { segment ->
-            parser.parse(segment.cleanedText, "截屏", segment.extractedMessageTimestampMillis, emptyList(), emptyList())
+            parser.parse(segment.cleanedText, "截屏", segment.extractedMessageTimestampMillis, emptyList(), emptyList(),
+                segment.referenceTimestampMillis)
                 .single().patch.deadlineMillis
         }
         fun deadline(day: Int, hour: Int, minute: Int) = Calendar.getInstance().apply {
@@ -108,8 +118,51 @@ class ScreenshotOcrProcessorTest {
         val segment = OcrChatTextProcessor.cleanAndExtract(
             listOf("12月31日 下午 3:00", "体测改期"), LocalDate.of(2027, 1, 1)
         ).single()
-        val cal = Calendar.getInstance().apply { timeInMillis = segment.extractedMessageTimestampMillis!! }
+        assertNull(segment.extractedMessageTimestampMillis)
+        assertEquals(MessageTimeConfidence.INFERRED_YEAR, segment.timeConfidence)
+        val cal = Calendar.getInstance().apply { timeInMillis = segment.referenceTimestampMillis!! }
         assertEquals(2026, cal.get(Calendar.YEAR))
         assertEquals(15, cal.get(Calendar.HOUR_OF_DAY))
+    }
+
+    @Test
+    fun futureHeaderAndMissingImportTimeDoNotBecomeSentTime() {
+        val segment = OcrChatTextProcessor.cleanAndExtract(
+            listOf("2027年1月2日 09:00", "班会明天上午9点开始"), LocalDate.of(2027, 1, 1)
+        ).single()
+        assertNull(segment.extractedMessageTimestampMillis)
+        assertNull(segment.referenceTimestampMillis)
+        val text = LocalTaskParser().parsePastedText(
+            segment.cleanedText, "分享", null, emptyList(), emptyList()
+        ).single()
+        assertEquals(SourceType.SHARE_TEXT, text.sourceType)
+        assertNull(text.sourceTimestampMillis)
+        assertNull(text.patch.deadlineMillis)
+        assertEquals(SourceType.SHARE_OCR,
+            LocalTaskParser().parse(segment.cleanedText, "截图", null, emptyList(), emptyList()).single().sourceType)
+    }
+
+    @Test
+    fun replacementWaitsForNativeReadAndCanceledResultsAreNeverDelivered() = runBlocking {
+        val imports = OcrImportCoordinator(this, Mutex())
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val delivered = mutableListOf<String>()
+        imports.submit {
+            withContext(NonCancellable) {
+                entered.complete(Unit)
+                release.await()
+            }
+            coroutineContext.ensureActive()
+            delivered += "old"
+        }
+        entered.await()
+        imports.submit { delivered += "middle" }
+        imports.submit { delivered += "latest" }
+        yield()
+        assertTrue(delivered.isEmpty())
+        release.complete(Unit)
+        while (imports.active.value) yield()
+        assertEquals(listOf("latest"), delivered)
     }
 }

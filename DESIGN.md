@@ -97,7 +97,7 @@
 | `title` | String | 事项标题（如“大物实验课”“东区菜鸟取件”） |
 | `detail` | String | 保留有效的细节与要求（如取件码、必带校园卡/预习报告） |
 | `category` | Enum | `CLASS_VENUE`(调课/场地) / `DELIVERY`(快递) / `STUDY`(课业DDL) / `BILL`(账单防反薅) / `LIFE`(体测/面试/日常) |
-| `sourceType` | Enum | `MANUAL` / `SHARE_OCR` / `NOTIFICATION` |
+| `sourceType` | Enum | `MANUAL` / `SHARE_OCR` / `SHARE_TEXT` / `NOTIFICATION` |
 | `appGroup` | Enum | `SHOPPING_DELIVERY`(购物与快递) / `SOCIAL_GROUP`(社交与通知群) / `CAMPUS_STUDY`(校园与学习) / `BILL_LIFE`(账单与生活) / `MANUAL`(手动自建) |
 | `sourceApp` | String? | 来源应用/群名（如“QQ · 软件2301通知群”“短信”） |
 | `sourceQuote` | String? | 原文证据摘录（供用户随时回溯核对） |
@@ -203,6 +203,8 @@
 * **三项本地硬性防错守卫**：
   1. **时间不确定兜底**：当 `time_uncertain == true`、消息发送时间未知或原事项与新消息均无具体时刻时，绝不由 AI 瞎编时刻，界面高亮提示用户手动核对。
   2. **截图时间与消息时间解耦 + 可信时间戳保留**：截图导入时间与 EXIF 仅辅助判断截图何时生成，**绝不把导入时间当成消息发送时间**；消息时间未知时交用户核对，确认内容后**保留目标事项已有的可信 `sourceTimestampMillis`**，防止后续旧消息绕过单调时间保护。
+     - QQ 通知发布时间只给最新可见预览提供相对日期参考。只有可信消息时间能参与版本先后比较。截图中的无年份时间条使用推定年份作为解析参考，晚于截图导入日期的完整时间条保持未知。
+     - 新一批截图导入会取消上一批。识字引擎释放图片后才启动新批，取消的结果不会加入待确认队列。
   3. **防旧截图倒覆盖（时间戳单调保护）**：若新导入消息具有可信 `sourceTimestampMillis` 且**早于**目标事项已确认的 `sourceTimestampMillis`，系统标记为 `STALE_SOURCE`（过时旧消息提示），绝不自动覆盖已确认的新安排。
 
 ---

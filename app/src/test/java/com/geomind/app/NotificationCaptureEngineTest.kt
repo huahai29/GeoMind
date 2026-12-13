@@ -8,7 +8,8 @@ import com.geomind.app.engine.ExtractionOutcome
 import com.geomind.app.engine.FourFieldNotificationInput
 import com.geomind.app.engine.NotificationFourFieldExtractor
 import com.geomind.app.engine.LocalTaskParser
-import com.geomind.app.engine.parsingTimestamp
+import com.geomind.app.engine.referenceTime
+import com.geomind.app.engine.trustedSendTime
 import com.geomind.app.engine.splitMessages
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -64,10 +65,11 @@ class NotificationCaptureEngineTest {
             assertFalse(extracted.mergedText.contains("示例同学"))
             assertFalse(extracted.mergedText.contains("班级通知群"))
             val result = LocalTaskParser().parse(extracted.mergedText, extracted.sourceLabel,
-                source.parsingTimestamp(extracted), emptyList(), emptyList()).single()
+                source.trustedSendTime(), emptyList(), emptyList(), source.referenceTime(extracted)).single()
             assertEquals("志愿服务培训会", result.patch.title)
             assertEquals(LocalDateTime.of(2026, 12, 13, 10, 30).atZone(zone).toInstant().toEpochMilli(), result.patch.deadlineMillis)
-            assertEquals(post, result.sourceTimestampMillis)
+            assertEquals(null, result.sourceTimestampMillis)
+            assertEquals(post, result.referenceTimestampMillis)
         }
     }
 
@@ -80,12 +82,37 @@ class NotificationCaptureEngineTest {
         val messages = input.splitMessages(emptyList())
         val extracted = messages.map { NotificationFourFieldExtractor.extract(it, config)!! }
         assertEquals(2, messages.size)
-        assertEquals(listOf(null, 100_000L), messages.zip(extracted).map { (item, result) -> item.parsingTimestamp(result) })
+        assertEquals(listOf(null, 100_000L), messages.zip(extracted).map { (item, result) -> item.referenceTime(result) })
+        assertTrue(messages.all { it.trustedSendTime() == null })
         assertEquals(listOf(false, true), extracted.map { it.hasHiddenMessages })
         assertTrue(extracted.first().mergedText.startsWith("明天上午9点"))
 
         val style = input.splitMessages(listOf("历史消息" to 45_000L, "无有效时间" to 102_000L))
-        assertEquals(listOf(45_000L, null), style.map { it.parsingTimestamp(NotificationFourFieldExtractor.extract(it, config)!!) })
+        assertEquals(listOf(45_000L, null), style.map { it.trustedSendTime() })
+        assertEquals(listOf(45_000L, null), style.map { it.referenceTime(NotificationFourFieldExtractor.extract(it, config)!!) })
+    }
+
+    @Test
+    fun foldedContinuationBelongsToItsPrecedingMessageAndAmbiguousCodesStayLocal() {
+        val config = NotificationWhitelistConfig(enabledAppIds = NotificationWhitelistConfig().enabledAppIds + "qq")
+        val input = FourFieldNotificationInput(
+            "com.tencent.mobileqq", "班级通知群 (3条新消息)", "学委：上午9点开班会", null,
+            textLines = listOf("班长：明天下午3点开年级大会", "地点：图书馆", "学委：上午9点开班会")
+        )
+        val visible = input.splitMessages(emptyList()).map { NotificationFourFieldExtractor.extract(it, config)!! }
+        assertEquals(2, visible.size)
+        assertTrue(visible.first().mergedText.endsWith("地点：图书馆"))
+        assertFalse(visible.last().mergedText.contains("图书馆"))
+
+        val mixed = input.copy(textLines = listOf("登录验证码", "123456", input.text!!))
+        val folded = NotificationFourFieldExtractor.extract(mixed.splitMessages(emptyList()).single(), config)!!
+        assertEquals(ExtractionOutcome.DROPPED_SENSITIVE_OTP, folded.outcome)
+        assertEquals("", folded.cloudBody)
+
+        val grouped = mixed.splitMessages(listOf("验证码 123456" to 1L, "上午9点开班会" to 2L))
+            .map { NotificationFourFieldExtractor.extract(it, config)!! }
+        assertEquals(listOf(ExtractionOutcome.DROPPED_SENSITIVE_OTP, ExtractionOutcome.COMPLETE_BODY), grouped.map { it.outcome })
+        assertFalse(grouped.last().cloudBody.contains("123456"))
     }
 
     @Test

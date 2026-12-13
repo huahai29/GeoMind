@@ -17,6 +17,7 @@ enum class TaskCategory(val label: String) {
 enum class SourceType(val label: String) {
     MANUAL("手动创建"),
     SHARE_OCR("截屏/文本导入"),
+    SHARE_TEXT("文本导入"),
     NOTIFICATION("通知栏感知")
 }
 

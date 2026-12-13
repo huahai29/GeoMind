@@ -22,6 +22,7 @@ enum class MessageTimeConfidence {
      * 从聊天界面 OCR 明确提取到含具体日期+时刻的时间条（如 2026年12月11日 18:05）
      */
     EXACT_CHAT_HEADER,
+    INFERRED_YEAR,
 
     /**
      * 截图时间（EXIF/导入时间）不等于消息发送时间，无法确定原消息日期，交由用户核对
@@ -33,7 +34,8 @@ data class OcrMessageSegment(
     val cleanedText: String,
     val extractedMessageTimestampMillis: Long?,
     val timeConfidence: MessageTimeConfidence,
-    val detectedHeaderText: String? = null
+    val detectedHeaderText: String? = null,
+    val referenceTimestampMillis: Long? = extractedMessageTimestampMillis
 )
 
 data class BatchLimitOutcome<T>(
@@ -97,6 +99,7 @@ object OcrChatTextProcessor {
         val segments = mutableListOf<OcrMessageSegment>()
         val cleaned = mutableListOf<String>()
         var timestamp: Long? = null
+        var reference: Long? = null
         var header: String? = null
 
         fun finishSegment() {
@@ -104,8 +107,13 @@ object OcrChatTextProcessor {
             segments += OcrMessageSegment(
                 cleanedText = cleaned.joinToString("\n"),
                 extractedMessageTimestampMillis = timestamp,
-                timeConfidence = if (timestamp == null) MessageTimeConfidence.UNKNOWN else MessageTimeConfidence.EXACT_CHAT_HEADER,
-                detectedHeaderText = header
+                timeConfidence = when {
+                    timestamp != null -> MessageTimeConfidence.EXACT_CHAT_HEADER
+                    reference != null -> MessageTimeConfidence.INFERRED_YEAR
+                    else -> MessageTimeConfidence.UNKNOWN
+                },
+                detectedHeaderText = header,
+                referenceTimestampMillis = reference
             )
             cleaned.clear()
         }
@@ -122,11 +130,12 @@ object OcrChatTextProcessor {
             val short = MONTH_DAY_TIME_HEADER.matchEntire(line)
             if (full != null || short != null || UNANCHORED_HEADER.matches(line)) {
                 finishSegment()
-                timestamp = when {
+                reference = when {
                     full != null -> parseTimestamp(full, line, referenceDate, zone, hasYear = true)
                     short != null -> parseTimestamp(short, line, referenceDate, zone, hasYear = false)
                     else -> null
                 }
+                timestamp = reference.takeIf { full != null }
                 header = line
                 return@forEachIndexed
             }
@@ -157,7 +166,9 @@ object OcrChatTextProcessor {
             else -> hour
         }
         return runCatching {
-            LocalDate.of(year, month, day).atTime(hourOfDay, minute).atZone(zone).toInstant().toEpochMilli()
+            val date = LocalDate.of(year, month, day)
+            if (date.isAfter(referenceDate)) return null
+            date.atTime(hourOfDay, minute).atZone(zone).toInstant().toEpochMilli()
         }.getOrNull()
     }
 }

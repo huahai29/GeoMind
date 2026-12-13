@@ -21,6 +21,7 @@ import com.geomind.app.engine.classifyLocationUpdate
 import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.NotificationWhitelistConfig
 import com.geomind.app.engine.OcrBatchLimitPolicy
+import com.geomind.app.engine.OcrImportCoordinator
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.PrivacyMasker
 import com.geomind.app.engine.ProposalAction
@@ -46,6 +47,8 @@ import com.geomind.app.service.NotificationSourceMetrics
 import com.geomind.app.service.TaskReminderScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -111,6 +114,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     val savingManual = _savingManual.asStateFlow()
     private val taskWrites = Mutex()
     private val imports = Mutex()
+    private val ocrImports = OcrImportCoordinator(viewModelScope, imports)
+    val isOcrImportActive = ocrImports.active
 
     // 自选待办路线规划状态
     private val _selectedTaskIds = MutableStateFlow<Set<Long>>(emptySet())
@@ -236,6 +241,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun enqueueProposals(proposals: List<ParsedProposalItem>) = taskWrites.withLock {
+        currentCoroutineContext().ensureActive()
         val config = NotificationCaptureStore.config.value
         _pendingProposals.value = (_pendingProposals.value + proposals.filter(config::allowsProposal)).distinctProposals()
     }
@@ -637,9 +643,12 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         sourcePrefix: String = "截屏离线OCR"
     ) {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
-            imports.withLock { parseScreenshots(uris, sourcePrefix) }
-        }
+        ocrImports.submit { parseScreenshots(uris, sourcePrefix) }
+    }
+
+    fun cancelScreenshotImport() {
+        ocrImports.cancel()
+        _toastMessage.value = "已取消截图识别"
     }
 
     private suspend fun parseScreenshots(uris: List<Uri>, sourcePrefix: String) {
@@ -670,7 +679,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                         sourceApp = sourceLabel,
                         messageTimestampMillis = segment.extractedMessageTimestampMillis,
                         activeTasks = active,
-                        knownPlaces = allPlaces
+                        knownPlaces = allPlaces,
+                        referenceTimestampMillis = segment.referenceTimestampMillis
                     )
                 }
                 allProposals.addAll(proposals)
@@ -1186,6 +1196,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearAllLocalData() {
+        ocrImports.cancel()
         viewModelScope.launch {
             imports.withLock {
                 taskWrites.withLock {

@@ -15,7 +15,8 @@ import com.geomind.app.engine.HybridTaskParseRouter
 import com.geomind.app.engine.MonitoredAppCatalog
 import com.geomind.app.engine.NotificationFourFieldExtractor
 import com.geomind.app.engine.NotificationExtractionResult
-import com.geomind.app.engine.parsingTimestamp
+import com.geomind.app.engine.referenceTime
+import com.geomind.app.engine.trustedSendTime
 import com.geomind.app.engine.splitMessages
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -170,10 +171,12 @@ class GeoMindNotificationListener : NotificationListenerService() {
             val allPlaces = db.placeDao().getAllPlaces()
             if (NotificationCaptureStore.generation != generation) return
             val connection = NotificationCloudSettings.connection(applicationContext)
-            val timestamp = input.parsingTimestamp(extracted)
+            val timestamp = input.trustedSendTime()
+            val reference = input.referenceTime(extracted)
             val result = (connection?.router ?: offlineRouter).parse(
                 extracted.mergedText, extracted.sourceLabel, timestamp, activeTasks, allPlaces,
-                cloudBody = extracted.cloudBody
+                cloudBody = extracted.cloudBody,
+                referenceTimestampMillis = reference
             ) {
                 NotificationCaptureStore.generation == generation && connection != null &&
                     NotificationCloudSettings.isCurrent(connection)
@@ -181,7 +184,8 @@ class GeoMindNotificationListener : NotificationListenerService() {
             if (connection != null && result.routeLayer == DeepSeekL2Parser.ROUTE_LAYER_L2) {
                 val published = NotificationCloudSettings.publishIfCurrent(connection) { publish(capture, result.proposals) }
                 if (!published) {
-                    val offline = offlineRouter.parse(extracted.mergedText, extracted.sourceLabel, timestamp, activeTasks, allPlaces)
+                    val offline = offlineRouter.parse(extracted.mergedText, extracted.sourceLabel, timestamp,
+                        activeTasks, allPlaces, referenceTimestampMillis = reference)
                     publish(capture, offline.proposals)
                 }
             } else {
