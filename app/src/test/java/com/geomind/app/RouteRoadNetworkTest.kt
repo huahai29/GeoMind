@@ -9,6 +9,7 @@ import com.geomind.app.engine.RouteDistanceSource
 import com.geomind.app.engine.WalkLegMetrics
 import com.geomind.app.engine.classifyLocationUpdate
 import com.geomind.app.service.WalkMatrixResult
+import com.geomind.app.ui.routeRoadLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -109,6 +110,8 @@ class RouteRoadNetworkTest {
         assertEquals(RouteDistanceSource.OFFLINE_ESTIMATE, plan.distanceSource)
         assertEquals(180, plan.stops.first().legDistanceMeters)
         assertEquals(listOf(true, false), plan.routeLegs.map { it.isRoadNetwork })
+        assertEquals("实线步行 · 虚线估算", routeRoadLabel(plan, refreshing = false))
+        assertEquals("高德步行路网计算中...", routeRoadLabel(plan, refreshing = true))
     }
 
     @Test
@@ -139,5 +142,14 @@ class RouteRoadNetworkTest {
         val result = WalkMatrixResult(emptyMap(), 1, setOf(1008))
         assertTrue(result.failureHint().orEmpty().contains("SHA-1"))
         assertTrue(result.failureHint().orEmpty().contains("1008"))
+    }
+
+    @Test
+    fun unavailableRoadNetworkLeavesAnHonestEstimate() {
+        val start = GeoPoint("起点", 34.245, 108.912)
+        val destination = PlaceEntity(id = 1, name = "终点", latitude = 34.246, longitude = 108.912)
+        val plan = RouteDetourEngine().planRoute(start, emptyList(), mapOf(1L to destination), destination)
+        assertEquals("⚠ 离线直线估算", routeRoadLabel(plan, refreshing = false))
+        assertTrue(WalkMatrixResult(emptyMap(), 1, setOf(1802)).failureHint().orEmpty().contains("网络异常"))
     }
 }
