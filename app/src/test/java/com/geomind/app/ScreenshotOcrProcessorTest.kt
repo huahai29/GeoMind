@@ -8,6 +8,7 @@ import com.geomind.app.engine.OcrImportCoordinator
 import com.geomind.app.data.entity.SourceType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -153,7 +154,7 @@ class ScreenshotOcrProcessorTest {
                 entered.complete(Unit)
                 release.await()
             }
-            coroutineContext.ensureActive()
+            currentCoroutineContext().ensureActive()
             delivered += "old"
         }
         entered.await()
@@ -163,6 +164,28 @@ class ScreenshotOcrProcessorTest {
         assertTrue(delivered.isEmpty())
         release.complete(Unit)
         while (imports.active.value) yield()
+        assertEquals(listOf("latest"), delivered)
+
+        val secondEntered = CompletableDeferred<Unit>()
+        val secondRelease = CompletableDeferred<Unit>()
+        val finished = CompletableDeferred<Unit>()
+        imports.submit {
+            try {
+                withContext(NonCancellable) {
+                    secondEntered.complete(Unit)
+                    secondRelease.await()
+                }
+                currentCoroutineContext().ensureActive()
+                delivered += "canceled"
+            } finally {
+                finished.complete(Unit)
+            }
+        }
+        secondEntered.await()
+        imports.cancel()
+        secondRelease.complete(Unit)
+        finished.await()
+        assertFalse(imports.active.value)
         assertEquals(listOf("latest"), delivered)
     }
 }
