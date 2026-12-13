@@ -40,6 +40,7 @@ import com.geomind.app.service.AmapWalkingRouteService
 import com.geomind.app.service.AmapStatus
 import com.geomind.app.service.IncompleteNotificationCard
 import com.geomind.app.service.NotificationCaptureStore
+import com.geomind.app.service.NotificationInbox
 import com.geomind.app.service.NotificationCloudSettings
 import com.geomind.app.service.CloudRelayQuotaException
 import com.geomind.app.service.NotificationSourceMetrics
@@ -80,6 +81,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     private val placeDao = db.placeDao()
     private val logDao = db.captureLogDao()
     private val receiptDao = db.taskWriteReceiptDao()
+    private val inbox = db.notificationInboxDao()
 
     private val masker = PrivacyMasker()
     private val localParser = LocalTaskParser(masker)
@@ -218,20 +220,46 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     init {
         NotificationCaptureStore.ensureLoaded(getApplication())
         viewModelScope.launch(Dispatchers.IO) { NotificationCloudSettings.connection(getApplication()) }
-        observeLiveNotifications()
+        observeNotificationInbox()
     }
 
-    private fun observeLiveNotifications() {
+    private fun observeNotificationInbox() {
         viewModelScope.launch {
-            NotificationCaptureStore.incomingProposals.collect { incoming ->
-                if (incoming.isNotEmpty()) {
-                    val batch = NotificationCaptureStore.consumeIncomingProposals()
-                    if (batch.isNotEmpty()) {
-                        enqueueProposals(batch)
-                        _toastMessage.value = "通知栏捕获到 ${batch.size} 条待核对事项"
-                    }
+            val store = NotificationCaptureStore
+            combine(inbox.observePending(), store.hasSystemAccess, store.config) { _, _, _ -> Unit }.collect {
+                taskWrites.withLock {
+                    val previous = _pendingProposals.value
+                    val existing = previous.associateBy { it.operationId }
+                    val cutoff = System.currentTimeMillis() - NotificationInbox.RETENTION_MS
+                    val persisted = if (!store.hasSystemAccess.value) emptyList() else inbox.pending()
+                        .asSequence()
+                        .filter { it.receivedAt >= cutoff && store.config.value.isPackageAllowed(it.packageName) &&
+                            store.config.value.matchesQqGroupFilter(it.packageName, it.notificationTitle) }
+                        .sortedWith(compareBy({ it.receivedAt }, { it.id }))
+                        .toList()
+                        .mapNotNull { entry ->
+                            existing[entry.id] ?: try {
+                                NotificationInbox.restore(db, entry)
+                            } catch (e: org.json.JSONException) {
+                                inbox.consume(entry.id)
+                                null
+                            } catch (e: IllegalArgumentException) {
+                                inbox.consume(entry.id)
+                                null
+                            }
+                        }
+                    val byId = persisted.associateBy { it.operationId }
+                    val retained = previous.filter { it.sourceType != SourceType.NOTIFICATION || it.operationId in byId }
+                    _pendingProposals.value = retained + persisted.filter { it.operationId !in existing }
                 }
             }
+        }
+    }
+
+    fun refreshNotificationAccess() {
+        val granted = NotificationCaptureStore.refreshSystemAccess(getApplication())
+        viewModelScope.launch {
+            taskWrites.withLock { NotificationCaptureStore.pruneInbox(getApplication(), granted) }
         }
     }
 
@@ -764,7 +792,13 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             return null
         }
         val message = db.withTransaction {
-            if (receiptDao.get(proposal.operationId) != null) return@withTransaction "该提议已经确认"
+            if (proposal.sourceType == SourceType.NOTIFICATION && !canDecideNotification(proposal)) {
+                return@withTransaction "通知待确认项已清理或通知使用权已关闭"
+            }
+            if (receiptDao.get(proposal.operationId) != null) {
+                inbox.consume(proposal.operationId)
+                return@withTransaction "该提议已经确认"
+            }
             val allPlaces = placeDao.getAllPlaces()
             val candidates = TaskUpdateEngine.placeCandidates(proposal.patch.placeKeyword, allPlaces)
             val selectedPlace = candidates.firstOrNull { it.id == selectedPlaceId }
@@ -824,8 +858,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             }
             logDao.insert(
                 CaptureLogEntity(
-                    sourcePkg = proposal.sourceApp,
-                    maskedSnippet = proposal.maskedPreview.ifBlank { masker.buildMaskedBundle(proposal.evidenceQuote, emptyList()).maskedText },
+                    sourcePkg = proposal.notificationPackage ?: proposal.sourceType.name,
+                    maskedSnippet = "",
                     routeLayer = proposal.routeLayer,
                     userAction = UserFeedbackAction.ACCEPTED
                 )
@@ -833,6 +867,11 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             if (update == null) {
                 receiptDao.insert(TaskWriteReceipt(proposal.operationId, newTask?.id, newTask?.version))
             }
+            if (proposal.sourceType == SourceType.NOTIFICATION) {
+                check(canDecideNotification(proposal))
+                inbox.consume(proposal.operationId)
+            }
+            logDao.prune(now - NotificationInbox.RETENTION_MS)
             text
         }
 
@@ -906,18 +945,30 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private suspend fun canDecideNotification(proposal: ParsedProposalItem): Boolean =
+        NotificationCaptureStore.hasSystemAccess.value &&
+            NotificationCaptureStore.config.value.allowsProposal(proposal) &&
+            inbox.containsPending(proposal.operationId)
+
     fun dismissProposal(proposal: ParsedProposalItem) {
         viewModelScope.launch {
-            if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== proposal) return@launch
-            _pendingProposals.value = _pendingProposals.value.filterNot { it === proposal }
-            logDao.insert(
-                CaptureLogEntity(
-                    sourcePkg = proposal.sourceApp,
-                    maskedSnippet = proposal.maskedPreview,
-                    routeLayer = proposal.routeLayer,
-                    userAction = UserFeedbackAction.IGNORED
-                )
-            )
+            taskWrites.withLock {
+                if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== proposal) return@withLock
+                db.withTransaction {
+                    if (proposal.sourceType == SourceType.NOTIFICATION) {
+                        if (!canDecideNotification(proposal)) return@withTransaction
+                        inbox.consume(proposal.operationId)
+                    }
+                    logDao.insert(CaptureLogEntity(
+                        sourcePkg = proposal.notificationPackage ?: proposal.sourceType.name,
+                        maskedSnippet = "",
+                        routeLayer = proposal.routeLayer,
+                        userAction = UserFeedbackAction.IGNORED
+                    ))
+                    logDao.prune(System.currentTimeMillis() - NotificationInbox.RETENTION_MS)
+                }
+                _pendingProposals.value = _pendingProposals.value.filterNot { it === proposal }
+            }
         }
     }
 
@@ -1177,7 +1228,13 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateWhitelistConfig(transform: (NotificationWhitelistConfig) -> NotificationWhitelistConfig) {
         NotificationCaptureStore.updateConfig(getApplication(), transform)
-        _pendingProposals.value = _pendingProposals.value.filter(NotificationCaptureStore.config.value::allowsProposal)
+        val updated = NotificationCaptureStore.config.value
+        _pendingProposals.value = _pendingProposals.value.filter(updated::allowsProposal)
+        viewModelScope.launch {
+            taskWrites.withLock {
+                NotificationCaptureStore.pruneInbox(getApplication(), NotificationCaptureStore.hasSystemAccess.value, updated)
+            }
+        }
     }
 
     fun dismissIncompleteNotification(id: Long) {
@@ -1194,13 +1251,14 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             imports.withLock {
                 taskWrites.withLock {
                     db.withTransaction {
+                        NotificationCaptureStore.clearMetricsAndPending()
+                        inbox.clear()
                         taskDao.getActiveTasks().forEach { db.recordReminderChange(it, null) }
                         taskDao.clearAll()
                         revisionDao.clearAll()
                         logDao.clearAll()
                         receiptDao.clearAll()
                     }
-                    NotificationCaptureStore.clearMetricsAndPending()
                     _pendingProposals.value = emptyList()
                     _selectedTaskIds.value = emptySet()
                     _toastMessage.value = "已清空全部本地事项、待核对提议、历史记录与脱敏日志"

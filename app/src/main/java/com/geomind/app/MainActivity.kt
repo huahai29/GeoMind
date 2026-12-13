@@ -98,6 +98,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        viewModel.refreshNotificationAccess()
         // 用户可能在另一个分享入口开启了应用锁。
         val enabled = PrivacySettings.locked(this)
         if (enabled != lockEnabled) {

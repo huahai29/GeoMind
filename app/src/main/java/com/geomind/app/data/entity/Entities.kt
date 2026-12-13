@@ -6,6 +6,15 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.TypeConverter
 
+@Entity(tableName = "notification_inbox")
+data class NotificationInboxEntry(
+    @PrimaryKey val id: String,
+    val packageName: String,
+    val notificationTitle: String,
+    val receivedAt: Long,
+    val payload: String?
+)
+
 @Entity(tableName = "pending_reminder_changes")
 data class ReminderChange(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
