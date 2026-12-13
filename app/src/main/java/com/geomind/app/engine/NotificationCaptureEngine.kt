@@ -197,7 +197,8 @@ data class NotificationExtractionResult(
     val extractedFieldUsed: String,
     val mergedText: String,
     val title: String,
-    val hasHiddenMessages: Boolean = false
+    val hasHiddenMessages: Boolean = false,
+    val cloudBody: String = ""
 )
 
 /**
@@ -210,7 +211,11 @@ object NotificationFourFieldExtractor {
     private val EMPTY_SHELL_REGEX = Regex(
         """^(?:\[\d+条\]\s*)?(?:你?有?[一\d]+条新消息|收到[一\d]+条新消息|新消息提醒|\[图片\]|\[语音\]|\[视频\]|\[表情\]|\[动画表情\]|发来一条消息|请求添加你为好友)$"""
     )
-    private val TRUNCATED_HINT_REGEX = Regex("""(?:\.\.\.|…)\s*$|\[长消息\]|点击查看详情|查看全文|展开查看""")
+    private val TRUNCATED_HINT_REGEX = Regex("""(?:\.\.\.|…)\s*$|[\[【](?:长消息|消息过长)[\]】]|点击查看详情|查看全文|展开查看""")
+    private val UNFINISHED_QQ_FIELD = Regex(
+        """(?:改到|调到|改至|改在|移至|安排在|调整为|请带上?|请携带|地点\s*[:：]|时间\s*[:：])\s*$"""
+    )
+    private val UNFINISHED_QQ_TAIL = Regex("""[，,、；;：:]$|(?:并且|以及|包括|例如|如下|分别为|需要携带)$""")
 
     fun extract(
         input: FourFieldNotificationInput,
@@ -294,8 +299,9 @@ object NotificationFourFieldExtractor {
             )
         }
 
-        // 残缺/截断通知检测（尾部省略号或“点击查看详情”且缺少明确可执行要素）
-        if (TRUNCATED_HINT_REGEX.containsMatchIn(bodyOnly)) {
+        val truncated = TRUNCATED_HINT_REGEX.containsMatchIn(bodyOnly) ||
+            (isQq && appearsCutOff(bodyOnly))
+        if (truncated) {
             return NotificationExtractionResult(
                 outcome = ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION,
                 sourceLabel = sourceLabel,
@@ -314,8 +320,19 @@ object NotificationFourFieldExtractor {
             extractedFieldUsed = fieldUsed,
             mergedText = combined,
             title = cleanTitle,
-            hasHiddenMessages = hidden
+            hasHiddenMessages = hidden,
+            cloudBody = if (isQq) combined else body
         )
+    }
+
+    private fun appearsCutOff(body: String): Boolean {
+        if (UNFINISHED_QQ_FIELD.containsMatchIn(body)) return true
+        // 长度只用于筛选预览，QQ 折叠条数或一条很长的完整消息本身都不能证明截断。
+        if (body.length < 60) return false
+        return UNFINISHED_QQ_TAIL.containsMatchIn(body) ||
+            listOf('（' to '）', '(' to ')', '【' to '】', '《' to '》').any { (open, close) ->
+                body.count { it == open } > body.count { it == close }
+            }
     }
 
     private fun buildSourceLabel(appName: String, title: String): String {

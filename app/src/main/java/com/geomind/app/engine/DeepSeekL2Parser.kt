@@ -2,10 +2,16 @@ package com.geomind.app.engine
 
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -13,6 +19,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class DeepSeekConfig(
     val apiKey: String,
@@ -43,7 +51,7 @@ class DeepSeekL2Parser(
 ) {
 
     @Throws(IOException::class)
-    fun parse(
+    suspend fun parse(
         rawText: String,
         sourceApp: String,
         messageTimestampMillis: Long?,
@@ -71,15 +79,9 @@ class DeepSeekL2Parser(
             .build()
 
         if (!allowRequest()) throw IOException("云解析授权已关闭")
-        val responseBodyText = client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("DeepSeek HTTP ${response.code}")
-            }
-            response.peekBody(MAX_RESPONSE_BYTES + 1).use { body ->
-                if (body.contentLength() > MAX_RESPONSE_BYTES) throw IOException("DeepSeek 响应过大")
-                body.string()
-            }
-        }
+        val responseBodyText = client.newCall(request).awaitBody()
+        currentCoroutineContext().ensureActive()
+        if (!allowRequest()) throw IOException("云解析授权已关闭")
 
         val contentJson = extractAssistantContentJson(responseBodyText)
         return parseModelItems(
@@ -88,6 +90,32 @@ class DeepSeekL2Parser(
             sourceApp = sourceApp,
             messageTimestampMillis = messageTimestampMillis
         )
+    }
+
+    private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val body = try {
+                    response.use {
+                        if (!continuation.isActive) return
+                        if (!it.isSuccessful) throw IOException("DeepSeek HTTP ${it.code}")
+                        it.peekBody(MAX_RESPONSE_BYTES + 1).use { preview ->
+                            if (preview.contentLength() > MAX_RESPONSE_BYTES) throw IOException("DeepSeek 响应过大")
+                            preview.string()
+                        }
+                    }
+                } catch (e: IOException) {
+                    continuation.resumeWithException(e)
+                    return
+                }
+                continuation.resume(body)
+            }
+        })
     }
 
     internal fun buildChatCompletionsRequestBody(
@@ -183,13 +211,14 @@ class DeepSeekL2Parser(
         sourceApp: String,
         messageTimestampMillis: Long?
     ): List<ParsedProposalItem> {
-        val itemsArr = contentJson.optJSONArray("items") ?: return emptyList()
+        val itemsArr = contentJson.optJSONArray("items") ?: throw IOException("云解析返回缺少事项列表")
+        if (itemsArr.length() > MAX_ITEMS) throw IOException("云解析返回事项过多")
         val session = bundle.session
         val results = mutableListOf<ParsedProposalItem>()
 
         for (i in 0 until itemsArr.length()) {
-            val obj = itemsArr.optJSONObject(i) ?: continue
-            val rawAction = obj.optString("action", "IGNORE").uppercase(Locale.ROOT)
+            val obj = itemsArr.optJSONObject(i) ?: throw IOException("云解析返回事项格式无效")
+            val rawAction = obj.boundedString("action", 16)?.uppercase(Locale.ROOT)
             val parsedAction = when (rawAction) {
                 "CREATE" -> ProposalAction.CREATE
                 "UPDATE" -> ProposalAction.UPDATE
@@ -198,15 +227,17 @@ class DeepSeekL2Parser(
             }
             if (parsedAction == ProposalAction.IGNORE) continue
 
-            val targetTempId = obj.optNullableString("target_temp_id")
-            val targetTask = session.resolveTask(targetTempId)
+            val targetTempId = obj.boundedString("target_temp_id", 16)
+            val targetTask = session.resolveTask(targetTempId).takeUnless { parsedAction == ProposalAction.CREATE }
 
             // 防错守卫 1：UPDATE / DUPLICATE 必须能映射回候选事项
             if ((parsedAction == ProposalAction.UPDATE || parsedAction == ProposalAction.DUPLICATE) && targetTask == null) {
                 continue
             }
 
-            val rawQuote = obj.optNullableString("evidence_quote") ?: bundle.maskedText
+            val rawQuote = obj.boundedString("evidence_quote", 1200)
+                ?: throw IOException("云解析返回缺少原文证据")
+            if (rawQuote !in bundle.maskedText) throw IOException("云解析返回的证据不在本次输入中")
             val restoredQuote = session.restore(rawQuote)
             val maskedPreview = rawQuote
 
@@ -232,16 +263,16 @@ class DeepSeekL2Parser(
                 continue
             }
 
-            val patchObj = obj.optJSONObject("patch") ?: JSONObject()
-            val title = session.restoreNullable(patchObj.optNullableString("title"))
-            val detailAppend = session.restoreNullable(patchObj.optNullableString("detail_append"))
-            val detailReplace = session.restoreNullable(patchObj.optNullableString("detail_replace"))
-            val placeKeyword = session.restoreNullable(patchObj.optNullableString("place_keyword"))
-            val category = patchObj.optNullableString("category")?.let { catName ->
+            val patchObj = obj.optJSONObject("patch") ?: throw IOException("云解析返回缺少变更字段")
+            val title = session.restoreNullable(patchObj.boundedString("title", 120))
+            val detailAppend = session.restoreNullable(patchObj.boundedString("detail_append", 1000))
+            val detailReplace = session.restoreNullable(patchObj.boundedString("detail_replace", 1000))
+            val placeKeyword = session.restoreNullable(patchObj.boundedString("place_keyword", 120))
+            val category = patchObj.boundedString("category", 24)?.let { catName ->
                 runCatching { TaskCategory.valueOf(catName.uppercase(Locale.ROOT)) }.getOrNull()
             }
 
-            val deadlineStr = patchObj.optNullableString("deadline")
+            val deadlineStr = patchObj.boundedString("deadline", 32)
             var deadlineMillis = parseDateTimeMillis(deadlineStr)
             var timeUncertain = obj.optBoolean("time_uncertain", false)
 
@@ -254,7 +285,7 @@ class DeepSeekL2Parser(
                 timeUncertain = true
             }
 
-            val changeSummary = session.restoreNullable(obj.optNullableString("change_summary"))
+            val changeSummary = session.restoreNullable(obj.boundedString("change_summary", 280))
 
             val finalAction = if (parsedAction == ProposalAction.UPDATE &&
                 title == null &&
@@ -293,9 +324,11 @@ class DeepSeekL2Parser(
         return results
     }
 
-    private fun JSONObject.optNullableString(key: String): String? {
+    private fun JSONObject.boundedString(key: String, maxLength: Int): String? {
         if (!has(key) || isNull(key)) return null
-        val v = optString(key, "").trim()
+        val value = opt(key) as? String ?: throw IOException("云解析返回字段格式无效")
+        if (value.length > maxLength) throw IOException("云解析返回字段过长")
+        val v = value.trim()
         return if (v.isEmpty() || v.equals("null", ignoreCase = true)) null else v
     }
 
@@ -320,6 +353,7 @@ class DeepSeekL2Parser(
     companion object {
         const val ROUTE_LAYER_L2 = "L2_DEEPSEEK"
         private const val MAX_RESPONSE_BYTES = 128L * 1024
+        private const val MAX_ITEMS = 12
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val EXPLICIT_DATE_REGEX = Regex("""(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}|\d{1,2}月\d{1,2}[日号])""")
         private val RELATIVE_DATE_HINT_REGEX = Regex("""今天|明天|明早|明晚|后天|本周|这周|下周|今晚|明上午""")

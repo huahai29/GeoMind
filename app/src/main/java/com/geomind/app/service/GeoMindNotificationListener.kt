@@ -1,6 +1,7 @@
 package com.geomind.app.service
 
 import android.app.Notification
+import android.app.PendingIntent
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -8,6 +9,7 @@ import androidx.core.app.NotificationCompat
 import com.geomind.app.data.GeoMindDatabase
 import com.geomind.app.data.entity.SourceType
 import com.geomind.app.engine.ExtractionOutcome
+import com.geomind.app.engine.DeepSeekL2Parser
 import com.geomind.app.engine.FourFieldNotificationInput
 import com.geomind.app.engine.HybridTaskParseRouter
 import com.geomind.app.engine.MonitoredAppCatalog
@@ -16,11 +18,15 @@ import com.geomind.app.engine.NotificationExtractionResult
 import com.geomind.app.engine.parsingTimestamp
 import com.geomind.app.engine.splitMessages
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import com.geomind.app.engine.NotificationReplayFilter
+import com.geomind.app.engine.ParsedProposalItem
 
 /**
  * Phase 3B Android 官方通知栏监听服务（严禁 AccessibilityService，纯官方 NotificationListenerService）：
@@ -35,12 +41,29 @@ class GeoMindNotificationListener : NotificationListenerService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val replayFilter = NotificationReplayFilter()
-
     private val offlineRouter = HybridTaskParseRouter()
+    private val captureQueue = Channel<QueuedCapture>(capacity = 32)
+
+    private data class QueuedCapture(
+        val input: FourFieldNotificationInput,
+        val extracted: NotificationExtractionResult,
+        val generation: Long,
+        val metricsGeneration: Long,
+        val metricName: String,
+        val startNs: Long,
+        val contentIntent: PendingIntent?
+    )
 
     override fun onCreate() {
         super.onCreate()
         NotificationCaptureStore.ensureLoaded(applicationContext)
+        serviceScope.launch {
+            NotificationCaptureStore.generationChanges.collectLatest { generation ->
+                for (capture in captureQueue) {
+                    if (capture.generation == generation) parseCapture(capture)
+                }
+            }
+        }
     }
 
     override fun onListenerConnected() {
@@ -58,11 +81,13 @@ class GeoMindNotificationListener : NotificationListenerService() {
         super.onDestroy()
         NotificationCaptureStore.setListenerConnected(false)
         serviceScope.cancel()
+        captureQueue.cancel()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
         NotificationCaptureStore.ensureLoaded(applicationContext)
+        if (!NotificationCaptureStore.isListenerConnected.value) return
         val generation = NotificationCaptureStore.generation
         val config = NotificationCaptureStore.config.value
 
@@ -99,7 +124,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
 
             ExtractionOutcome.EMPTY_SHELL -> {
                 if (extracted.hasHiddenMessages && !replayFilter.duplicate(fingerprint, extracted.title, null, android.os.SystemClock.elapsedRealtime())) {
-                    addCompletionCard(input, extracted, notification, generation)
+                    addCompletionCard(input, extracted, notification.contentIntent, generation)
                 }
                 NotificationCaptureStore.recordMetric(
                     generation, metricsGeneration,
@@ -116,78 +141,92 @@ class GeoMindNotificationListener : NotificationListenerService() {
                     sourceName = sourceMetricName,
                     isTruncated = true
                 )
-                addCompletionCard(input, extracted, notification, generation)
+                addCompletionCard(input, extracted, notification.contentIntent, generation)
                 return
             }
 
             ExtractionOutcome.COMPLETE_BODY -> {
                 if (replayFilter.duplicate(fingerprint, extracted.mergedText, input.messageTimestampMillis, android.os.SystemClock.elapsedRealtime())) return
-                if (extracted.hasHiddenMessages) addCompletionCard(input, extracted, notification, generation)
-                val appContext = applicationContext
-                serviceScope.launch {
-                    try {
-                        val db = GeoMindDatabase.getInstance(appContext)
-                        val activeTasks = db.taskDao().getActiveTasks()
-                        val allPlaces = db.placeDao().getAllPlaces()
-                        if (NotificationCaptureStore.generation != generation) return@launch
-                        val connection = NotificationCloudSettings.connection(appContext)
-                        if (NotificationCaptureStore.generation != generation) return@launch
-                        val timestamp = input.parsingTimestamp(extracted)
-                        val result = (connection?.router ?: offlineRouter).parse(
-                            extracted.mergedText, extracted.sourceLabel, timestamp, activeTasks, allPlaces
-                        ) {
-                            NotificationCaptureStore.generation == generation && connection != null &&
-                                NotificationCloudSettings.isCurrent(connection)
-                        }
-                        val proposals = if (connection != null && !NotificationCloudSettings.isCurrent(connection)) {
-                            offlineRouter.parse(extracted.mergedText, extracted.sourceLabel, timestamp, activeTasks, allPlaces).proposals
-                        } else result.proposals
-                        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-                        NotificationCaptureStore.recordMetric(
-                            generation, metricsGeneration,
-                            sourceName = sourceMetricName,
-                            isCompleteBody = true,
-                            isTruncated = extracted.hasHiddenMessages,
-                            latencyMs = elapsedMs
-                        )
-                        if (proposals.isNotEmpty()) {
-                            NotificationCaptureStore.pushIncomingProposals(
-                                proposals.map {
-                                    it.copy(sourceType = SourceType.NOTIFICATION, notificationPackage = pkg, notificationTitle = extracted.title)
-                                },
-                                expectedGeneration = generation
-                            )
-                        }
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (error: Exception) {
-                        Log.w("GeoMindNotification", "Could not parse notification: ${error.javaClass.simpleName}")
-                        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-                        NotificationCaptureStore.recordMetric(
-                            generation, metricsGeneration,
-                            sourceName = sourceMetricName,
-                            isCompleteBody = true,
-                            isTruncated = extracted.hasHiddenMessages,
-                            latencyMs = elapsedMs
-                        )
-                    }
+                if (extracted.hasHiddenMessages) addCompletionCard(input, extracted, notification.contentIntent, generation)
+                val capture = QueuedCapture(
+                    input, extracted, generation, metricsGeneration, sourceMetricName, startNs, notification.contentIntent
+                )
+                if (captureQueue.trySend(capture).isFailure) {
+                    NotificationCaptureStore.recordMetric(
+                        generation, metricsGeneration, sourceMetricName,
+                        isCompleteBody = true, isTruncated = extracted.hasHiddenMessages, queueFull = true
+                    )
                 }
             }
         }
     }
 
+    private suspend fun parseCapture(capture: QueuedCapture) {
+        val (input, extracted, generation, metricsGeneration, source, startNs, contentIntent) = capture
+        if (NotificationCaptureStore.generation != generation) return
+        try {
+            val db = GeoMindDatabase.getInstance(applicationContext)
+            val activeTasks = db.taskDao().getActiveTasks()
+            val allPlaces = db.placeDao().getAllPlaces()
+            if (NotificationCaptureStore.generation != generation) return
+            val connection = NotificationCloudSettings.connection(applicationContext)
+            val timestamp = input.parsingTimestamp(extracted)
+            val result = (connection?.router ?: offlineRouter).parse(
+                extracted.mergedText, extracted.sourceLabel, timestamp, activeTasks, allPlaces,
+                cloudBody = extracted.cloudBody
+            ) {
+                NotificationCaptureStore.generation == generation && connection != null &&
+                    NotificationCloudSettings.isCurrent(connection)
+            }
+            if (connection != null && result.routeLayer == DeepSeekL2Parser.ROUTE_LAYER_L2) {
+                val published = NotificationCloudSettings.publishIfCurrent(connection) { publish(capture, result.proposals) }
+                if (!published) {
+                    val offline = offlineRouter.parse(extracted.mergedText, extracted.sourceLabel, timestamp, activeTasks, allPlaces)
+                    publish(capture, offline.proposals)
+                }
+            } else {
+                publish(capture, result.proposals)
+                if (connection != null && result.fallbackReason != null && !extracted.hasHiddenMessages) {
+                    NotificationCloudSettings.publishIfCurrent(connection) {
+                        addCompletionCard(input, extracted, contentIntent, generation, manualReview = true)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("GeoMindNotification", "Could not parse notification: ${e.javaClass.simpleName}")
+        } finally {
+            NotificationCaptureStore.recordMetric(
+                generation, metricsGeneration, source, isCompleteBody = true,
+                isTruncated = extracted.hasHiddenMessages, latencyMs = (System.nanoTime() - startNs) / 1_000_000L
+            )
+        }
+    }
+
+    private fun publish(capture: QueuedCapture, proposals: List<ParsedProposalItem>) {
+        NotificationCaptureStore.pushIncomingProposals(
+            proposals.map {
+                it.copy(sourceType = SourceType.NOTIFICATION, notificationPackage = capture.input.packageName,
+                    notificationTitle = capture.extracted.title)
+            },
+            expectedGeneration = capture.generation
+        )
+    }
+
     private fun addCompletionCard(
         input: FourFieldNotificationInput,
         extracted: NotificationExtractionResult,
-        notification: Notification,
-        generation: Long
+        contentIntent: PendingIntent?,
+        generation: Long,
+        manualReview: Boolean = false
     ) {
         NotificationCaptureStore.addIncompleteCard(
             IncompleteNotificationCard(
                 id = System.nanoTime(), sourceLabel = extracted.sourceLabel, packageName = input.packageName,
-                snippet = extracted.mergedText.take(120), contentIntent = notification.contentIntent,
+                snippet = extracted.mergedText.take(120), contentIntent = contentIntent,
                 receivedAtMillis = input.postTimeMillis, notificationTitle = extracted.title,
-                hiddenMessages = extracted.hasHiddenMessages
+                hiddenMessages = extracted.hasHiddenMessages, manualReview = manualReview
             ),
             expectedGeneration = generation
         )

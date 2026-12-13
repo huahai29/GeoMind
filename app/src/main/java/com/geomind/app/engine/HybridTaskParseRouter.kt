@@ -21,12 +21,13 @@ class HybridTaskParseRouter(
     private val l2Parser: DeepSeekL2Parser? = null
 ) {
 
-    fun parse(
+    suspend fun parse(
         rawText: String,
         sourceApp: String,
         messageTimestampMillis: Long?,
         activeTasks: List<TaskEntity>,
         knownPlaces: List<PlaceEntity>,
+        cloudBody: String = rawText,
         allowCloud: () -> Boolean = { true }
     ): HybridParseResult {
         val trimmed = rawText.trim()
@@ -48,23 +49,20 @@ class HybridTaskParseRouter(
         }
 
         // 复杂口语/多事项/疑似变更 -> 尝试走全请求脱敏 L2 DeepSeek
-        if (l2Parser != null && allowCloud()) {
+        val cloudInput = l2Parser?.let { selectCloudInput(cloudBody, localProposals) }
+        if (l2Parser != null && !cloudInput.isNullOrEmpty() && allowCloud()) {
             return try {
                 val l2Proposals = l2Parser.parse(
-                    rawText = trimmed,
+                    rawText = cloudInput,
                     sourceApp = sourceApp,
                     messageTimestampMillis = messageTimestampMillis,
-                    activeTasks = activeTasks,
+                    activeTasks = emptyList(),
                     allowRequest = allowCloud
                 )
                 // 本地对应关系、时间待核对和取消范围优先，仅用云端补全遗漏的原文片段。
                 val additions = l2Proposals.filter { item ->
                     val quote = item.evidenceQuote.trim()
-                    quote.isNotEmpty() && quote in trimmed && item.action == ProposalAction.CREATE &&
-                        localProposals.none { local ->
-                            val localQuote = local.evidenceQuote.trim()
-                            localQuote.isNotEmpty() && (quote in localQuote || localQuote in quote)
-                        }
+                    quote.isNotEmpty() && item.action == ProposalAction.CREATE && cloudInput.lineSequence().any { quote in it }
                 }
                 val combined = (localProposals + additions).distinctProposals()
                 HybridParseResult(combined, if (combined.any { it.routeLayer == DeepSeekL2Parser.ROUTE_LAYER_L2 })
@@ -86,6 +84,16 @@ class HybridTaskParseRouter(
         )
     }
 
+    private fun selectCloudInput(body: String, localProposals: List<ParsedProposalItem>): String? {
+        val localQuotes = localProposals.map { it.evidenceQuote.trim() }.filter { it.isNotEmpty() }
+        val fragments = body.split(CLOUD_FRAGMENT_SEPARATOR).map(String::trim).filter { fragment ->
+            fragment.length >= 4 && !PRIVATE_CONTEXT.containsMatchIn(fragment) &&
+                localQuotes.none { quote -> fragment in quote || quote in fragment }
+        }
+        if (fragments.size > 8) return null
+        return fragments.joinToString("\n").takeIf { it.length <= 2400 }
+    }
+
     internal fun shouldStayOnL1(rawText: String, localProposals: List<ParsedProposalItem>): Boolean {
         if (localProposals.size != 1) return false
         if (CampusNotice.clauses(rawText).size != 1) return false
@@ -100,5 +108,10 @@ class HybridTaskParseRouter(
     companion object {
         const val ROUTE_LAYER_L1 = "L1_LOCAL"
         private val COMPLEX_CHANGE_WORDS = Regex("""改到|调到|改为|换到|转放|改放|转至|取消|延期|顺延|另外|顺便|还有""")
+        private val CLOUD_FRAGMENT_SEPARATOR = Regex("""[\r\n；;。！？]+""")
+        // 私人地址及联系人字段无法靠数字占位符完整脱敏，留在端侧。
+        private val PRIVATE_CONTEXT = Regex(
+            """宿舍|寝室|住址|地址|小区|公寓|门牌|收件人|联系人|姓名[:：]|身份证|学号|验证码|密码|\p{sc=Han}{2,}(?:路|街|巷)\s*\d+号"""
+        )
     }
 }

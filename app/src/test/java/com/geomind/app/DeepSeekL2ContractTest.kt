@@ -8,8 +8,17 @@ import com.geomind.app.engine.HybridTaskParseRouter
 import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.TaskUpdateEngine
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -19,6 +28,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.Calendar
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Phase 2A 离线契约与隐私安全单元测试（无需联网，每次构建必跑）：
@@ -43,7 +54,7 @@ class DeepSeekL2ContractTest {
     }
 
     @Test
-    fun testSerializedHttpRequestBodyHasZeroPrivacyLeakAndLosslessLocalRestore() {
+    fun testSerializedHttpRequestBodyHasZeroPrivacyLeakAndLosslessLocalRestore() = runBlocking {
         val modelReplyJson = JSONObject().put(
             "items",
             org.json.JSONArray().put(
@@ -63,7 +74,7 @@ class DeepSeekL2ContractTest {
                     )
                     put("time_uncertain", false)
                     put("change_summary", "快递换柜至5号楼丰巢柜并更新取件码<CODE_1>")
-                    put("evidence_quote", "包裹已转放5号楼丰巢柜，新取件码<CODE_1>，联系<PHONE_1>")
+                    put("evidence_quote", "包裹已转放5号楼丰巢柜，新取件码<CODE_1>，超18小时收费，联系<PHONE_1>")
                 }
             )
         )
@@ -124,7 +135,8 @@ class DeepSeekL2ContractTest {
             "987654",        // 真实数据库主键 ID
             "445566",        // 真实数据库主键 ID
             "仅用于测试的私密群名",
-            "known_places"
+            "known_places",
+            "教务核对"
         )
         for (secret in forbiddenSecrets) {
             assertFalse("实际外发 HTTP 请求体绝不能包含敏感值: $secret", serializedBody.contains(secret))
@@ -157,7 +169,7 @@ class DeepSeekL2ContractTest {
     }
 
     @Test
-    fun testL2EnforcesStaleGuardAndUnknownMessageTimeGuardLocally() {
+    fun testL2EnforcesStaleGuardAndUnknownMessageTimeGuardLocally() = runBlocking {
         val now = 1_796_970_000_000L
         val existing = TaskEntity(
             id = 10L,
@@ -197,7 +209,7 @@ class DeepSeekL2ContractTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody(guessedDateJson))
 
         val unknownTimeResult = parser.parse(
-            rawText = "明天上午10点改在体育馆二楼",
+            rawText = "大物实验课，明天上午10点改在体育馆二楼",
             sourceApp = "相册截图(时间未知)",
             messageTimestampMillis = null,
             activeTasks = listOf(existing)
@@ -211,7 +223,7 @@ class DeepSeekL2ContractTest {
     }
 
     @Test
-    fun testHybridRouterUsesL1ForSimpleDeliveryAndFallsBackWhenL2Errors() {
+    fun testHybridRouterUsesL1ForSimpleDeliveryAndFallsBackWhenL2Errors() = runBlocking {
         val now = Calendar.getInstance().timeInMillis
         val l2 = DeepSeekL2Parser(
             config = DeepSeekConfig(
@@ -244,7 +256,7 @@ class DeepSeekL2ContractTest {
             sourceTimestampMillis = now - 60_000L
         )
         val fallbackResult = router.parse(
-            rawText = "明天上午的大物实验改到实验楼B301；另外体测补测明天下午4点在南区操场，必带校园卡",
+            rawText = "明天上午的大物实验改到实验楼B301；另外体测补测明天下午4点在南区操场，必带校园卡；迎新志愿者周末领取服务证",
             sourceApp = "QQ群",
             messageTimestampMillis = now,
             activeTasks = listOf(existingClass),
@@ -257,12 +269,10 @@ class DeepSeekL2ContractTest {
     }
 
     @Test
-    fun hybridRoutingSupplementsAComplexNotificationWithoutReplacingLocalResults() {
+    fun hybridRoutingSupplementsAComplexNotificationWithoutReplacingLocalResults() = runBlocking {
         val local = "班会明天下午2点"
         val additional = "迎新志愿者周末领取服务证"
         val items = org.json.JSONArray().apply {
-            put(org.json.JSONObject().put("action", "CREATE").put("evidence_quote", local)
-                .put("patch", org.json.JSONObject().put("title", "错误重复项")))
             put(org.json.JSONObject().put("action", "CREATE").put("evidence_quote", additional)
                 .put("patch", org.json.JSONObject().put("title", "领取志愿服务证").put("category", "LIFE")))
         }
@@ -270,19 +280,94 @@ class DeepSeekL2ContractTest {
         val response = org.json.JSONObject().put("choices", org.json.JSONArray().put(org.json.JSONObject().put("message", message)))
         server.enqueue(MockResponse().setResponseCode(200).setBody(response.toString()))
         val cloud = DeepSeekL2Parser(DeepSeekConfig("test-only-relay-token", endpointUrl = server.url("/chat/completions").toString()))
-        val result = HybridTaskParseRouter(LocalTaskParser(), cloud).parse("$local；$additional", "QQ · 示例群",
-            System.currentTimeMillis(), emptyList(), emptyList())
+        val body = "$local；收件地址是示例小区；请到示例路123号签收；联系人：测试联系人；$additional"
+        val result = HybridTaskParseRouter(LocalTaskParser(), cloud).parse(
+            "私密通知标题：$body", "QQ · 示例群", System.currentTimeMillis(),
+            listOf(TaskEntity(title = "仅保存在本机的任务")), emptyList(), cloudBody = body
+        )
         assertEquals(listOf("班会", "领取志愿服务证"), result.proposals.map { it.patch.title })
         assertEquals(listOf(HybridTaskParseRouter.ROUTE_LAYER_L1, DeepSeekL2Parser.ROUTE_LAYER_L2), result.proposals.map { it.routeLayer })
         val request = server.takeRequest()
         assertEquals("Bearer test-only-relay-token", request.getHeader("Authorization"))
-        assertFalse(request.body.readUtf8().contains("示例群"))
+        val requestText = request.body.readUtf8()
+        for (privateText in listOf("示例群", "示例小区", "示例路123号", "测试联系人", "仅保存在本机", "私密通知标题", local)) {
+            assertFalse(requestText.contains(privateText))
+        }
+        val userJson = JSONObject(JSONObject(requestText).getJSONArray("messages").getJSONObject(1).getString("content"))
+        assertEquals(additional, userJson.getString("masked_text"))
+        assertEquals(0, userJson.getJSONArray("candidate_tasks").length())
 
         var checks = 0
         val revoked = HybridTaskParseRouter(LocalTaskParser(), cloud).parse("$local；$additional", "QQ",
             System.currentTimeMillis(), emptyList(), emptyList()) { ++checks == 1 }
         assertEquals(listOf("班会"), revoked.proposals.map { it.patch.title })
         assertEquals(2, checks)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun invalidCloudItemsFallBackToLocalProposals() = runBlocking {
+        val additional = "迎新志愿者周末领取服务证"
+        fun item(quote: String, title: String) = JSONObject().put("action", "CREATE")
+            .put("evidence_quote", quote).put("patch", JSONObject().put("title", title))
+        fun reply(items: JSONArray): String {
+            val message = JSONObject().put("content", JSONObject().put("items", items).toString())
+            return JSONObject().put("choices", JSONArray().put(JSONObject().put("message", message))).toString()
+        }
+        val replies = listOf(
+            reply(JSONArray().put(item("无关事项明天开会", "伪造事项"))),
+            reply(JSONArray().put(item(additional, "字".repeat(121)))),
+            reply(JSONArray(List(13) { item(additional, "领取服务证") })),
+            reply(JSONArray().put(item(additional, "领取服务证"))) + " ".repeat(128 * 1024)
+        )
+        val router = HybridTaskParseRouter(l2Parser = DeepSeekL2Parser(
+            DeepSeekConfig("test-only-key", endpointUrl = server.url("/").toString())
+        ))
+        for (body in replies) {
+            server.enqueue(MockResponse().setBody(body))
+            val result = router.parse("班会明天下午2点；$additional", "QQ", null, emptyList(), emptyList())
+            assertEquals(listOf("班会"), result.proposals.map { it.patch.title })
+            assertEquals(HybridTaskParseRouter.ROUTE_LAYER_L1, result.routeLayer)
+            assertTrue(result.fallbackReason != null)
+        }
+        assertEquals(replies.size, server.requestCount)
+    }
+
+    @Test
+    fun cancelingCloudParseCancelsItsHttpCall() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val observedCall = AtomicReference<Call>()
+        val client = DeepSeekL2Parser.defaultHttpClient().newBuilder().eventListener(object : EventListener() {
+            override fun callStart(call: Call) {
+                observedCall.set(call)
+            }
+        }).build()
+        val router = HybridTaskParseRouter(l2Parser = DeepSeekL2Parser(
+            DeepSeekConfig("test-only-key", endpointUrl = server.url("/").toString()), client = client
+        ))
+        var published = false
+        val parsing = launch {
+            router.parse("迎新志愿者周末领取服务证", "QQ", null, emptyList(), emptyList())
+            published = true
+        }
+        val request = withContext(Dispatchers.IO) { server.takeRequest(5, TimeUnit.SECONDS) }
+        parsing.cancelAndJoin()
+        assertTrue(request != null)
+        assertTrue(observedCall.get().isCanceled())
+        assertFalse(published)
+    }
+
+    @Test
+    fun slowCloudReplyFallsBackWithinCallDeadline() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val router = HybridTaskParseRouter(l2Parser = DeepSeekL2Parser(
+            DeepSeekConfig("test-only-key", endpointUrl = server.url("/").toString(), timeoutSeconds = 1)
+        ))
+        val result = router.parse(
+            "班会明天下午2点；迎新志愿者周末领取服务证", "QQ", null, emptyList(), emptyList()
+        )
+        assertEquals(listOf("班会"), result.proposals.map { it.patch.title })
+        assertTrue(result.fallbackReason != null)
         assertEquals(1, server.requestCount)
     }
 }

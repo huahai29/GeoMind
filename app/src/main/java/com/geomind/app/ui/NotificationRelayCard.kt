@@ -35,7 +35,7 @@ internal fun NotificationRelayCard(
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("通知云解析", fontWeight = FontWeight.Bold)
             Text(if (endpoint == null) "当前使用本地解析。" else "代理已启用，复杂通知可使用云解析。", fontSize = 12.sp)
-            Text("开启后，白名单通知的脱敏正文和相关事项摘要可能发送到所配置的代理。", fontSize = 12.sp)
+            Text("开启后，白名单通知中本地未识别的脱敏正文片段可能发送到所配置的代理。", fontSize = 12.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { editing = true }) { Text(if (endpoint == null) "配置代理" else "更换代理") }
                 if (endpoint != null) TextButton(onClick = onDisable) { Text("关闭云解析") }
