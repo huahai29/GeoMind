@@ -90,7 +90,7 @@ class LocalTaskParser(
         val proposals = mutableListOf<ParsedProposalItem>()
 
         // 支持一段群消息按分号/换行拆分为多个子句，独立判定每条 item 的 action（修复单 action 缺陷）
-        val clauses = CampusNotice.clauses(trimmed).filter { it.length >= 4 }
+        val clauses = CampusNotice.clauses(trimmed, ::isCampusEvent)
 
         for (clause in clauses) {
             val item = parseSingleClause(
@@ -146,13 +146,18 @@ class LocalTaskParser(
         }
 
         // 规则 3：校园调课 / 换教室 / 体测面试换场地 / 作业延期与补充要求
-        if (CAMPUS_EVENT_HINT.containsMatchIn(clause) || MessageTime.change.containsMatchIn(clause)) {
+        if (isCampusEvent(clause)) {
             return parseCampusEventClause(clause, sourceApp, messageTimestampMillis, activeTasks, knownPlaces, maskedPreview,
                 referenceTimestampMillis = referenceTimestampMillis)
         }
 
         return null
     }
+
+    private fun isCampusEvent(clause: String): Boolean =
+        !CampusNotice.isSupplement(clause) &&
+            (CAMPUS_EVENT_HINT.containsMatchIn(clause) || MessageTime.change.containsMatchIn(clause) ||
+                CampusNotice.startsEvent(clause))
 
     private fun parseDeliveryClause(
         clause: String,
@@ -306,13 +311,18 @@ class LocalTaskParser(
     ): ParsedProposalItem {
         val isChangeIntent = CHANGE_WORDS.containsMatchIn(clause) || MessageTime.change.containsMatchIn(clause)
         val target = MessageTime.target(clause)
-        val parsedPlace = matchKnownPlace(target, knownPlaces) ?: extractRawPlace(target)
-            ?: extractTargetPlaceAfterChange(clause)
-        val parsedDeadline = MessageTime.parse(clause, referenceTimestampMillis)
+        val place = CampusNotice.place(target, knownPlaces)
+        val parsedPlace = place.name ?: if (place.uncertain) null else extractTargetPlaceAfterChange(clause)
+        val timeText = CampusNotice.timeText(clause)
+        val schedule = MessageTime.schedule(timeText, referenceTimestampMillis)
+        val parsedDeadline = schedule?.start
         val carryNote = extractCarryItem(clause)
+        val rangeNote = schedule?.rangeText?.let { "活动时间：$it" }
+        val detail = listOfNotNull(carryNote, rangeNote).joinToString(" · ").ifBlank { null }
+        val placeWarning = if (place.uncertain) "地点不明确，请核对原文" else null
         val cancellation = campusCancellation(clause)
         val subjectText = (cancellation?.subjectText ?: MessageTime.beforeChange(clause) ?: clause)
-            .substringBefore("仍在").substringBefore("将在").substringBefore("在上课")
+            .substringBefore("仍在").substringBefore("将在").substringBefore("在上课").substringBefore("原定在")
         val rawSubject = MessageTime.eventSubject(subjectText).replace(SUBJECT_CHANGE_FIELD, "")
         val subject = normalizedEventName(rawSubject)
         val title = if (subject.length >= 2 && MessageTime.beforeChange(clause) != null) rawSubject
@@ -356,16 +366,16 @@ class LocalTaskParser(
             )
         }
 
-        if (MessageTime.hinted(target) && parsedDeadline == null && cancellation == null) {
+        if (MessageTime.hinted(MessageTime.target(timeText)) && parsedDeadline == null && cancellation == null) {
             val patch = if (matchedExisting == null) {
-                TaskPatch(title = title, category = category, placeKeyword = parsedPlace, detailAppend = carryNote)
+                TaskPatch(title = title, category = category, placeKeyword = parsedPlace, detailAppend = listOfNotNull(detail, placeWarning).joinToString(" · ").ifBlank { null })
             } else {
                 TaskPatch(
                     placeKeyword = parsedPlace?.takeUnless { it == matchedExisting.placeKeyword },
                     detailAppend = carryNote?.takeUnless { it in matchedExisting.detail }
                 )
             }
-            return review("无法确定通知中的具体时间，请对照原文选择日期和时间", checkTime = true, patch = patch)
+            return review(listOfNotNull("无法确定通知中的具体时间，请对照原文选择日期和时间", placeWarning).joinToString("；"), checkTime = true, patch = patch)
         }
 
         if (matchedExisting != null) {
@@ -386,7 +396,8 @@ class LocalTaskParser(
             // 增量 Patch：仅填写本句明确改动的字段，未提及字段保持 null
             val newPlace = parsedPlace?.takeIf { cancellation == null && it != matchedExisting.placeKeyword }
             val newDeadline = parsedDeadline?.takeIf { cancellation == null && it != matchedExisting.deadlineMillis }
-            val newDetail = (requirementChange ?: carryNote)?.takeUnless { it in matchedExisting.detail }
+            val newDetail = (requirementChange?.let(::listOf) ?: listOfNotNull(carryNote, rangeNote))
+                .filterNot { it in matchedExisting.detail }.joinToString(" · ").ifBlank { null }
             val newCategory = TaskCategory.CLASS_VENUE.takeIf {
                 category == it && matchedExisting.category == TaskCategory.STUDY &&
                     matchedExisting.sourceType != SourceType.MANUAL && matchedExisting in exact
@@ -404,6 +415,7 @@ class LocalTaskParser(
                 return review("无法确定新的安排，请核对原文后手动修改")
             }
             if (newPlace == null && newDeadline == null && newDetail == null && newCategory == null) {
+                if (placeWarning != null && cancellation == null) return review(placeWarning)
                 return ParsedProposalItem(
                     action = ProposalAction.DUPLICATE,
                     targetTask = matchedExisting,
@@ -424,6 +436,7 @@ class LocalTaskParser(
             if (newDeadline != null) summaryParts.add("时间已更新（确认后将自动撤销旧闹钟）")
             if (newDetail != null) summaryParts.add(if (requirementChange != null) newDetail else "新增要求：$newDetail")
             if (newCategory != null) summaryParts.add("类别：${newCategory.label}")
+            if (placeWarning != null && cancellation == null) summaryParts.add(placeWarning)
 
             return ParsedProposalItem(
                 action = ProposalAction.UPDATE,
@@ -448,12 +461,14 @@ class LocalTaskParser(
             action = ProposalAction.CREATE,
             patch = TaskPatch(
                 title = title,
-                detailAppend = carryNote ?: if (isChangeIntent) "请核对最新变动细节" else "",
+                detailAppend = listOfNotNull(detail, placeWarning).joinToString(" · ")
+                    .ifBlank { if (isChangeIntent) "请核对最新变动细节" else "" },
                 category = category,
                 deadlineMillis = parsedDeadline,
                 placeKeyword = parsedPlace
             ),
             timeUncertain = parsedDeadline == null,
+            changeSummary = placeWarning,
             evidenceQuote = clause,
             sourceApp = sourceApp,
             sourceTimestampMillis = messageTimestampMillis,
