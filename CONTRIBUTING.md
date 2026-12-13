@@ -2,6 +2,8 @@
 
 > 本规范面向 **《知途 / GeoMind》** 全体开发成员（含 AI 辅助编程协作），旨在保障 **2027-01-15 区域初赛** 及后续复赛/决赛的代码质量、版本可追溯性、隐私合规与零冲突协同。
 
+领任务和提交 PR 前，查看[团队开发规划](./docs/development-plan.md)中的优先级、目标分支和验收要求。
+
 ---
 
 ## 一、 协同总原则与产品红线（写代码前必看）
@@ -39,7 +41,7 @@
   - `feat/<简短英文名>`：新功能（如 `feat/mlkit-chinese-ocr`、`feat/deepseek-l2-patch`）
   - `fix/<简短英文名>`：缺陷修复（如 `fix/alarm-stale-check`）
   - `docs/<简短英文名>`：文档与比赛材料（如 `docs/design-v2.2`）
-- 同一轮日常测试使用同一个 `develop` APK 下载链接。测试通过后由 `develop` 向 `main` 提交 PR，完成整体验收后在对应的 `main` 提交上打版本标签。各用途的入口见[下载测试 APK](./README.md#下载测试-apk)。
+- 同一轮日常测试使用同一个 `develop` APK 下载链接。测试通过后由 `develop` 向 `main` 提交 PR，完成整体验收后在对应的 `main` 提交上打版本标签。测试入口与流程见[开发规划](./docs/development-plan.md#本轮测试与验收)。
 - `main` 上已验证的紧急修复应同步回 `develop`。短期分支的改动被合入并验证后，可以结束该分支的开发。
 
 ### 2. Commit Message 规范（Conventional Commits）
