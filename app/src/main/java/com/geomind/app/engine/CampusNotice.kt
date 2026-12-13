@@ -1,5 +1,6 @@
 package com.geomind.app.engine
 
+import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskCategory
 import java.time.Instant
 import java.time.LocalDate
@@ -12,8 +13,7 @@ internal object CampusNotice {
     private val sender = Regex("""^([^:：\r\n]{1,48})[：:]\s*(?=\S)""")
     private val role = Regex("""学委|学习委员|班长|团支书|辅导员|教学秘书|任课老师|老师|课代表|助教|群管理员""")
     private val countedSender = Regex("""[（(]\s*\d+\s*条(?:新消息)?\s*[）)]$""")
-    private val separator = Regex("""[；;。！？\r\n]+|[，,]\s*(?=另外|此外|还有|另通知|另有|(?:志愿服务)?培训会|年级大会)""")
-    private val eventWords = Regex("""志愿服务培训会|大学物理实验课?|大物实验课?|量子物理实验课?|物理实验课?|实验报告|高数作业|体测补测|年级大会|年级会议|培训会|培训讲座|班会|宣讲会|讲座|面试|答辩|体测""")
+    private val eventWords = Regex("""志愿服务培训会|大学物理实验课?|大物实验课?|量子物理实验课?|物理实验课?|实验报告|高数作业|体测补测|年级大会|年级会议|培训会|培训讲座|班会|宣讲会|讲座|面试|答辩|体测|迎新""")
     private val classSubject = Regex("""实验(?:课)?(?:[（(].*[)）])?$|课$|调课|换教室|教室调整""")
     private val studySubject = Regex("""作业|报告|论文|考试|补交|提交""")
     private val generic = setOf("作业", "报告", "实验", "课程", "课", "通知", "活动", "校园通知")
@@ -24,6 +24,7 @@ internal object CampusNotice {
 
     fun cleanEnvelope(line: String, qq: Boolean = false): String {
         var body = line.trim().replace(summaryPrefix, "").replace(mention, "")
+        if (isSupplement(body)) return body
         val prefix = sender.find(body)
         if (prefix != null) {
             val name = prefix.groupValues[1].trim()
@@ -36,13 +37,140 @@ internal object CampusNotice {
         return body.trim()
     }
 
-    fun clauses(text: String): List<String> = buildList {
-        text.split(separator).map { cleanEnvelope(it) }.filter { it.isNotBlank() }.forEach { line ->
-            val previous = lastOrNull()
-            if (previous != null && eventWords.containsMatchIn(previous) && requirement.containsMatchIn(line) && !MessageTime.hinted(line)) {
-                set(lastIndex, "$previous，$line")
-            } else add(line)
+    private const val EVENT = "班会|体测|面试|答辩|宣讲会|实验|课程|调课|停课|作业|报告|讲座|会议|打印|年级大会|年级会议|培训会|培训讲座"
+    private val event = Regex(EVENT)
+    private val strongEvent = Regex("班会|体测|面试|答辩|宣讲会|讲座|会议|迎新|停课|调课|物理实验|实验课")
+    private val note = Regex("""^(?:(?:另外|此外)[，,]?\s*)?(?:请|务必|记得|必须)?(?:提前|按时|准时)?(?:携带|带上|需带|必带|记得带|签到|互相转告|保持安静)""")
+    private val heading = Regex("""^(?:【[^】]+】\s*)?(?:(?:各位(?:同学|老师)|同学们|大家)[，,：:！! ]*)?(?:通知如下|安排如下|请互相转告|请查收|收到请回复)[：:。！! ]*$""")
+    private val timeLabel = """(?:活动时间|上课时间|开始时间|截止时间|新时间|时间|日期)\s*[:：]"""
+    private val placeLabel = """(?:活动地点|上课地点|集合地点|新地点|地点|场地|教室)\s*[:：]"""
+    private val field = Regex("^(?:$timeLabel|$placeLabel|(?:备注|要求|注意事项|材料)\\s*[:：])")
+    private val unattachedField = Regex("^(?:另外|此外|另有|还有)\\s*(?:$timeLabel|$placeLabel)")
+    private val clauseBoundary = Regex("""[；;。！？!?\n\r]+|[，,]\s*(?=(?:(?:另外|此外|还有|另通知|另有|其次|同时)|(?:志愿服务)?培训会|年级大会|(?:$EVENT)(?:补测|复试|课)?\s*(?:今天|明天|后天|周[一二三四五六日天]|\d{1,4}[年月日:：点])))""")
+    private val markedTime = Regex("""(?:^|[\s，,：:])$timeLabel\s*([^\r\n，,；;。]+)""")
+    private val markedPlace = Regex("""(?:^|[\s，,：:])$placeLabel\s*([^\r\n，,；;。！？]+)""")
+    private val venue = Regex("""[\p{IsHan}A-Za-z0-9]{0,24}(?:中心|会堂|礼堂|报告厅|会议室|体育馆|操场|图书馆|教学楼|实验楼|教室|号楼|[一二三四五六]教|打印店|驿站|丰巢柜)\s*(?:[A-Za-z]?\d{1,6}(?:室|号)?|[一二三四五六七八九十]层)?|[A-Za-z]\d{2,6}(?:室|号)?""")
+    private val destination = Regex("""(?:在|前往|移至|改至|换到|调到|改到|调至|于|到)\s*([^在到，,。；;\n\r！？]{2,40}?)(?=举行|召开|进行|开始|集合|签到|报到|参加|上课|开会|提交|[，,。；;\n\r！？]|$)""")
+    private val alternative = Regex("""或|任选|待定|待通知|二选一|[/／、]|[馆厅楼室场](?:和|及|与)""")
+    private val nonVenue = Regex("""原定|原在|取消|不再|不在|不是|可能|拟定|待定|请勿|不要|无需|群里|群内|线上|腾讯会议""")
+    private val entryPrefix = Regex("""^(?:(?:[（(]?\d{1,2}[.、）)]|[一二三四五六七八九十]+、)\s*|[-•]\s*)?""")
+
+    fun startsEvent(text: String): Boolean {
+        val value = entryPrefix.replaceFirst(text.trim(), "")
+        if (value.length < 2 || field.containsMatchIn(value) || heading.matches(value) || note.containsMatchIn(value)) return false
+        return event.containsMatchIn(value) ||
+            ("迎新" in value && MessageTime.hasClock(value) && destination.containsMatchIn(value)) ||
+            ("活动" in value && MessageTime.hinted(value)) ||
+            (Regex("""图书馆|打印店""").containsMatchIn(value) && MessageTime.hinted(value))
+    }
+
+    fun isSupplement(text: String): Boolean = field.containsMatchIn(text) || note.containsMatchIn(text) ||
+        requirement.containsMatchIn(text)
+
+    fun clauses(raw: String, canContinue: (String) -> Boolean = ::startsEvent): List<String> = buildList {
+        val text = raw.lineSequence().joinToString("\n") { cleanEnvelope(it) }
+        var start = 0
+        var end = 0
+        var sectionStart = -1
+        var acceptContinuation = false
+        fun accept(separator: String) {
+            val part = cleanEnvelope(text.substring(start, end))
+            if (part.length < 2) {
+                if (separator.count { it == '\n' } >= 2) acceptContinuation = false
+                return
+            }
+            if (unattachedField.containsMatchIn(part)) {
+                acceptContinuation = false
+                return
+            }
+            val continuation = isSupplement(part)
+            if (continuation) {
+                if (acceptContinuation && isNotEmpty()) {
+                    set(lastIndex, text.substring(sectionStart, end).trim())
+                }
+            } else {
+                add(part)
+                sectionStart = start
+                acceptContinuation = canContinue(part)
+            }
+            if (separator.count { it == '\n' } >= 2) acceptContinuation = false
         }
+        for (separator in clauseBoundary.findAll(text)) {
+            end = separator.range.first
+            accept(separator.value)
+            start = separator.range.last + 1
+        }
+        end = text.length
+        accept("")
+    }
+
+    fun timeText(text: String): String {
+        val fields = markedTime.findAll(text).toList()
+        if (fields.isEmpty()) return text
+        val values = fields.map { it.groupValues[1].trim() }.distinct().joinToString("，")
+        if (MessageTime.hasDateHint(values)) return values
+        val heading = MessageTime.target(text.substring(0, fields.first().range.first))
+        val dateContext = MessageTime.withoutClock(heading)
+        return if (MessageTime.hasDateHint(dateContext)) "$dateContext，$values" else values
+    }
+
+    data class Place(val name: String? = null, val uncertain: Boolean = false)
+
+    fun place(text: String, known: List<PlaceEntity>): Place {
+        fun resolve(value: String, explicit: Boolean): String? {
+            val label = value.trim().replace(Regex("""(?:举行|召开|进行|上课|开始|集合|签到|报到).*$"""), "").trim()
+            if (label.isEmpty() || nonVenue.containsMatchIn(label) || MessageTime.hinted(label)) return null
+            val matching = known.flatMap { place ->
+                (listOf(place.name) + place.aliases.split(',', '，')).map(String::trim)
+                    .filter { it.isNotEmpty() && label.contains(it, ignoreCase = true) }
+                    .map { it to place.name }
+            }
+            matching.maxOfOrNull { it.first.length }?.let { length ->
+                val candidates = matching.filter { it.first.length == length }.map { it.second }.distinct()
+                if (candidates.size == 1) return candidates.single()
+            }
+            if (label.matches(venue)) return label
+            return label.takeIf {
+                explicit && it.length in 2..32 &&
+                    it.matches(Regex("""[\p{IsHan}A-Za-z0-9·（）() -]+"""))
+            }
+        }
+        fun choose(values: List<String>, explicit: Boolean): Place {
+            if (values.isEmpty()) return Place()
+            if (values.any(alternative::containsMatchIn)) return Place(uncertain = true)
+            val candidates = values.mapNotNull { resolve(it, explicit) }.distinct()
+            return Place(candidates.singleOrNull(), candidates.size > 1 || (explicit && candidates.isEmpty()))
+        }
+        val locations = markedPlace.findAll(text).toList()
+        val eventAnchor = strongEvent.find(text)?.range?.last ?: -1
+        val directions = destination.findAll(text)
+            .filterNot { match -> Regex("""(?:原定|原|不再|不|请勿|不要|无需|别)$""").containsMatchIn(text.substring(maxOf(0, match.range.first - 2), match.range.first)) }
+            .map { it.groupValues[1] }.toList()
+        val afterEvent = locations.filter { it.range.last > eventAnchor }
+            .map { it.groupValues[1] }
+        // 带事件正文的地点优先于开头的场地说明。两个明确地点冲突时留给用户核对。
+        val explicit = choose(afterEvent, explicit = true)
+        val linked = choose(directions, explicit = false)
+        if (linked.uncertain || explicit.uncertain) return Place(uncertain = true)
+        if (explicit.name != null && linked.name != null && explicit.name != linked.name) return Place(uncertain = true)
+        if (explicit.name != null) return explicit
+        if (linked.name != null) return linked
+        if (locations.isNotEmpty()) return choose(locations.map { it.groupValues[1] }, explicit = true)
+        if (nonVenue.containsMatchIn(text) || alternative.containsMatchIn(text)) return Place(uncertain = true)
+        val mentions = venue.findAll(text).map { match ->
+            val value = match.value
+            // 正文宽匹配可能包含地点前的动词或任务名，只保留可识别的场地及房号。
+            Regex("""(?:实验楼|图书馆|体育馆|南区操场|北区操场|打印店|[一二三四五六]教)\s*[A-Za-z]?\d*""")
+                .find(value)?.value?.trim() ?: value.takeIf { it.matches(Regex("""[A-Za-z]\d{2,6}""")) }
+        }.filterNotNull().toList()
+        // 没有明确句式时，只接受唯一的已登记地点或唯一的地名。
+        val registered = known.filter { place ->
+            (listOf(place.name) + place.aliases.split(',', '，')).map(String::trim)
+                .any { it.isNotEmpty() && text.contains(it, ignoreCase = true) }
+        }.map { it.name }
+        val all = (mentions + registered).distinct()
+        val found = all.filterNot { short -> all.any { it != short && it.contains(short, ignoreCase = true) } }
+        return Place(found.singleOrNull(), found.size > 1)
     }
 
     fun pastedGroups(text: String, referenceMillis: Long?): List<PastedGroup> {

@@ -3,6 +3,7 @@ package com.geomind.app.engine
 import java.time.DateTimeException
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.MonthDay
 import java.time.ZoneId
 
@@ -34,8 +35,10 @@ internal object MessageTime {
         return datePrefix.take(minOf(dateStart, clockStart))
             .replace(Regex("""(?:原定(?:于)?|[从由]|在|于|的|[\s，、：:])+$"""), "")
     }
-    fun hinted(text: String) = clock.containsMatchIn(text) || absolute.containsMatchIn(text) ||
-        relative.containsMatchIn(text) || unknown.containsMatchIn(text) ||
+    fun hasDateHint(text: String) = absolute.containsMatchIn(text) || relative.containsMatchIn(text) || unknown.containsMatchIn(text)
+    fun hasClock(text: String) = clock.containsMatchIn(text)
+    fun withoutClock(text: String) = clock.replace(text, "")
+    fun hinted(text: String) = hasClock(text) || hasDateHint(text) ||
         Regex("凌晨|上午|早上|中午|下午|晚上").containsMatchIn(text)
 
     fun date(text: String, base: Long?): LocalDate? {
@@ -43,7 +46,9 @@ internal object MessageTime {
         val dates = absolute.findAll(text).toList()
         val weeks = week.findAll(text).toList()
         val days = relative.findAll(text).toList()
-        if (dates.size + weeks.size + days.size > 1) return null
+        val weekday = weeks.singleOrNull()?.takeIf { it.groupValues[1].isEmpty() }
+        val repeatsWeekday = dates.size == 1 && weekday != null && days.isEmpty()
+        if (!repeatsWeekday && dates.size + weeks.size + days.size > 1) return null
         val remaining = relative.replace(week.replace(absolute.replace(text, ""), ""), "")
         if (unknown.containsMatchIn(remaining)) return null
         dates.firstOrNull()?.let {
@@ -53,7 +58,9 @@ internal object MessageTime {
                 val year = y.toIntOrNull() ?: day?.let { reference ->
                     if (monthDay.isBefore(MonthDay.from(reference))) reference.year + 1 else reference.year
                 } ?: return null
-                monthDay.takeIf { it.isValidYear(year) }?.atYear(year)
+                monthDay.takeIf { it.isValidYear(year) }?.atYear(year)?.takeIf {
+                    !repeatsWeekday || weekday?.let { dayName -> weekdayNumber(dayName.groupValues[2]) } == it.dayOfWeek.value
+                }
             } catch (_: DateTimeException) {
                 null
             }
@@ -61,7 +68,7 @@ internal object MessageTime {
         day ?: return null
         weeks.firstOrNull()?.let {
             val (prefix, dow) = it.destructured
-            val delta = "一二三四五六日天".indexOf(dow).coerceAtMost(6) + 1 - day.dayOfWeek.value
+            val delta = weekdayNumber(dow) - day.dayOfWeek.value
             val offset = when (prefix) {
                 "下下" -> 14
                 "下" -> 7
@@ -79,10 +86,38 @@ internal object MessageTime {
         })
     }
 
-    fun parse(clause: String, base: Long?): Long? {
+    data class Schedule(val start: Long, val rangeText: String? = null)
+
+    fun parse(clause: String, base: Long?): Long? = schedule(clause, base)?.takeIf { it.rangeText == null }?.start
+
+    fun schedule(clause: String, base: Long?): Schedule? {
         val text = target(clause)
         if (change.containsMatchIn(text)) return null
-        val match = clock.findAll(text).singleOrNull() ?: return null
+        val matches = clock.findAll(text).take(3).toList()
+        val first = matches.firstOrNull() ?: return null
+        val end = matches.getOrNull(1)
+        if (matches.size > 2 || (end != null && !RANGE_SEPARATOR.matches(text.substring(first.range.last + 1, end.range.first).trim()))) {
+            return null
+        }
+        val before = beforeChange(clause).orEmpty()
+        // 只改钟点时继承原日期，目标明确给出日期时不再参考原日期。
+        val dateText = if (hinted(clock.replace(text, ""))) text else before + text
+        val day = date(dateText, base) ?: return null
+        val startClock = clockTime(first) ?: return null
+        val start = day.atTime(startClock).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        if (end == null) return Schedule(start)
+        val inheritedPeriod = first.groupValues[1].takeIf { end.groupValues[3].isEmpty() }.orEmpty()
+        val endClock = clockTime(end, inheritedPeriod) ?: return null
+        // 没有明确跨日信息时，不将倒序时间解释为次日。
+        if (endClock <= startClock) return null
+        return Schedule(start, text.substring(first.range.first, end.range.last + 1).trim())
+    }
+
+    private val RANGE_SEPARATOR = Regex("""[-–—~～至到－]+""")
+
+    private fun weekdayNumber(value: String): Int = "一二三四五六日天".indexOf(value).coerceAtMost(6) + 1
+
+    private fun clockTime(match: MatchResult, inheritedPeriod: String = ""): LocalTime? {
         val (period, rawHour, colonMinutes, pointMinutes) = match.destructured
         var hour = parseClockNumber(rawHour) ?: return null
         val minute = when (val m = colonMinutes.ifEmpty { pointMinutes }) {
@@ -90,16 +125,13 @@ internal object MessageTime {
             "半" -> 30
             else -> parseClockNumber(m) ?: return null
         }
-        when (period) {
+        when (period.ifEmpty { inheritedPeriod }) {
             "中午" -> if (hour in 1..3) hour += 12 else if (hour !in 11..13) return null
             "下午", "晚上", "晚" -> if (hour in 1..11) hour += 12
             "凌晨" -> if (hour == 12) hour = 0
         }
         if (hour !in 0..23 || minute !in 0..59) return null
-        val before = beforeChange(clause).orEmpty()
-        // 只改钟点时继承原日期，目标明确给出日期时不再参考原日期。
-        val dateText = if (hinted(clock.replace(text, ""))) text else before + text
-        return date(dateText, base)?.atTime(hour, minute)?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
+        return LocalTime.of(hour, minute)
     }
 
     private fun parseClockNumber(value: String): Int? {
