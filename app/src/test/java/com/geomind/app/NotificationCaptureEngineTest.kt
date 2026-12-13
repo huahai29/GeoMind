@@ -27,6 +27,30 @@ import org.junit.Test
 class NotificationCaptureEngineTest {
 
     @Test
+    fun qqLongPreviewWithoutEllipsisRequiresCompletionBeforeParsing() {
+        val config = NotificationWhitelistConfig(enabledAppIds = NotificationWhitelistConfig().enabledAppIds + "qq")
+        val completeClause = "班长：明天下午三点在图书馆开班会，请各组负责人提前核对纸质名单和考勤材料并通知本组同学"
+        val partial = "$completeClause。班会流程以班级最新通知为准，结束后需要提交签字表，补交材料包括"
+        val input = FourFieldNotificationInput("com.tencent.mobileqq", "班级通知群", partial, null)
+        for (preview in listOf(input, input.copy(text = null, messages = listOf(partial)))) {
+            val result = NotificationFourFieldExtractor.extract(preview, config)!!
+            assertEquals(ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION, result.outcome)
+            assertTrue(result.mergedText.endsWith("包括"))
+        }
+
+        val explicitCut = input.copy(text = "班长：原定明天的大物实验改到")
+        assertEquals(ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION,
+            NotificationFourFieldExtractor.extract(explicitCut, config)?.outcome)
+
+        val expanded = input.copy(bigText = "${partial}签字表和电子名单")
+        assertEquals(ExtractionOutcome.COMPLETE_BODY,
+            NotificationFourFieldExtractor.extract(expanded, config)?.outcome)
+
+        val sms = input.copy(packageName = "com.android.mms")
+        assertEquals(ExtractionOutcome.COMPLETE_BODY, NotificationFourFieldExtractor.extract(sms, config)?.outcome)
+    }
+
+    @Test
     fun qqTextFallbackUsesPostTimeAndRemovesSenderAndGroupEnvelope() {
         val zone = ZoneId.systemDefault()
         val post = LocalDateTime.of(2026, 12, 12, 18, 5).atZone(zone).toInstant().toEpochMilli()

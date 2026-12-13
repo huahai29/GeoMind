@@ -4,6 +4,7 @@ import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.engine.DeepSeekConfig
 import com.geomind.app.engine.DeepSeekL2Parser
+import kotlinx.coroutines.runBlocking
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
 import okhttp3.Interceptor
@@ -28,7 +29,7 @@ import java.util.concurrent.TimeUnit
 class Phase2ALiveEvaluationTest {
 
     @Test
-    fun runLiveDeepSeekPhase2AEvaluation() {
+    fun runLiveDeepSeekPhase2AEvaluation() = runBlocking {
         val enabled = System.getProperty("runLiveDeepSeekEval")?.equals("true", ignoreCase = true) == true
         assumeTrue("设置 -DrunLiveDeepSeekEval=true 以运行真实 DeepSeek L2 样本评测", enabled)
 

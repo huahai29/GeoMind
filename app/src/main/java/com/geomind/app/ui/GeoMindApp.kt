@@ -168,6 +168,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
 
     var currentTab by remember { mutableIntStateOf(0) }
     var showAddDialog by viewModel.addDialogOpen
+    var openPasteTab by rememberSaveable { mutableStateOf(false) }
     val savingManual by viewModel.savingManual.collectAsState()
     var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
     var confirmCompleteTask by remember { mutableStateOf<TaskEntity?>(null) }
@@ -301,7 +302,10 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
         floatingActionButton = {
             if (currentTab == 0) {
                 FloatingActionButton(
-                    onClick = { showAddDialog = true },
+                    onClick = {
+                        openPasteTab = false
+                        showAddDialog = true
+                    },
                     containerColor = BrandBlue,
                     contentColor = Color.White
                 ) {
@@ -354,7 +358,10 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                     },
                     onEdit = { editingTask = it },
                     onDelete = { confirmDeleteTask = it },
-                    onOpenImport = { showAddDialog = true },
+                    onOpenImport = {
+                        openPasteTab = true
+                        showAddDialog = true
+                    },
                     onPickScreenshots = launchScreenshotPicker,
                     onDismissIncomplete = viewModel::dismissIncompleteNotification
                 )
@@ -401,6 +408,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                     whitelistConfig = whitelistConfig,
                     notificationMetrics = notificationMetrics,
                     notificationRelay = notificationRelay,
+                    onEnableRelay = viewModel::enableNotificationRelay,
                     onConfigureRelay = viewModel::configureNotificationRelay,
                     onDisableRelay = viewModel::disableNotificationRelay,
                     logs = logs,
@@ -475,6 +483,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     // 弹窗 1：手动建清单 / 粘贴消息或选截屏（最多 9 张）离线 OCR 解析
     if (showAddDialog) {
         AddOrParseDialog(
+            openPasteTab = openPasteTab,
             saving = savingManual,
             places = places,
             formatTime = viewModel::formatTime,
@@ -716,7 +725,11 @@ private fun TaskListScreen(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = if (card.hiddenMessages) "${card.sourceLabel} 有折叠消息待补全" else "${card.sourceLabel} 的通知正文被截断",
+                            text = when {
+                                card.manualReview -> "${card.sourceLabel} 的通知需要人工核对"
+                                card.hiddenMessages -> "${card.sourceLabel} 有折叠消息待补全"
+                                else -> "${card.sourceLabel} 的通知正文被截断"
+                            },
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
                             color = BrandAmber
@@ -1297,6 +1310,7 @@ private fun PrivacyCenterScreen(
     whitelistConfig: NotificationWhitelistConfig,
     notificationMetrics: List<NotificationSourceMetrics>,
     notificationRelay: String?,
+    onEnableRelay: ((String?) -> Unit) -> Unit,
     onConfigureRelay: (String, String, (String?) -> Unit) -> Unit,
     onDisableRelay: () -> Unit,
     logs: List<CaptureLogEntity>,
@@ -1379,7 +1393,7 @@ private fun PrivacyCenterScreen(
             }
         }
 
-        item { NotificationRelayCard(notificationRelay, onConfigureRelay, onDisableRelay) }
+        item { NotificationRelayCard(notificationRelay, onEnableRelay, onConfigureRelay, onDisableRelay) }
 
         item {
             var hidden by remember(lockEnabled) { mutableStateOf(com.geomind.app.PrivacySettings.hidden(context)) }
@@ -1566,7 +1580,8 @@ private fun PrivacyCenterScreen(
                     } else {
                         notificationMetrics.forEach { m ->
                             Text(
-                                text = "• ${m.sourceName}：完整正文 ${m.completeBodyCount}/${m.receivedCount} · 空壳 ${m.emptyShellCount} · 残缺待补全 ${m.truncatedCount} · 平均 ${m.avgLatencyMs}ms",
+                                text = "• ${m.sourceName}：完整正文 ${m.completeBodyCount}/${m.receivedCount} · 空壳 ${m.emptyShellCount} · 残缺待补全 ${m.truncatedCount} · 平均 ${m.avgLatencyMs}ms" +
+                                    if (m.queueFullCount > 0) " · 队列满跳过 ${m.queueFullCount}" else "",
                                 fontSize = 12.sp,
                                 color = Color(0xFF334155)
                             )
@@ -1603,6 +1618,7 @@ private fun PrivacyCenterScreen(
 
 @Composable
 private fun AddOrParseDialog(
+    openPasteTab: Boolean,
     places: List<PlaceEntity>,
     formatTime: (Long?) -> String,
     onDismiss: () -> Unit,
@@ -1611,7 +1627,7 @@ private fun AddOrParseDialog(
     onAnalyzeText: (String, String, Long?) -> Unit,
     onPickScreenshots: () -> Unit
 ) {
-    var modeTab by remember { mutableIntStateOf(0) }
+    var modeTab by rememberSaveable { mutableIntStateOf(if (openPasteTab) 1 else 0) }
     var title by rememberSaveable { mutableStateOf("") }
     var detail by rememberSaveable { mutableStateOf("") }
     var selectedPlaceId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -1621,9 +1637,9 @@ private fun AddOrParseDialog(
     var selectedRemindAtMillis by rememberSaveable { mutableStateOf<Long?>(null) }
     var showAlarmPicker by rememberSaveable { mutableStateOf(false) }
 
-    var inputText by remember { mutableStateOf("") }
-    var sourceName by remember { mutableStateOf("QQ · 软件2301通知群") }
-    var simulateStaleOldMsg by remember { mutableStateOf(false) }
+    var inputText by rememberSaveable { mutableStateOf("") }
+    var sourceName by rememberSaveable { mutableStateOf("QQ · 软件2301通知群") }
+    var simulateStaleOldMsg by rememberSaveable { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },

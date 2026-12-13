@@ -39,6 +39,7 @@ import com.geomind.app.service.AmapStatus
 import com.geomind.app.service.IncompleteNotificationCard
 import com.geomind.app.service.NotificationCaptureStore
 import com.geomind.app.service.NotificationCloudSettings
+import com.geomind.app.service.CloudRelayQuotaException
 import com.geomind.app.service.NotificationSourceMetrics
 import com.geomind.app.service.TaskReminderScheduler
 import kotlinx.coroutines.Dispatchers
@@ -233,6 +234,24 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun enqueueProposals(proposals: List<ParsedProposalItem>) = taskWrites.withLock {
         val config = NotificationCaptureStore.config.value
         _pendingProposals.value = (_pendingProposals.value + proposals.filter(config::allowsProposal)).distinctProposals()
+    }
+
+    fun enableNotificationRelay(onResult: (String?) -> Unit) {
+        viewModelScope.launch {
+            val error = withContext(Dispatchers.IO) {
+                try {
+                    NotificationCloudSettings.enableManaged(getApplication())
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: CloudRelayQuotaException) {
+                    "云解析额度暂不可用，请稍后重试"
+                } catch (_: Exception) {
+                    "暂时无法开启云解析，请检查网络后重试"
+                }
+            }
+            onResult(error)
+        }
     }
 
     fun configureNotificationRelay(address: String, token: String, onResult: (String?) -> Unit) {

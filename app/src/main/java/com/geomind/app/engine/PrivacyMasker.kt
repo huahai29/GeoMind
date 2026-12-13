@@ -128,24 +128,25 @@ class PrivacyMasker {
         activeTasks: List<TaskEntity>,
         limit: Int
     ): List<TaskEntity> {
-        if (activeTasks.size <= limit) return activeTasks
+        if (limit <= 0) return emptyList()
         val lower = rawText.lowercase()
         val isDeliveryMsg = DELIVERY_HINT.containsMatchIn(rawText)
-        return activeTasks.sortedByDescending { task ->
-            var score = 0
-            task.title.windowed(size = 2, step = 1, partialWindows = false).forEach { bigram ->
-                if (lower.contains(bigram.lowercase())) score += 3
+        return activeTasks.asSequence().filterNot { it.isCompleted }.map { task ->
+            val title = task.title.trim().lowercase()
+            val place = task.placeKeyword?.trim()?.lowercase()
+            val overlap = title.windowed(2).distinct().count { it in lower }
+            val deliveryMatch = isDeliveryMsg && task.category == TaskCategory.DELIVERY &&
+                (listOf("丰巢", "菜鸟", "京东", "顺丰", "中通", "圆通", "韵达", "申通").any { it in lower && it in title } ||
+                    PickupCodes.prefixed.findAll(task.detail).any { it.groupValues[2].lowercase() in lower })
+            val score = when {
+                title.length >= 2 && title in lower -> 10 + overlap
+                overlap >= 2 -> 3 + overlap
+                !place.isNullOrBlank() && place.length >= 3 && place in lower -> 3
+                deliveryMatch -> 2
+                else -> 0
             }
-            task.placeKeyword?.let { pk ->
-                if (lower.contains(pk.lowercase())) score += 4
-                pk.windowed(size = 2, step = 1, partialWindows = false).forEach { bg ->
-                    if (lower.contains(bg.lowercase())) score += 1
-                }
-            }
-            if (isDeliveryMsg && task.category == TaskCategory.DELIVERY) score += 5
-            if (task.deadlineMillis != null) score += 1
-            score
-        }.take(limit)
+            task to score
+        }.filter { it.second > 0 }.sortedByDescending { it.second }.take(minOf(limit, 6)).map { it.first }.toList()
     }
 
     companion object {

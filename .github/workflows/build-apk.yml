@@ -1,13 +1,11 @@
 name: Build GeoMind Debug APK
+run-name: "GeoMind · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.number) || github.ref_name }} · ${{ github.event_name }}"
 
 on:
   push:
-    branches: [ "main" ]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
+    branches: [ "develop", "main" ]
   pull_request:
-    branches: [ "main" ]
+    branches: [ "develop", "main" ]
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -19,11 +17,20 @@ permissions:
 jobs:
   build:
     name: Run Unit Tests & Build Debug APK
+    if: github.event_name == 'pull_request' || github.ref_type == 'branch'
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Node.js for relay tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Test notification relay
+        run: node --test cloud/notification-relay/worker.test.mjs
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -67,6 +74,7 @@ jobs:
         run: gradle lintDebug assembleRelease assembleDebugAndroidTest --stacktrace
 
       - name: Record APK signing fingerprint
+        id: signing
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk
           certs="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk")"
@@ -82,10 +90,27 @@ jobs:
           fi
           printf '### APK signing\n\n- Package `com.geomind.app`\n- Certificate SHA-1 `%s`\n- Signing %s\n' \
             "$fingerprint" "$signing" >> "$GITHUB_STEP_SUMMARY"
+          printf 'sha1=%s\n' "$fingerprint" >> "$GITHUB_OUTPUT"
+
+      - name: Package APK with build information
+        if: github.event_name != 'pull_request'
+        id: package
+        env:
+          APK_SIGNING_SHA1: ${{ steps.signing.outputs.sha1 }}
+        run: node .github/scripts/package-debug-apk.mjs
 
       - name: Upload GeoMind Debug APK
+        if: github.event_name != 'pull_request'
+        id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: GeoMind-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: dist/apk/
           if-no-files-found: error
+
+      - name: Link to APK in the build summary
+        if: github.event_name != 'pull_request'
+        env:
+          ARTIFACT_NAME: ${{ steps.package.outputs.artifact_name }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: printf '\n[Download %s](%s)\n' "$ARTIFACT_NAME" "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
