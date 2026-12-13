@@ -1,18 +1,27 @@
+import { sessionSeconds } from './relay-budget.mjs';
+
+export { RelayBudget } from './relay-budget.mjs';
+
 const upstreamUrl = 'https://api.deepseek.com/chat/completions';
 const maxRequestBytes = 32 * 1024;
 const maxResponseBytes = 128 * 1024;
 const upstreamTimeoutMs = 7_000;
 const encoder = new TextEncoder();
+const legacyTokenPattern = /^[a-zA-Z0-9_-]{32,128}$/;
+const sessionTokenPattern = /^[a-f0-9]{64}$/;
 
 function json(body, status = 200, headers = {}) {
     return Response.json(body, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
 }
 
-async function tokenMatches(header, expectedToken) {
-    if (!header?.startsWith('Bearer ') || header.length > 512) return false;
+function hex(bytes) {
+    return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
 
+async function tokenMatches(token, expectedToken) {
+    if (!legacyTokenPattern.test(expectedToken ?? '')) return false;
     const [expected, supplied] = await Promise.all(
-        [expectedToken, header.slice(7)].map(token => crypto.subtle.digest('SHA-256', encoder.encode(token)))
+        [expectedToken, token].map(value => crypto.subtle.digest('SHA-256', encoder.encode(value)))
     );
     const expectedBytes = new Uint8Array(expected);
     const suppliedBytes = new Uint8Array(supplied);
@@ -21,6 +30,23 @@ async function tokenMatches(header, expectedToken) {
         difference |= expectedBytes[i] ^ suppliedBytes[i];
     }
     return difference === 0;
+}
+
+async function budgetStatus(env, action, token = '') {
+    try {
+        const digest = token ? hex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(token)))) : '';
+        const budget = env.RELAY_BUDGET.get(env.RELAY_BUDGET.idFromName('notification-relay'));
+        const response = await budget.fetch(`https://relay-budget/${action}`, { method: 'POST', body: digest });
+        return response.status;
+    } catch {
+        return 503;
+    }
+}
+
+function budgetError(status) {
+    if (status === 401) return json({ error: 'unauthorized' }, 401);
+    if (status === 429) return json({ error: 'daily_quota_reached' }, 429);
+    return json({ error: 'relay_unavailable' }, 503);
 }
 
 async function readJson(message, byteLimit) {
@@ -67,14 +93,29 @@ function notificationMessages(payload) {
 export default {
     async fetch(request, env) {
         const url = new URL(request.url);
-        const configured = Boolean(env.DEEPSEEK_API_KEY) && /^[a-zA-Z0-9_-]{32,128}$/.test(env.GEOMIND_RELAY_TOKEN ?? '');
+        const configured = Boolean(env.DEEPSEEK_API_KEY && env.RELAY_BUDGET && env.RELAY_RATE_LIMIT);
         if (request.method === 'GET' && url.pathname === '/health') {
             return json({ status: configured ? 'ok' : 'unavailable' }, configured ? 200 : 503);
         }
-        if (url.pathname !== '/chat/completions' || url.search) return json({ error: 'not_found' }, 404);
+        const enrolling = url.pathname === '/v1/device-token';
+        if ((!enrolling && url.pathname !== '/chat/completions') || url.search) return json({ error: 'not_found' }, 404);
         if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
         if (!configured) return json({ error: 'relay_unavailable' }, 503);
-        if (!await tokenMatches(request.headers.get('Authorization'), env.GEOMIND_RELAY_TOKEN)) {
+
+        const network = request.headers.get('CF-Connecting-IP') || 'unknown';
+        const route = enrolling ? 'enrollment' : 'completion';
+        const { success } = await env.RELAY_RATE_LIMIT.limit({ key: `${route}:${network}` });
+        if (!success) return json({ error: 'rate_limited' }, 429, { 'Retry-After': '60' });
+
+        if (enrolling) {
+            const token = hex(crypto.getRandomValues(new Uint8Array(32)));
+            const status = await budgetStatus(env, 'enroll', token);
+            return status === 204 ? json({ token, expires_in: sessionSeconds }) : budgetError(status);
+        }
+
+        const authorization = request.headers.get('Authorization');
+        const token = authorization?.startsWith('Bearer ') ? authorization.slice(7) : '';
+        if (!legacyTokenPattern.test(token)) {
             return json({ error: 'unauthorized' }, 401);
         }
         const contentType = request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
@@ -88,10 +129,10 @@ export default {
         }
         if (!messages) return json({ error: 'invalid_notification_request' }, 400);
 
-        if (env.RELAY_RATE_LIMIT) {
-            const { success } = await env.RELAY_RATE_LIMIT.limit({ key: 'geomind-notification-relay' });
-            if (!success) return json({ error: 'rate_limited' }, 429, { 'Retry-After': '60' });
-        }
+        const legacy = await tokenMatches(token, env.GEOMIND_RELAY_TOKEN);
+        if (!legacy && !sessionTokenPattern.test(token)) return json({ error: 'unauthorized' }, 401);
+        const status = await (legacy ? budgetStatus(env, 'authorize-legacy') : budgetStatus(env, 'authorize', token));
+        if (status !== 204) return budgetError(status);
 
         const timeout = AbortSignal.timeout(upstreamTimeoutMs);
         try {

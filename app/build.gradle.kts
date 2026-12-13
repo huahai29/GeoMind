@@ -40,6 +40,7 @@ android {
         versionName = "0.3.3-phase3b"
 
         buildConfigField("String", "AMAP_API_KEY", "\"${amapApiKey.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "NOTIFICATION_RELAY_URL", "\"https://geomind-notification-relay.geomind-huahai29.workers.dev/chat/completions\"")
         manifestPlaceholders["AMAP_API_KEY"] = amapApiKey
 
         ndk {

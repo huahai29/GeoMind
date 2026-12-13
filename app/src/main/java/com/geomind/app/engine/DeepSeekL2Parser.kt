@@ -47,7 +47,8 @@ data class DeepSeekConfig(
 class DeepSeekL2Parser(
     private val config: DeepSeekConfig,
     private val masker: PrivacyMasker = PrivacyMasker(),
-    private val client: OkHttpClient = defaultHttpClient(config.timeoutSeconds)
+    private val client: OkHttpClient = defaultHttpClient(config.timeoutSeconds),
+    private val accessToken: suspend () -> String = { config.apiKey }
 ) {
 
     @Throws(IOException::class)
@@ -58,9 +59,6 @@ class DeepSeekL2Parser(
         activeTasks: List<TaskEntity>,
         allowRequest: () -> Boolean = { true }
     ): List<ParsedProposalItem> {
-        if (!config.isConfigured) {
-            throw IOException("DeepSeek API Key 未配置")
-        }
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return emptyList()
 
@@ -71,13 +69,18 @@ class DeepSeekL2Parser(
             messageTimestampMillis = messageTimestampMillis
         )
 
+        currentCoroutineContext().ensureActive()
+        if (!allowRequest()) throw IOException("云解析授权已关闭")
+        val token = accessToken()
+        if (token.isBlank()) throw IOException("云解析访问令牌未配置")
         val request = Request.Builder()
             .url(config.endpointUrl)
-            .header("Authorization", "Bearer ${config.apiKey}")
+            .header("Authorization", "Bearer $token")
             .header("Content-Type", "application/json")
             .post(requestJson.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
+        currentCoroutineContext().ensureActive()
         if (!allowRequest()) throw IOException("云解析授权已关闭")
         val responseBodyText = client.newCall(request).awaitBody()
         currentCoroutineContext().ensureActive()
