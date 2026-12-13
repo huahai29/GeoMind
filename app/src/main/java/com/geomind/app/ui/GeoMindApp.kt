@@ -408,6 +408,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                     whitelistConfig = whitelistConfig,
                     notificationMetrics = notificationMetrics,
                     notificationRelay = notificationRelay,
+                    onEnableRelay = viewModel::enableNotificationRelay,
                     onConfigureRelay = viewModel::configureNotificationRelay,
                     onDisableRelay = viewModel::disableNotificationRelay,
                     logs = logs,
@@ -1309,6 +1310,7 @@ private fun PrivacyCenterScreen(
     whitelistConfig: NotificationWhitelistConfig,
     notificationMetrics: List<NotificationSourceMetrics>,
     notificationRelay: String?,
+    onEnableRelay: ((String?) -> Unit) -> Unit,
     onConfigureRelay: (String, String, (String?) -> Unit) -> Unit,
     onDisableRelay: () -> Unit,
     logs: List<CaptureLogEntity>,
@@ -1391,7 +1393,7 @@ private fun PrivacyCenterScreen(
             }
         }
 
-        item { NotificationRelayCard(notificationRelay, onConfigureRelay, onDisableRelay) }
+        item { NotificationRelayCard(notificationRelay, onEnableRelay, onConfigureRelay, onDisableRelay) }
 
         item {
             var hidden by remember(lockEnabled) { mutableStateOf(com.geomind.app.PrivacySettings.hidden(context)) }

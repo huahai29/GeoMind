@@ -5,11 +5,14 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
+import com.geomind.app.BuildConfig
 import com.geomind.app.engine.DeepSeekConfig
 import com.geomind.app.engine.DeepSeekL2Parser
 import com.geomind.app.engine.HybridTaskParseRouter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runInterruptible
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.IOException
@@ -25,12 +28,14 @@ internal object NotificationCloudSettings {
     private const val KEY_ALIAS = "geomind_notification_relay_token"
     private const val TOKEN = "encrypted_token"
     private const val ENDPOINT = "endpoint"
+    private const val MANAGED_ENABLED = "managed_enabled"
 
     class Connection(val endpoint: String, val router: HybridTaskParseRouter, private val client: OkHttpClient,
-        private val enabled: AtomicBoolean) {
+        private val enabled: AtomicBoolean, private val managedToken: ManagedRelayToken?) {
         fun close() {
             enabled.set(false)
             client.dispatcher.cancelAll()
+            managedToken?.cancel()
         }
     }
 
@@ -45,14 +50,31 @@ internal object NotificationCloudSettings {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val address = prefs.getString(ENDPOINT, null)
             val ciphertext = prefs.getString(TOKEN, null)
-            if (address != null && ciphertext != null) {
-                runCatching { makeConnection(address, decrypt(address, ciphertext)) }
-                    .onSuccess(::activate)
-                    .onFailure { Log.w("GeoMindCloud", "Saved relay configuration unavailable") }
-            }
+            runCatching {
+                when {
+                    prefs.getBoolean(MANAGED_ENABLED, false) -> managedConnection()
+                    address != null && ciphertext != null -> makeConnection(address, decrypt(address, ciphertext))
+                    else -> null
+                }
+            }.onSuccess(::activate)
+                .onFailure { Log.w("GeoMindCloud", "Saved relay configuration unavailable") }
             initialized = true
         }
         return active
+    }
+
+    @Synchronized
+    fun enableManaged(context: Context) {
+        val connection = managedConnection(verify = true)
+        try {
+            check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .remove(ENDPOINT).remove(TOKEN).putBoolean(MANAGED_ENABLED, true).commit()) { "无法保存云解析设置" }
+        } catch (error: Exception) {
+            connection.close()
+            throw error
+        }
+        activate(connection)
+        initialized = true
     }
 
     @Synchronized
@@ -67,7 +89,7 @@ internal object NotificationCloudSettings {
         val endpoint = url.toString()
         val encrypted = encrypt(endpoint, token)
         check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(ENDPOINT, endpoint).putString(TOKEN, encrypted).commit()) { "无法保存代理配置" }
+            .remove(MANAGED_ENABLED).putString(ENDPOINT, endpoint).putString(TOKEN, encrypted).commit()) { "无法保存代理配置" }
         activate(makeConnection(endpoint, token))
         initialized = true
     }
@@ -95,14 +117,29 @@ internal object NotificationCloudSettings {
         _endpoint.value = connection?.endpoint
     }
 
-    private fun makeConnection(endpoint: String, token: String): Connection {
+    private fun managedConnection(verify: Boolean = false): Connection {
+        val endpoint = checkNotNull(BuildConfig.NOTIFICATION_RELAY_URL.toHttpUrlOrNull())
+        check(endpoint.isHttps)
+        val token = ManagedRelayToken(endpoint, DeepSeekL2Parser.defaultHttpClient(timeoutSeconds = 4))
+        if (verify) token.get()
+        return makeConnection(endpoint.toString(), "", token)
+    }
+
+    private fun makeConnection(endpoint: String, token: String, managedToken: ManagedRelayToken? = null): Connection {
         val config = DeepSeekConfig(apiKey = token, endpointUrl = endpoint, timeoutSeconds = 8)
         val enabled = AtomicBoolean(true)
         val client = DeepSeekL2Parser.defaultHttpClient(config.timeoutSeconds).newBuilder().addInterceptor { chain ->
             if (!enabled.get()) throw IOException("云解析已关闭")
-            chain.proceed(chain.request())
+            val request = chain.request()
+            val response = chain.proceed(request)
+            if (response.code == 401) managedToken?.invalidate(request.header("Authorization"))
+            response
         }.build()
-        return Connection(endpoint, HybridTaskParseRouter(l2Parser = DeepSeekL2Parser(config, client = client)), client, enabled)
+        val parser = DeepSeekL2Parser(config, client = client, accessToken = {
+            if (!enabled.get()) throw IOException("云解析已关闭")
+            if (managedToken == null) token else runInterruptible(Dispatchers.IO) { managedToken.get() }
+        })
+        return Connection(endpoint, HybridTaskParseRouter(l2Parser = parser), client, enabled, managedToken)
     }
 
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

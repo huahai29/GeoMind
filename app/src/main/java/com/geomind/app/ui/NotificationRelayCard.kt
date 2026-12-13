@@ -9,6 +9,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,18 +28,35 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun NotificationRelayCard(
     endpoint: String?,
+    onEnable: ((String?) -> Unit) -> Unit,
     onConfigure: (String, String, (String?) -> Unit) -> Unit,
     onDisable: () -> Unit
 ) {
     var editing by remember { mutableStateOf(false) }
+    var enabling by remember { mutableStateOf(false) }
+    var enableError by remember { mutableStateOf<String?>(null) }
     Card(shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("通知云解析", fontWeight = FontWeight.Bold)
-            Text(if (endpoint == null) "当前使用本地解析。" else "代理已启用，复杂通知可使用云解析。", fontSize = 12.sp)
-            Text("开启后，白名单通知中本地未识别的脱敏正文片段可能发送到所配置的代理。", fontSize = 12.sp)
+            Text(if (endpoint == null) "当前使用本地解析。" else "云解析已开启，服务不可用时会使用本地解析。", fontSize = 12.sp)
+            Text("开启后，白名单通知中本地未识别的正文片段经过脱敏后可能发送到云端解析。", fontSize = 12.sp)
+            if (endpoint == null) {
+                enableError?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { editing = true }) { Text(if (endpoint == null) "配置代理" else "更换代理") }
-                if (endpoint != null) TextButton(onClick = onDisable) { Text("关闭云解析") }
+                if (endpoint == null) {
+                    TextButton(enabled = !enabling, onClick = {
+                        enabling = true
+                        enableError = null
+                        onEnable { failure ->
+                            enableError = failure
+                            enabling = false
+                        }
+                    }) { Text(if (enabling) "正在开启…" else "开启云解析") }
+                } else {
+                    TextButton(onClick = onDisable) { Text("关闭云解析") }
+                }
+                TextButton(enabled = !enabling, onClick = { editing = true }) { Text("自定义代理") }
             }
         }
     }
@@ -49,7 +67,7 @@ internal fun NotificationRelayCard(
         var saving by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!saving) editing = false },
-            title = { Text("启用通知云解析") },
+            title = { Text("自定义代理") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(address, { address = it; error = null }, Modifier.fillMaxWidth(),
@@ -58,7 +76,7 @@ internal fun NotificationRelayCard(
                         singleLine = true, visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         label = { Text("代理访问令牌") })
-                    error?.let { Text(it, color = androidx.compose.material3.MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
                 }
             },
             confirmButton = {
