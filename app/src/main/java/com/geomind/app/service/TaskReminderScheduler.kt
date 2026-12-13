@@ -56,6 +56,13 @@ object TaskReminderScheduler {
     internal const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     internal const val ALARM_ID = 100
 
+    internal fun publicAlarmNotification(context: Context): Notification =
+        NotificationCompat.Builder(context, CHANNEL_REMINDER)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("知途闹钟")
+            .setContentText("有事项提醒")
+            .build()
+
     internal fun reminderPayload(intent: Intent): ScheduledReminderPayload? {
         val taskId = intent.getLongExtra(EXTRA_TASK_ID, -1L)
         val version = intent.getIntExtra(EXTRA_EXPECTED_VERSION, -1)
@@ -78,8 +85,8 @@ object TaskReminderScheduler {
         val db = GeoMindDatabase.getInstance(context)
         val dao = db.taskDao()
         val updated = db.withTransaction {
-            val task = dao.getById(payload.taskId) ?: return@withTransaction null
-            if (ReminderDeliveryGuard.evaluate(payload, task) !is ReminderDeliveryDecision.Deliver) return@withTransaction null
+            val task = dao.getById(payload.taskId) ?: return@withTransaction false
+            if (ReminderDeliveryGuard.evaluate(payload, task) !is ReminderDeliveryDecision.Deliver) return@withTransaction false
             val now = System.currentTimeMillis()
             val version = task.version + 1
             val result = if (snooze) {
@@ -93,10 +100,10 @@ object TaskReminderScheduler {
                 task.copy(isCompleted = true, version = version, updatedAtMillis = now)
             }
             dao.update(result)
-            result
-        } ?: return
-        cancelReminder(context, payload.expectedRequestCode, payload.taskId)
-        if (snooze) scheduleReminder(context, updated)
+            db.recordReminderChange(task, result)
+            true
+        }
+        if (updated) reconcilePendingReminders(context)
     }
 
     fun ensureChannels(context: Context) {
@@ -145,7 +152,7 @@ object TaskReminderScheduler {
         }
     }
 
-    fun scheduleReminder(context: Context, task: TaskEntity) {
+    private fun scheduleReminder(context: Context, task: TaskEntity) {
         val triggerAt = task.remindAtMillis ?: return
         if (triggerAt <= System.currentTimeMillis() || task.isCompleted) return
 
@@ -160,10 +167,24 @@ object TaskReminderScheduler {
     /**
      * 改期确认、只改教室重挂、关闭闹钟、任务完成或删除时调用：凭 alarmRequestCode 彻底撤销旧闹钟
      */
-    fun cancelReminder(context: Context, alarmRequestCode: Int, taskId: Long) {
+    private fun cancelReminder(context: Context, alarmRequestCode: Int, taskId: Long) {
         AndroidAlarmGateway(context.applicationContext).cancel(alarmRequestCode, taskId)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(ScheduledReminderPayload.tag(taskId, alarmRequestCode), ALARM_ID)
+    }
+
+    suspend fun reconcilePendingReminders(context: Context): Boolean {
+        val appContext = context.applicationContext
+        var synced = true
+        GeoMindDatabase.getInstance(appContext).applyPendingReminderChanges(
+            cancel = { code, id -> cancelReminder(appContext, code, id) },
+            schedule = { task -> scheduleReminder(appContext, task) },
+            onFailure = { error ->
+                synced = false
+                Log.e("GeoMindAlarm", "Reminder reconciliation will be retried", error)
+            }
+        )
+        return synced
     }
 
     /**
@@ -174,12 +195,15 @@ object TaskReminderScheduler {
         nowMillis: Long = System.currentTimeMillis()
     ): RescheduleReport {
         val appContext = context.applicationContext
-        val activeTasks = GeoMindDatabase.getInstance(appContext).taskDao().getActiveTasks()
-        return AlarmRescheduleCoordinator.rescheduleAllActiveReminders(
-            tasks = activeTasks,
-            nowMillis = nowMillis,
-            gateway = AndroidAlarmGateway(appContext)
-        )
+        val db = GeoMindDatabase.getInstance(appContext)
+        reconcilePendingReminders(appContext)
+        return db.withTransaction {
+            AlarmRescheduleCoordinator.rescheduleAllActiveReminders(
+                tasks = db.taskDao().getActiveTasks(),
+                nowMillis = nowMillis,
+                gateway = AndroidAlarmGateway(appContext)
+            )
+        }
     }
 
     internal fun buildReminderPendingIntent(
@@ -370,12 +394,6 @@ class TaskReminderReceiver : BroadcastReceiver() {
 
                     val alarmSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                         ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                    val publicNotification = NotificationCompat.Builder(appContext, TaskReminderScheduler.CHANNEL_REMINDER)
-                        .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                        .setContentTitle("知途闹钟")
-                        .setContentText("有事项提醒")
-                        .build()
-
                     val content = ReminderText.alarm(PrivacySettings.hidden(appContext), decision.title, decision.detail)
                     val notification = NotificationCompat.Builder(appContext, TaskReminderScheduler.CHANNEL_REMINDER)
                         .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
@@ -385,7 +403,7 @@ class TaskReminderReceiver : BroadcastReceiver() {
                         .setCategory(NotificationCompat.CATEGORY_ALARM)
                         .setPriority(NotificationCompat.PRIORITY_MAX)
                         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                        .setPublicVersion(publicNotification)
+                        .setPublicVersion(TaskReminderScheduler.publicAlarmNotification(appContext))
                         .setSound(alarmSoundUri)
                         .setVibrate(longArrayOf(0, 600, 400, 600, 800))
                         .setOngoing(true)

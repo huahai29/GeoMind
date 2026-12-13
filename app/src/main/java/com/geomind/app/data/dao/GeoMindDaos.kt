@@ -11,6 +11,7 @@ import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskRevisionEntity
 import com.geomind.app.data.entity.TaskWriteReceipt
+import com.geomind.app.data.entity.ReminderChange
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -68,6 +69,21 @@ interface TaskWriteReceiptDao {
 
     @Query("DELETE FROM task_write_receipts")
     suspend fun clearAll()
+}
+
+@Dao
+interface ReminderChangeDao {
+    @Insert
+    suspend fun insert(change: ReminderChange)
+
+    @Query("SELECT id FROM pending_reminder_changes ORDER BY id")
+    suspend fun pendingIds(): List<Long>
+
+    @Query("SELECT * FROM pending_reminder_changes WHERE id = :id")
+    suspend fun get(id: Long): ReminderChange?
+
+    @Query("DELETE FROM pending_reminder_changes WHERE id = :id")
+    suspend fun delete(id: Long)
 }
 
 @Dao

@@ -13,6 +13,7 @@ import com.geomind.app.data.dao.PlaceDao
 import com.geomind.app.data.dao.TaskDao
 import com.geomind.app.data.dao.TaskRevisionDao
 import com.geomind.app.data.dao.TaskWriteReceiptDao
+import com.geomind.app.data.dao.ReminderChangeDao
 import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.data.entity.GeoMindConverters
 import com.geomind.app.data.entity.PlaceEntity
@@ -20,6 +21,7 @@ import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskRevisionEntity
 import com.geomind.app.data.entity.LegacyTaskRevision
 import com.geomind.app.data.entity.TaskWriteReceipt
+import com.geomind.app.data.entity.ReminderChange
 
 internal data class TaskWrite(val taskId: Long, val expectedVersion: Int, val operationId: String)
 internal class TaskWriteConflict : IllegalStateException("Task version changed")
@@ -30,10 +32,11 @@ internal class TaskWriteConflict : IllegalStateException("Task version changed")
         TaskRevisionEntity::class,
         LegacyTaskRevision::class,
         TaskWriteReceipt::class,
+        ReminderChange::class,
         PlaceEntity::class,
         CaptureLogEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(GeoMindConverters::class)
@@ -43,6 +46,43 @@ abstract class GeoMindDatabase : RoomDatabase() {
     abstract fun placeDao(): PlaceDao
     abstract fun captureLogDao(): CaptureLogDao
     abstract fun taskWriteReceiptDao(): TaskWriteReceiptDao
+    abstract fun reminderChangeDao(): ReminderChangeDao
+
+    internal suspend fun insertTaskWithReminder(task: TaskEntity): Long = withTransaction {
+        val id = taskDao().insert(task)
+        recordReminderChange(null, task.copy(id = id))
+        id
+    }
+
+    internal suspend fun recordReminderChange(previous: TaskEntity?, current: TaskEntity?) {
+        if (previous?.remindAtMillis == null && current?.remindAtMillis == null) return
+        reminderChangeDao().insert(ReminderChange(
+            taskId = (current ?: requireNotNull(previous)).id,
+            oldRequestCode = previous?.alarmRequestCode?.takeIf { previous.remindAtMillis != null }
+        ))
+    }
+
+    internal suspend fun applyPendingReminderChanges(
+        cancel: (Int, Long) -> Unit,
+        schedule: (TaskEntity) -> Unit,
+        onFailure: (RuntimeException) -> Unit
+    ) {
+        for (id in reminderChangeDao().pendingIds()) {
+            try {
+                withTransaction {
+                    val change = reminderChangeDao().get(id) ?: return@withTransaction
+                    val current = taskDao().getById(change.taskId)
+                    change.oldRequestCode?.let { cancel(it, change.taskId) }
+                    current?.let(schedule)
+                    reminderChangeDao().delete(id)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                onFailure(e)
+            }
+        }
+    }
 
     internal suspend fun saveTaskWithRevision(write: TaskWrite, task: TaskEntity, revision: TaskRevisionEntity): Boolean = withTransaction {
         require(write.taskId == task.id && revision.taskId == task.id &&
@@ -51,14 +91,24 @@ abstract class GeoMindDatabase : RoomDatabase() {
             require(it.taskId == task.id && it.taskVersion == task.version)
             return@withTransaction false
         }
-        if (taskDao().getById(write.taskId)?.version != write.expectedVersion) throw TaskWriteConflict()
+        val previous = taskDao().getById(write.taskId) ?: throw TaskWriteConflict()
+        if (previous.version != write.expectedVersion) throw TaskWriteConflict()
         if (taskDao().update(task) != 1) throw TaskWriteConflict()
         taskRevisionDao().insert(revision)
         taskWriteReceiptDao().insert(TaskWriteReceipt(write.operationId, task.id, task.version))
+        recordReminderChange(previous, task)
         true
     }
 
     companion object {
+        internal val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE pending_reminder_changes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, taskId INTEGER NOT NULL, oldRequestCode INTEGER
+                )""")
+            }
+        }
+
         internal val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("""CREATE TABLE legacy_task_revisions (
@@ -98,7 +148,7 @@ abstract class GeoMindDatabase : RoomDatabase() {
                     context.applicationContext,
                     GeoMindDatabase::class.java,
                     "geomind_local.db"
-                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
             }
         }
     }

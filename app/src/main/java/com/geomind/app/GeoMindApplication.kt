@@ -1,9 +1,14 @@
 package com.geomind.app
 
 import android.app.Application
+import android.util.Log
 import com.geomind.app.data.GeoMindDatabase
 import com.geomind.app.service.AmapAccess
 import com.geomind.app.service.TaskReminderScheduler
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class GeoMindApplication : Application() {
 
@@ -13,6 +18,14 @@ class GeoMindApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         TaskReminderScheduler.ensureChannels(this)
-
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                TaskReminderScheduler.reconcilePendingReminders(this@GeoMindApplication)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                Log.e("GeoMindAlarm", "Unable to recover pending reminders at startup", e)
+            }
+        }
     }
 }
