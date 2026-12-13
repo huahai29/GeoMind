@@ -41,6 +41,9 @@ import com.geomind.app.service.AmapStatus
 import com.geomind.app.service.IncompleteNotificationCard
 import com.geomind.app.service.NotificationCaptureStore
 import com.geomind.app.service.NotificationInbox
+import com.geomind.app.service.ShareImports
+import com.geomind.app.data.entity.ShareImportSession
+import org.json.JSONArray
 import com.geomind.app.service.NotificationCloudSettings
 import com.geomind.app.service.CloudRelayQuotaException
 import com.geomind.app.service.NotificationSourceMetrics
@@ -82,6 +85,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     private val logDao = db.captureLogDao()
     private val receiptDao = db.taskWriteReceiptDao()
     private val inbox = db.notificationInboxDao()
+    private val shareImports = db.shareImportDao()
+    private var shareProcessingAllowed = false
 
     private val masker = PrivacyMasker()
     private val localParser = LocalTaskParser(masker)
@@ -221,6 +226,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         NotificationCaptureStore.ensureLoaded(getApplication())
         viewModelScope.launch(Dispatchers.IO) { NotificationCloudSettings.connection(getApplication()) }
         observeNotificationInbox()
+        observeShareDrafts()
     }
 
     private fun observeNotificationInbox() {
@@ -260,6 +266,108 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         val granted = NotificationCaptureStore.refreshSystemAccess(getApplication())
         viewModelScope.launch {
             taskWrites.withLock { NotificationCaptureStore.pruneInbox(getApplication(), granted) }
+        }
+    }
+
+    private fun observeShareDrafts() {
+        viewModelScope.launch {
+            shareImports.observeDrafts().collect {
+                taskWrites.withLock {
+                    val entries = shareImports.drafts()
+                    val previous = _pendingProposals.value
+                    val ids = entries.mapTo(hashSetOf()) { it.id }
+                    val existing = previous.mapTo(hashSetOf()) { it.operationId }
+                    val fresh = entries.filter { it.id !in existing }.mapNotNull { entry ->
+                        try {
+                            ShareImports.restore(db, entry)
+                        } catch (e: org.json.JSONException) {
+                            shareImports.consume(entry.id)
+                            null
+                        } catch (e: IllegalArgumentException) {
+                            shareImports.consume(entry.id)
+                            null
+                        }
+                    }
+                    _pendingProposals.value = previous.filter { it.importSessionId == null || it.operationId in ids } + fresh
+                }
+            }
+        }
+    }
+
+    fun observeEditTarget(id: Long) = taskDao.observeTask(id)
+
+    fun shareEditTargetDeleted() {
+        _toastMessage.value = "事项已删除，编辑已关闭"
+    }
+
+    internal fun acceptShare(id: String, text: String?, uris: List<Uri>, authorized: Boolean) {
+        if (text != null && text.length > ShareImports.MAX_SHARED_TEXT) {
+            _toastMessage.value = "分享文本过长，请分段后重新分享"
+            return
+        }
+        val items = uris.take(OcrBatchLimitPolicy.MAX_BATCH_IMAGES)
+        if (text.isNullOrBlank() && items.isEmpty()) return
+        if (items.size < uris.size) _toastMessage.value = "单次最多接收 9 张截图，已取前 9 张"
+        val source = if (text != null) "系统分享文本" else "系统分享截屏"
+        val encodedUris = if (items.isEmpty()) null else JSONArray(items.map(Uri::toString)).toString()
+        viewModelScope.launch {
+            try {
+                shareImports.insert(ShareImportSession(id, source, text, encodedUris, System.currentTimeMillis()))
+                if (authorized) imports.withLock { drainShareImports() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _toastMessage.value = "暂时无法恢复分享，请重试"
+            }
+        }
+    }
+
+    internal fun resumeShares() {
+        shareProcessingAllowed = true
+        viewModelScope.launch {
+            try {
+                imports.withLock { drainShareImports() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _toastMessage.value = "暂时无法恢复分享，请重试"
+            }
+        }
+    }
+
+    internal fun pauseShares() {
+        shareProcessingAllowed = false
+    }
+
+    private suspend fun drainShareImports() {
+        while (shareProcessingAllowed) {
+            val share = shareImports.next() ?: return
+            if (!shareProcessingAllowed) return
+            val deliver: suspend (List<ParsedProposalItem>) -> Unit = { ShareImports.finish(db, share.id, it) }
+            if (ShareImports.isExpired(share)) {
+                deliver(emptyList())
+                _toastMessage.value = "分享已过期，请重新分享"
+                continue
+            }
+            val text = share.sharedText
+            val parsed = if (text != null) {
+                parseIncomingText(text, share.source, null, deliver)
+            } else {
+                val requested = ShareImports.imageUris(share)
+                val readable = withContext(Dispatchers.IO) {
+                    ShareImports.readableUris(requested) { value ->
+                        getApplication<Application>().contentResolver.openInputStream(Uri.parse(value))?.use { true } == true
+                    }
+                }
+                if (readable.size != requested.size) {
+                    deliver(emptyList())
+                    _toastMessage.value = "共享图片已失效，请在相册重新选择或从来源应用重新分享"
+                    continue
+                }
+                if (!shareProcessingAllowed) return
+                parseScreenshots(readable.map(Uri::parse), share.source, deliver)
+            }
+            if (!parsed) return
         }
     }
 
@@ -634,7 +742,10 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun parseIncomingText(rawText: String, sourceApp: String, messageTimestampMillis: Long?) {
+    private suspend fun parseIncomingText(
+        rawText: String, sourceApp: String, messageTimestampMillis: Long?,
+        deliver: suspend (List<ParsedProposalItem>) -> Unit = ::enqueueProposals
+    ): Boolean {
         _isParsing.value = true
         _parsingStatusText.value = "端侧解析中…"
         try {
@@ -643,15 +754,16 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             val proposals = withContext(Dispatchers.Default) {
                 localParser.parsePastedText(rawText, sourceApp, messageTimestampMillis, active, allPlaces)
             }
+            deliver(proposals)
             if (proposals.isEmpty()) {
                 _toastMessage.value = "未识别到可执行的日程或变更事项"
-            } else {
-                enqueueProposals(proposals)
             }
+            return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             _toastMessage.value = "文字解析失败，请重试"
+            return false
         } finally {
             _isParsing.value = false
             _parsingStatusText.value = null
@@ -672,7 +784,9 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun parseScreenshots(uris: List<Uri>, sourcePrefix: String) {
+    private suspend fun parseScreenshots(
+        uris: List<Uri>, sourcePrefix: String, deliver: suspend (List<ParsedProposalItem>) -> Unit = ::enqueueProposals
+    ): Boolean {
         _isParsing.value = true
         val ctx = getApplication<GeoMindApplication>()
         try {
@@ -706,9 +820,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 allProposals.addAll(proposals)
             }
 
-            if (allProposals.isNotEmpty()) {
-                enqueueProposals(allProposals)
-            }
+            deliver(allProposals.distinctProposals())
 
             _toastMessage.value = buildString {
                 if (ocrSummary.truncatedCount > 0) {
@@ -725,9 +837,11 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     append("，未发现可执行日程或变更")
                 }
             }
+            return true
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             _toastMessage.value = "批量截屏处理失败(${t.javaClass.simpleName})：${t.message ?: "请重试或改用真机测试"}"
+            return false
         } finally {
             _isParsing.value = false
             _parsingStatusText.value = null
@@ -797,6 +911,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             }
             if (receiptDao.get(proposal.operationId) != null) {
                 inbox.consume(proposal.operationId)
+                if (proposal.importSessionId != null) shareImports.consume(proposal.operationId)
                 return@withTransaction "该提议已经确认"
             }
             val allPlaces = placeDao.getAllPlaces()
@@ -871,6 +986,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 check(canDecideNotification(proposal))
                 inbox.consume(proposal.operationId)
             }
+            if (proposal.importSessionId != null) check(shareImports.consume(proposal.operationId) == 1)
             logDao.prune(now - NotificationInbox.RETENTION_MS)
             text
         }
@@ -959,6 +1075,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                         if (!canDecideNotification(proposal)) return@withTransaction
                         inbox.consume(proposal.operationId)
                     }
+                    if (proposal.importSessionId != null) shareImports.consume(proposal.operationId)
                     logDao.insert(CaptureLogEntity(
                         sourcePkg = proposal.notificationPackage ?: proposal.sourceType.name,
                         maskedSnippet = "",
@@ -1253,6 +1370,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     db.withTransaction {
                         NotificationCaptureStore.clearMetricsAndPending()
                         inbox.clear()
+                        shareImports.clear()
                         taskDao.getActiveTasks().forEach { db.recordReminderChange(it, null) }
                         taskDao.clearAll()
                         revisionDao.clearAll()

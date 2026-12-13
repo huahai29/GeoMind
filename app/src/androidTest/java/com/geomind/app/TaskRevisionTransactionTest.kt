@@ -20,6 +20,9 @@ import com.geomind.app.service.NotificationInbox
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.TaskPatch
+import com.geomind.app.data.entity.ShareImportSession
+import com.geomind.app.service.ShareImports
+import com.geomind.app.ui.EditTaskDraft
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -133,6 +136,8 @@ class TaskRevisionTransactionTest {
                 sql.execSQL("DROP TABLE task_write_receipts")
                 sql.execSQL("DROP TABLE pending_reminder_changes")
                 sql.execSQL("DROP TABLE notification_inbox")
+                sql.execSQL("DROP TABLE share_import_drafts")
+                sql.execSQL("DROP TABLE share_import_sessions")
                 sql.execSQL("DROP INDEX index_task_revisions_taskId_version")
                 sql.execSQL("""INSERT INTO task_revisions (
                         taskId, version, changeSummary, oldSnapshotJson, newSnapshotJson, evidenceQuote, sourceApp, confirmedAtMillis
@@ -141,7 +146,8 @@ class TaskRevisionTransactionTest {
                 taskId
             }
             val migrated = Room.databaseBuilder(context, GeoMindDatabase::class.java, fixture)
-                .addMigrations(GeoMindDatabase.MIGRATION_1_2, GeoMindDatabase.MIGRATION_2_3, GeoMindDatabase.MIGRATION_3_4).build()
+                .addMigrations(GeoMindDatabase.MIGRATION_1_2, GeoMindDatabase.MIGRATION_2_3,
+                    GeoMindDatabase.MIGRATION_3_4, GeoMindDatabase.MIGRATION_4_5).build()
             withDatabase(migrated) { db ->
                 assertEquals(task.copy(id = id), db.taskDao().getById(id))
                 val history = db.taskRevisionDao().observeRevisionsForTask(id).first()
@@ -308,6 +314,82 @@ class TaskRevisionTransactionTest {
             NotificationInbox.publish(db, entries.takeLast(1), now + 201) { false }
             assertTrue(inbox.pending().isEmpty())
         }
+    }
+
+    @Test
+    fun restoredShareKeepsItsSessionAndExplicitReshareGetsAnother() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "share-session-${UUID.randomUUID()}.db"
+        val original = ShareImportSession("share-1", "系统分享文本", "实验安排", null, 100L)
+        val proposal = ParsedProposalItem(
+            ProposalAction.CREATE, patch = TaskPatch(title = "实验"), evidenceQuote = "实验安排",
+            sourceApp = original.source, sourceTimestampMillis = null
+        )
+        try {
+            withDatabase(Room.databaseBuilder(context, GeoMindDatabase::class.java, name).build()) { db ->
+                assertTrue(db.shareImportDao().insert(original) != -1L)
+            }
+            withDatabase(Room.databaseBuilder(context, GeoMindDatabase::class.java, name).build()) { db ->
+                val dao = db.shareImportDao()
+                assertEquals(original, dao.next())
+                assertEquals(-1L, dao.insert(original))
+                ShareImports.finish(db, original.id, listOf(proposal))
+                ShareImports.finish(db, original.id, listOf(proposal))
+                assertEquals(-1L, dao.insert(original))
+                val newShare = original.copy(id = "share-2", createdAt = 200)
+                assertTrue(dao.insert(newShare) != -1L)
+                assertEquals(newShare, dao.next())
+            }
+            withDatabase(Room.databaseBuilder(context, GeoMindDatabase::class.java, name).build()) { db ->
+                val dao = db.shareImportDao()
+                val draft = ShareImports.restore(db, dao.drafts().single())
+                assertEquals(original.id, draft.importSessionId)
+                assertEquals(proposal.patch, draft.patch)
+                ShareImports.finish(db, "share-2", listOf(proposal))
+                assertEquals(listOf("share-1:0", "share-2:0"), dao.drafts().map { it.id })
+                db.withTransaction {
+                    db.taskDao().insert(TaskEntity(title = "实验"))
+                    assertEquals(1, dao.consume(draft.operationId))
+                }
+                assertEquals(listOf("share-2:0"), dao.drafts().map { it.id })
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+        Unit
+    }
+
+    @Test
+    fun editDraftRestoresDateAndClosesWhenTargetWasDeleted() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        withDatabase(Room.inMemoryDatabaseBuilder(context, GeoMindDatabase::class.java).build()) { db ->
+            val original = TaskEntity(title = "原题目", detail = "旧备注", remindAtMillis = 1000L)
+            val id = db.taskDao().insert(original)
+            val task = requireNotNull(db.taskDao().observeTask(id).first())
+            val draft = EditTaskDraft(task).let { it.copy(current = it.current.copy(title = "草稿", reminder = 5000L)) }
+            val restored = requireNotNull(EditTaskDraft.unpack(draft.pack()))
+            assertEquals(draft, restored)
+            val rebased = restored.rebase(task.copy(version = 2, detail = "新备注"))
+            assertEquals("草稿", rebased.current.title)
+            assertEquals("新备注", rebased.current.detail)
+            assertEquals(5000L, rebased.current.reminder)
+            assertTrue(rebased.conflict)
+            db.taskDao().delete(task)
+            assertNull(db.taskDao().observeTask(id).first())
+        }
+    }
+
+    @Test
+    fun expiredOrInvalidShareUrisAreNotPassedToOcr() {
+        val requested = listOf("content://gallery/okay", "content://gallery/revoked", "file:///invalid")
+        val accessed = mutableListOf<String>()
+        val readable = ShareImports.readableUris(requested) { uri ->
+            accessed += uri
+            if (uri.endsWith("revoked")) throw SecurityException()
+            true
+        }
+        assertEquals(listOf("content://gallery/okay"), readable)
+        assertEquals(requested.take(2), accessed)
     }
 
     @Test

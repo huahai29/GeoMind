@@ -6,6 +6,28 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.TypeConverter
 
+@Entity(tableName = "share_import_sessions")
+data class ShareImportSession(
+    @PrimaryKey val id: String,
+    val source: String,
+    val sharedText: String?,
+    val imageUris: String?,
+    val createdAt: Long,
+    val processed: Boolean = false
+)
+
+@Entity(
+    tableName = "share_import_drafts",
+    foreignKeys = [ForeignKey(entity = ShareImportSession::class, parentColumns = ["id"],
+        childColumns = ["sessionId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("sessionId")]
+)
+data class ShareImportDraft(
+    @PrimaryKey val id: String,
+    val sessionId: String,
+    val payload: String
+)
+
 @Entity(tableName = "notification_inbox")
 data class NotificationInboxEntry(
     @PrimaryKey val id: String,
