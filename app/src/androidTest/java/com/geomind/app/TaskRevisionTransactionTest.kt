@@ -40,7 +40,7 @@ class TaskRevisionTransactionTest {
             )
             val failure = runCatching { db.saveTaskWithRevision(updated, revision) }.exceptionOrNull()
             assertTrue(failure is SQLiteConstraintException)
-            assertEquals(old.copy(version = 2), db.taskDao().getById(id))
+            assertEquals(old, db.taskDao().getById(id))
             assertTrue(db.taskRevisionDao().observeRevisionsForTask(id).first().isEmpty())
         } finally {
             db.close()
