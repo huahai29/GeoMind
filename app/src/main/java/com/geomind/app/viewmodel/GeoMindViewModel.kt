@@ -879,6 +879,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             if (!silent) _toastMessage.value = amapStatus.value.message
             return
         }
+        val requestRevision = amapAccess.beginRouteRequest() ?: return
         if (!silent) routeStart.value = _currentLocation.value
         roadNetworkRefresh?.cancel()
         roadNetworkRefresh = viewModelScope.launch {
@@ -904,6 +905,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     routeEngine.planRouteWithWalkMatrix(start, tasksToVisit, placeMap, dest, previousLegs)
                 }
 
+                if (!amapAccess.acceptsRouteResult(requestRevision)) return@launch
                 val fetched = amapRouteService.fetchWalkMatrixForPlan(
                     context = getApplication(),
                     start = start,
@@ -911,7 +913,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     destination = dest,
                     forceRefresh = !silent
                 )
-                if (!isActive || amapStatus.value != AmapStatus.READY) return@launch
+                if (!isActive || !amapAccess.acceptsRouteResult(requestRevision)) return@launch
                 _walkMatrix.value = fetched.legs
                 val reason = fetched.failureHint()
                 _routeNotice.value = when {
@@ -925,7 +927,9 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
-                _routeNotice.value = "路线查询异常，请重试。地图会保留可用路线并估算缺失路段"
+                if (amapAccess.acceptsRouteResult(requestRevision)) {
+                    _routeNotice.value = "路线查询异常，请重试。地图会保留可用路线并估算缺失路段"
+                }
             } finally {
                 if (isActive) _isRefreshingRoute.value = false
             }
@@ -956,17 +960,20 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
      */
     fun refreshCurrentGpsLocation() {
         locationRefresh?.cancel()
+        val consentRevision = amapAccess.revision
         locationRefresh = viewModelScope.launch {
             _isLocating.value = true
             try {
                 val res = amapRouteService.fetchCurrentLocation(getApplication())
-                if (!isActive) return@launch
+                if (!isActive || consentRevision != amapAccess.revision) return@launch
                 res.onSuccess(::applyGpsFix).onFailure { err ->
                     _toastMessage.value = err.message ?: "定位失败，可先使用下方模拟位置"
                 }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
-                _toastMessage.value = "定位异常(${t.javaClass.simpleName})：${t.message ?: "已保留当前位置"}"
+                if (consentRevision == amapAccess.revision) {
+                    _toastMessage.value = "定位异常(${t.javaClass.simpleName})：${t.message ?: "已保留当前位置"}"
+                }
             } finally {
                 if (isActive) _isLocating.value = false
             }
