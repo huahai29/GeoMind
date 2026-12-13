@@ -4,6 +4,7 @@ import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.SourceType
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
+import java.util.UUID
 
 enum class ProposalAction {
     CREATE,
@@ -44,7 +45,8 @@ data class ParsedProposalItem(
     val candidates: List<TaskEntity> = emptyList(),
     val notificationPackage: String? = null,
     val notificationTitle: String = "",
-    val referenceTimestampMillis: Long? = sourceTimestampMillis
+    val referenceTimestampMillis: Long? = sourceTimestampMillis,
+    val operationId: String = UUID.randomUUID().toString()
 )
 
 internal val ParsedProposalItem.canChooseDeadline: Boolean
@@ -528,7 +530,8 @@ class LocalTaskParser(
             sourceType = item.sourceType,
             notificationPackage = item.notificationPackage,
             notificationTitle = item.notificationTitle,
-            referenceTimestampMillis = item.referenceTimestampMillis
+            referenceTimestampMillis = item.referenceTimestampMillis,
+            operationId = item.operationId
         )
     }
 

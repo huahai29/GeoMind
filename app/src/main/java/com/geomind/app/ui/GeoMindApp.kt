@@ -108,6 +108,8 @@ import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskRevisionEntity
+import java.util.UUID
+import androidx.compose.foundation.verticalScroll
 import com.geomind.app.engine.AppGroup
 import com.geomind.app.engine.GeoPoint
 import com.geomind.app.engine.MonitoredAppCatalog
@@ -450,32 +452,49 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     // 弹窗：高德地图一键选点建档（解决「新地点待选点」并立即重算顺路路线）
     if (showPlacePickerDialog) {
         val savedPlace = placeToCorrect
+        val operationId = remember { UUID.randomUUID().toString() }
+        val initialPlaceName = remember { savedPlace?.name ?: placePickerTargetTask?.placeKeyword.orEmpty() }
+        var targetChanged by remember { mutableStateOf(false) }
+        var savingPlace by remember { mutableStateOf(false) }
+        val closePicker = {
+            showPlacePickerDialog = false
+            placePickerTargetTask = null
+            placeToCorrect = null
+        }
         AmapPlacePickerDialog(
-            initialPlaceName = savedPlace?.name ?: placePickerTargetTask?.placeKeyword.orEmpty(),
+            initialPlaceName = initialPlaceName,
             initialCenter = savedPlace?.let { GeoPoint(it.name, it.latitude, it.longitude) } ?: currentLocation,
             editCoordinatesOnly = savedPlace != null,
             amapStatus = amapStatus,
-            onDismiss = {
-                showPlacePickerDialog = false
-                placePickerTargetTask = null
-                placeToCorrect = null
+            saving = savingPlace,
+            saveNotice = placePickerTargetTask?.takeIf { targetChanged }?.let {
+                "事项已更新为 v${it.version}，当前地点 ${it.placeKeyword ?: "未指定"}。请核对选点后再保存。"
             },
+            onDismiss = closePicker,
             onConfirm = { name, lat, lng, closeH, isCommonDest ->
                 if (savedPlace != null) {
                     viewModel.updateSavedPlaceCoordinates(savedPlace, lat, lng)
+                    closePicker()
                 } else {
+                    savingPlace = true
                     viewModel.savePickedPlaceAndBindTask(
                         targetTask = placePickerTargetTask,
                         placeName = name,
                         latitude = lat,
                         longitude = lng,
                         closeHour = closeH,
-                        isCommonDestination = isCommonDest
+                        isCommonDestination = isCommonDest,
+                        operationId = operationId,
+                        onConflict = { latest ->
+                            if (showPlacePickerDialog && placePickerTargetTask?.id == latest.id) {
+                                placePickerTargetTask = latest
+                                targetChanged = true
+                            }
+                        },
+                        onSaved = closePicker,
+                        onFinished = { savingPlace = false }
                     )
                 }
-                showPlacePickerDialog = false
-                placePickerTargetTask = null
-                placeToCorrect = null
             }
         )
     }
@@ -513,12 +532,16 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
 
     // 弹窗 1.5：手动编辑事项（默认保留原状态，支持月历+滚轮自由设置/编辑/关闭闹钟）
     editingTask?.let { target ->
+        val operationId = remember(target.id) { UUID.randomUUID().toString() }
+        var savingEdit by remember(target.id) { mutableStateOf(false) }
         EditTaskDialog(
             task = target,
+            saving = savingEdit,
             places = places,
             formatTime = viewModel::formatTime,
             onDismiss = { editingTask = null },
             onSave = { title, detail, placeKw, explicitPlaceId, newRemindAtMillis ->
+                savingEdit = true
                 viewModel.editTask(
                     task = target,
                     newTitle = title,
@@ -526,6 +549,9 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                     newPlaceKeyword = placeKw,
                     explicitPlaceId = explicitPlaceId,
                     newRemindAtMillis = newRemindAtMillis,
+                    operationId = operationId,
+                    onFinished = { savingEdit = false },
+                    onConflict = { latest -> if (editingTask?.id == latest.id) editingTask = latest },
                     onSaved = {
                         requestReminderPermission(newRemindAtMillis)
                         editingTask = null
@@ -540,17 +566,19 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     if (currentProposal != null) {
         ProposalDiffConfirmDialog(
             proposal = currentProposal,
+            places = places,
             remainingCount = proposals.size,
             saving = isConfirming,
             formatTime = viewModel::formatTime,
             onSelect = { viewModel.selectCandidate(currentProposal, it) },
             onSelectDeadline = { viewModel.selectProposalDeadline(currentProposal, it) },
             onCreateDelivery = { viewModel.createDeliveryFromProposal(currentProposal) },
-            onConfirm = { chosenRemindMillis, hasExplicitChoice ->
+            onConfirm = { chosenRemindMillis, hasExplicitChoice, selectedPlaceId ->
                 viewModel.confirmProposal(
                     proposal = currentProposal,
                     chosenRemindAtMillis = chosenRemindMillis,
                     hasExplicitRemindChoice = hasExplicitChoice,
+                    selectedPlaceId = selectedPlaceId,
                     onSaved = requestReminderPermission
                 )
             },
@@ -1783,9 +1811,14 @@ private fun AddOrParseDialog(
     }
 }
 
+private fun placeChoiceLabel(place: PlaceEntity, choices: List<PlaceEntity>): String =
+    if (choices.count { it.name == place.name } <= 1) place.name
+    else String.format(java.util.Locale.ROOT, "%s · %.5f, %.5f", place.name, place.latitude, place.longitude)
+
 @Composable
 private fun EditTaskDialog(
     task: TaskEntity,
+    saving: Boolean,
     places: List<PlaceEntity>,
     formatTime: (Long?) -> String,
     onDismiss: () -> Unit,
@@ -1797,17 +1830,40 @@ private fun EditTaskDialog(
     var selectedPlaceId by remember(task.id) { mutableStateOf(task.placeId) }
     var selectedRemindAtMillis by remember(task.id) { mutableStateOf(task.remindAtMillis) }
     var showAlarmPicker by remember { mutableStateOf(false) }
+    var base by remember(task.id) { mutableStateOf(task) }
+    var conflict by remember(task.id) { mutableStateOf(false) }
+    LaunchedEffect(task) {
+        if (base != task) {
+            if (title == base.title) title = task.title
+            if (detail == base.detail) detail = task.detail
+            if (placeKeyword == base.placeKeyword.orEmpty() && selectedPlaceId == base.placeId) {
+                placeKeyword = task.placeKeyword.orEmpty()
+                selectedPlaceId = task.placeId
+            }
+            if (selectedRemindAtMillis == base.remindAtMillis) selectedRemindAtMillis = task.remindAtMillis
+            base = task
+            conflict = true
+        }
+    }
+    val ambiguousPlace = placeKeyword != task.placeKeyword.orEmpty() && selectedPlaceId == null &&
+        TaskUpdateEngine.placeCandidates(placeKeyword, places).size > 1
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("编辑事项（当前 v${task.version}）", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("事项标题") }, singleLine = true,
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (conflict) {
+                    Text("已保留你的修改。请对照 v${task.version} 后再保存。", color = BrandAmber)
+                    Text("当前版本 · ${task.title}\n地点 ${task.placeKeyword ?: "未指定"} · 闹钟 ${formatTime(task.remindAtMillis)}\n备注 ${task.detail.ifBlank { "无" }}",
+                        fontSize = 12.sp)
+                }
+                OutlinedTextField(value = title, enabled = !saving, onValueChange = { title = it }, label = { Text("事项标题") }, singleLine = true,
                         isError = title.isBlank(), supportingText = { if (title.isBlank()) Text("请填写事项标题") })
-                OutlinedTextField(value = detail, onValueChange = { detail = it }, label = { Text("备注/必带物品") })
+                OutlinedTextField(value = detail, enabled = !saving, onValueChange = { detail = it }, label = { Text("备注/必带物品") })
                 OutlinedTextField(
                     value = placeKeyword,
+                    enabled = !saving,
                     onValueChange = {
                         placeKeyword = it
                         selectedPlaceId = null
@@ -1819,15 +1875,17 @@ private fun EditTaskDialog(
                     places.forEach { p ->
                         FilterChip(
                             selected = selectedPlaceId == p.id,
+                            enabled = !saving,
                             onClick = {
                                 selectedPlaceId = p.id
                                 placeKeyword = p.name
                             },
-                            label = { Text(p.name, fontSize = 11.sp) }
+                            label = { Text(placeChoiceLabel(p, places), fontSize = 11.sp) }
                         )
                     }
                 }
                 HorizontalDivider()
+                if (ambiguousPlace) Text("有多个同名地点，请选择具体地点。", color = BrandAmber)
                 AlarmPickerControlRow(
                     remindAtMillis = selectedRemindAtMillis,
                     formatTime = formatTime,
@@ -1837,7 +1895,7 @@ private fun EditTaskDialog(
             }
         },
         confirmButton = {
-            Button(enabled = title.isNotBlank(), onClick = {
+            Button(enabled = !saving && title.isNotBlank() && !ambiguousPlace && base == task, onClick = {
                 onSave(
                     title,
                     detail,
@@ -1848,6 +1906,7 @@ private fun EditTaskDialog(
             }) {
                 Text(
                     when {
+                        saving -> "正在保存…"
                         selectedRemindAtMillis != null && selectedRemindAtMillis == task.remindAtMillis -> "保存并重挂闹钟"
                         selectedRemindAtMillis != null -> "保存并设闹钟"
                         task.remindAtMillis != null -> "保存并关闭闹钟"
@@ -1857,7 +1916,7 @@ private fun EditTaskDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(enabled = !saving, onClick = onDismiss) { Text("取消") }
         }
     )
 
@@ -1923,24 +1982,30 @@ private fun AlarmPickerControlRow(
 @Composable
 private fun ProposalDiffConfirmDialog(
     proposal: ParsedProposalItem,
+    places: List<PlaceEntity>,
     remainingCount: Int,
     saving: Boolean,
     formatTime: (Long?) -> String,
     onSelect: (TaskEntity) -> Unit,
     onSelectDeadline: (Long) -> Unit,
     onCreateDelivery: () -> Unit,
-    onConfirm: (Long?, Boolean) -> Unit,
+    onConfirm: (Long?, Boolean, Long?) -> Unit,
     onDismiss: () -> Unit
 ) {
     // CREATE 默认不设闹钟；UPDATE 默认沿用原事项闹钟状态（原无则无）
-    var chosenRemindAtMillis by remember(proposal) {
-        mutableStateOf(
-            if (proposal.action == ProposalAction.UPDATE) proposal.targetTask?.let {
-                TaskUpdateEngine.previewReminder(it, proposal.patch, System.currentTimeMillis())
-            } else null
-        )
+    val defaultReminder = remember(proposal) {
+        if (proposal.action == ProposalAction.UPDATE) proposal.targetTask?.let {
+            TaskUpdateEngine.previewReminder(it, proposal.patch, System.currentTimeMillis())
+        } else null
     }
-    var hasExplicitChoice by remember(proposal) { mutableStateOf(false) }
+    var explicitReminder by remember(proposal.operationId) { mutableStateOf<Long?>(null) }
+    var hasExplicitChoice by remember(proposal.operationId) { mutableStateOf(false) }
+    val chosenRemindAtMillis = if (hasExplicitChoice) explicitReminder else defaultReminder
+    var selectedPlaceId by remember(proposal.operationId) { mutableStateOf<Long?>(null) }
+    val placeChoices = if (proposal.action == ProposalAction.CREATE || proposal.action == ProposalAction.UPDATE) {
+        TaskUpdateEngine.placeCandidates(proposal.patch.placeKeyword, places)
+    } else emptyList()
+    val validPlaceId = selectedPlaceId?.takeIf { id -> placeChoices.any { it.id == id } }
     var showAlarmPicker by remember(proposal) { mutableStateOf(false) }
     var showDeadlinePicker by remember(proposal) { mutableStateOf(false) }
 
@@ -1965,7 +2030,7 @@ private fun ProposalDiffConfirmDialog(
         },
         title = { Text(badgeTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (proposal.action == ProposalAction.UPDATE && proposal.targetTask != null) {
                     val old = proposal.targetTask
                     Card(colors = CardDefaults.cardColors(containerColor = BrandRedSoft.copy(alpha = 0.5f))) {
@@ -1999,7 +2064,7 @@ private fun ProposalDiffConfirmDialog(
                         formatTime = formatTime,
                         onOpenPicker = { showAlarmPicker = true },
                         onClear = {
-                            chosenRemindAtMillis = null
+                            explicitReminder = null
                             hasExplicitChoice = true
                         }
                     )
@@ -2018,7 +2083,7 @@ private fun ProposalDiffConfirmDialog(
                         formatTime = formatTime,
                         onOpenPicker = { showAlarmPicker = true },
                         onClear = {
-                            chosenRemindAtMillis = null
+                            explicitReminder = null
                             hasExplicitChoice = true
                         }
                     )
@@ -2031,6 +2096,13 @@ private fun ProposalDiffConfirmDialog(
                     }
                     if (proposal.canCreateDelivery) {
                         TextButton(enabled = !saving, onClick = onCreateDelivery) { Text("作为新快递建卡") }
+                    }
+                }
+                if (placeChoices.size > 1) {
+                    Text("有多个同名地点，请选择具体地点。", color = BrandAmber)
+                    placeChoices.forEach { place ->
+                        FilterChip(selected = validPlaceId == place.id, enabled = !saving,
+                            onClick = { selectedPlaceId = place.id }, label = { Text(placeChoiceLabel(place, placeChoices)) })
                     }
                 }
                 if (proposal.patch.deadlineMillis?.let { it <= System.currentTimeMillis() } == true) {
@@ -2051,9 +2123,9 @@ private fun ProposalDiffConfirmDialog(
             }
         },
         confirmButton = {
-            Button(enabled = !saving, onClick = {
+            Button(enabled = !saving && (placeChoices.size <= 1 || validPlaceId != null), onClick = {
                 if (proposal.canChooseDeadline) showDeadlinePicker = true
-                else onConfirm(chosenRemindAtMillis, hasExplicitChoice || proposal.action == ProposalAction.UPDATE)
+                else onConfirm(chosenRemindAtMillis, hasExplicitChoice || proposal.action == ProposalAction.UPDATE, validPlaceId)
             }) {
                 Text(
                     if (saving) "正在保存…" else when (proposal.action) {
@@ -2077,7 +2149,7 @@ private fun ProposalDiffConfirmDialog(
             initialMillis = chosenRemindAtMillis,
             onDismiss = { showAlarmPicker = false },
             onConfirm = { millis ->
-                chosenRemindAtMillis = millis
+                explicitReminder = millis
                 hasExplicitChoice = true
                 showAlarmPicker = false
             }
