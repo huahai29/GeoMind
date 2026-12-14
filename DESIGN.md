@@ -38,6 +38,7 @@
      - **投递前 DB 二次校验**：`TaskReminderReceiver` 收到广播后，必须先查询 Room 核对当前 `version`、`remindAtMillis`、`alarmRequestCode` 及 `isCompleted`，不一致则静默丢弃；校验通过后直接从 Room 读取最新标题与地点发送通知；
      - **只改教室/备注不改时间**：保留原 `remindAtMillis`，但因确认更新后 `version` 递增，必须把仍在未来的提醒按新 `version` 重新挂接，确保 1 分钟内不误响、原定时间只响一次且显示新教室；
      - **开机与精确闹钟权限恢复**：`BOOT_COMPLETED`、`TIME_CHANGED`、`TIMEZONE_CHANGED`、`MY_PACKAGE_REPLACED` 与 `ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED` 共用一套重排逻辑，注册前检查精确闹钟权限，关闭权限时安全降级不崩溃。
+     - **调度补偿（#4）**：Room 在事项写入事务中保存待同步事项 ID 和旧请求码。事务提交后，调度器取消旧闹钟并按当前事项注册未来的提醒，系统调用成功后才清除待同步记录。应用下次启动或收到重排广播时重试。相同事项和请求码使用相同的 PendingIntent，重复注册只会替换已有闹钟，过期提醒不会在恢复时补响。
 2. **省心层：零输入多源捕获 + 变更追踪（Diff 确认）**
    - **入口一（最稳首选）**：系统“分享图片到知途” / App 内选截屏 + 复制文本粘贴 → Google ML Kit **端侧离线 OCR** → 解析建卡或变更对比。
    - **入口二（真机自动捕捞 · 精细白名单 + 四字段全量解析）**：

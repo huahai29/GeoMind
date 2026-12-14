@@ -434,12 +434,13 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                         placeId = resolvedPlace?.id,
                         placeKeyword = resolvedPlaceKeyword
                     )
-                    val id = taskDao.insert(entity)
+                    db.insertTaskWithReminder(entity)
                     committed = true
                     addDialogOpen.value = false
                     if (remindAt != null) {
-                        TaskReminderScheduler.scheduleReminder(getApplication(), entity.copy(id = id))
-                        _toastMessage.value = "已新建并设置闹钟（${formatTime(remindAt)}）"
+                        val synced = TaskReminderScheduler.reconcilePendingReminders(getApplication())
+                        _toastMessage.value = if (synced) "已新建并设置闹钟（${formatTime(remindAt)}）"
+                            else "已新建事项，闹钟待同步"
                     } else {
                         _toastMessage.value = "已加入事项清单（未设闹钟）"
                     }
@@ -579,13 +580,14 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     val latest = taskDao.getById(task.id) ?: return@withTransaction null
                     if (latest != task) return@withTransaction null
                     taskDao.delete(latest)
+                    db.recordReminderChange(latest, null)
                     latest
                 }
                 if (deleted == null) {
                     _toastMessage.value = "事项已变更或删除，请核对后重试"
                     return@withLock
                 }
-                TaskReminderScheduler.cancelReminder(getApplication(), deleted.alarmRequestCode, deleted.id)
+                reconcileTaskReminders()
                 _selectedTaskIds.value = _selectedTaskIds.value - deleted.id
             }
         }
@@ -844,9 +846,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         }
         _toastMessage.value = message
         update?.let { syncTaskReminder(it) }
-        newTask?.takeIf { it.remindAtMillis != null }?.let {
-            TaskReminderScheduler.scheduleReminder(getApplication(), it)
-        }
+        if (newTask?.remindAtMillis != null) reconcileTaskReminders()
         return update?.updatedTask ?: newTask
     }
 
@@ -867,7 +867,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             placeId = place?.id,
             placeKeyword = place?.name ?: proposal.patch.placeKeyword
         )
-        return task.copy(id = taskDao.insert(task))
+        return task.copy(id = db.insertTaskWithReminder(task))
     }
 
     private suspend fun writeTaskRevision(
@@ -893,12 +893,16 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     private fun revisionSnapshot(task: TaskEntity): String =
         "标题:${task.title} | 地点:${task.placeKeyword ?: "-"} | 时间:${formatTime(task.deadlineMillis)} | 提醒:${formatTime(task.remindAtMillis)} | 要求:${task.detail}"
 
-    private fun syncTaskReminder(result: TaskUpdateResult) {
-        val ctx = getApplication<GeoMindApplication>()
-        if (result.shouldCancelOldAlarm) TaskReminderScheduler.cancelReminder(ctx, result.oldAlarmRequestCode, result.updatedTask.id)
-        if (result.shouldScheduleNewAlarm) TaskReminderScheduler.scheduleReminder(ctx, result.updatedTask)
+    private suspend fun syncTaskReminder(result: TaskUpdateResult) {
+        reconcileTaskReminders()
         if (result.placeBindingCleared) {
             _selectedTaskIds.value = _selectedTaskIds.value - result.updatedTask.id
+        }
+    }
+
+    private suspend fun reconcileTaskReminders() {
+        if (!TaskReminderScheduler.reconcilePendingReminders(getApplication())) {
+            _toastMessage.value = "事项变更已保存，闹钟待同步"
         }
     }
 
@@ -1206,19 +1210,18 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             imports.withLock {
                 taskWrites.withLock {
-                    val active = db.withTransaction {
-                        val active = taskDao.getActiveTasks()
+                    db.withTransaction {
+                        taskDao.getActiveTasks().forEach { db.recordReminderChange(it, null) }
                         taskDao.clearAll()
                         revisionDao.clearAll()
                         logDao.clearAll()
                         receiptDao.clearAll()
-                        active
                     }
                     NotificationCaptureStore.clearMetricsAndPending()
                     _pendingProposals.value = emptyList()
                     _selectedTaskIds.value = emptySet()
-                    active.forEach { TaskReminderScheduler.cancelReminder(getApplication(), it.alarmRequestCode, it.id) }
                     _toastMessage.value = "已清空全部本地事项、待核对提议、历史记录与脱敏日志"
+                    reconcileTaskReminders()
                 }
             }
         }
