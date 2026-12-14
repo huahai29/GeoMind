@@ -1,56 +1,83 @@
 # 知途（GeoMind）
 
 > **懂你所记，知你所往**  
-> 第二十届全国大学生软件创新大赛 · 赛题 2「AI 融入日常」参赛作品（单手机端 Android 原生应用）
+> 第二十届全国大学生软件创新大赛 · 赛题 2「AI 融入日常」参赛作品（纯单手机端 Android 原生应用）
 
-详细架构设计、隐私脱敏协议与四阶段验收路线请见：[DESIGN.md](./DESIGN.md)  
-团队协同开发、分支提交、密钥安全与代码规范请必读：[CONTRIBUTING.md](./CONTRIBUTING.md)  
-当前 P0 待修复缺陷与加固清单（优先处理）：[BUGS.md](./BUGS.md)
+知途面向大学生高频真实日程痛点（**临时调课换教室、体测/面试/班会改期、快递换柜与超时收费、作业延期与会员续费防反薅**），构建 **「定时防漏清单 + 多源变更追踪（Diff 审计与防旧覆盖）+ 自选待办“下一站”顺路规划」** 三层合一闭环：
 
-本阶段任务、验收标准和 PR 提交流程见[团队开发规划](./docs/development-plan.md)。
-
-[181 项代码复查与修复建议](./docs/code-review-181.md) 覆盖 26 个模块，其中 73 项有源码支持，51 项需限定，20 项待验证，37 项为改进建议。可按编号查看源码和验证方向。
+- **形态边界**：纯单手机端独立运行，不做多设备协同，不做账号登录与云端同步数据库；
+- **反“AI 套壳”与隐私诚实**：顺路排序 100% 本地算法计算，固定格式走 L1 离线正则，端侧图片识字用随 APK 打包的离线中文 OCR；仅在复杂语义解析时经**全请求统一隐私脱敏网关**发送占位符短文本，绝不上传原始截屏及真实手机号/取件码/学号。
 
 ---
 
-## 当前进度：Phase 1 ~ 3 全链路已落地（`v0.3.3-phase3b` · 试用候选包就绪）
+## 📚 工程与文档速查导航
 
-> 离线单元测试 **21 / 21 全部通过**（`GeoMindCoreTest` 9 + `DeepSeekL2ContractTest` 3 + `ScreenshotOcrProcessorTest` 3 + `RouteRoadNetworkTest` 2 + `NotificationCaptureEngineTest` 4）；首轮真实 DeepSeek (`deepseek-chat`) 12 条大学生场景样本实测：**变更识别 `7/7`（漏变更 `0`）、错合并率 `0/7`、外发序列化请求体隐私泄露 `0/12`**、单次均值 ~1.05s。
+| 文档 / 目录 | 说明 |
+| :--- | :--- |
+| [DESIGN.md](./DESIGN.md) | 总体架构、Room 四表设计、全请求脱敏协议与四阶段验收蓝图 |
+| [docs/development-plan.md](./docs/development-plan.md) | 当前阶段任务拆分、验收标准与 PR 提交流程 |
+| [CONTRIBUTING.md](./CONTRIBUTING.md) | 团队协同规范、分支策略、密钥安全与代码规范 |
+| [BUGS.md](./BUGS.md) | 当前 P0 待修复缺陷与加固追踪清单 |
+| [docs/code-review-181.md](./docs/code-review-181.md) | 181 项全库代码复查与修复建议（覆盖 26 个模块，73 项有源码支持 / 51 项需限定 / 20 项待验证 / 37 项改进建议） |
+| [docs/map-rendering-and-location.md](./docs/map-rendering-and-location.md) | 高德底图首屏渲染、重新定位与真机验收专项计划 |
+| [cloud/notification-relay/](./cloud/notification-relay/) | 轻量无状态脱敏中转 Worker（预算限流与密钥隔离，不落盘用户数据，含独立单测 `worker.test.mjs`） |
 
-- **Phase 1 · 离线清单底座与闹钟防误响加固**：
-  - Room 本地 4 张核心表（`tasks`、`task_revisions`、`places`、`capture_logs`），纯本地零云端同步；
-  - 定时提醒支持分钟级自定义与滚轮选择；改期/完成/删除强制凭旧 `alarmRequestCode` 撤旧闹钟；
-  - **投递前 DB 二次校验（`ReminderDeliveryGuard`）**：闹钟广播触发前强制查 Room 核对 `version / remindAtMillis / alarmRequestCode / isCompleted`，通知正文直读 Room 最新教室；
-  - **只改教室保时间按新版本重挂** + **开机/时间变更/精确闹钟权限恢复统一重排（`ReminderRescheduleReceiver`）**。
-- **Phase 2A · 全请求脱敏 DeepSeek L2 与分层路由**：
-  - `PrivacyMasker` 对新消息及初筛候选事项全字段统一替换手机号/取件码/长编号，并以临时编号 `T1..Tn` 替代真实主键，单元测试直接拦截实际序列化后的 HTTP 请求体断言 0 隐私泄露；
-  - `DeepSeekL2Parser` + `HybridTaskParseRouter`：单句标准新取件码/账单 0ms 走本地 L1，口语/多事项/变更走脱敏 L2，断网或异常自动降级 L1；支持 `detail_replace` 局部替换旧取件码并保留柜号、支持消息时间未知兜底与 `STALE_SOURCE` 单调时间保护。
-- **Phase 2B · 随 APK 打包中文离线 OCR（单次上限 9 张）**：
-  - 集成 bundled 版 Google ML Kit 中文端侧 OCR（`text-recognition-chinese:16.0.1`），国产机无需 Google Play Services，图片 100% 端侧离线识字绝不上传；
-  - 支持 App 内批量选图（≤9 张）及系统单图/多图分享（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`），自动过滤状态栏噪声并严格区分截图时间与消息发送时间。
+---
+
+## 🚀 当前进度：`develop` 分支（`v0.3.3-phase3b` · Phase 1 ~ 3 全链路落地并完成多轮可靠性加固）
+
+### 1. 已交付核心能力（Phase 1 ~ 3B）
+- **Phase 1 · 离线清单底座与防误响闹钟**：
+  - Room 本地持久化（`tasks`、`task_revisions`、`places`、`capture_logs`），支持手动增删改查、滚轮自选提醒时间（默认不擅自设闹钟）；
+  - **投递前 DB 二次校验（`ReminderDeliveryGuard`）**：响铃前强制核对 Room 中当前 `version / remindAtMillis / alarmRequestCode / isCompleted`，通知正文直接读取最新教室；
+  - **只改教室保时间按新版本重挂** + **开机 / 时间变更 / 精确闹钟权限恢复统一重排（`ReminderRescheduleReceiver`）** + 全屏闹钟提醒页（`AlarmAlertActivity`）。
+- **Phase 2A · 全请求统一脱敏 DeepSeek L2 与分层路由**：
+  - `PrivacyMasker` 对新消息及初筛候选事项全字段统一替换手机号/取件码/长编号，并以临时编号 `T1..Tn` 替代真实数据库 ID；单测直接拦截实际序列化后的 HTTP 请求体断言 **0 隐私泄露**；
+  - `DeepSeekL2Parser` + `HybridTaskParseRouter`：单句标准新取件码/账单 0ms 走本地 L1，口语/多事项/变更走脱敏 L2，断网或异常自动降级 L1；支持 `detail_replace` 局部替换旧取件码并保留柜号、消息时间未知兜底与 `STALE_SOURCE` 单调时间保护；
+  - 首轮真实 DeepSeek (`deepseek-chat`) 12 条大学生场景回归评测：**变更识别 `7/7`（漏变更 `0`）、错合并率 `0/7`、外发序列化请求体隐私泄露 `0/12`**、单次均值 ~1.05s。
+- **Phase 2B · 随 APK 打包中文端侧离线 OCR（单次上限 9 张）**：
+  - 集成 bundled 版 Google ML Kit 中文离线 OCR（`text-recognition-chinese:16.0.1`），国产手机无需 Google Play Services，图片 100% 端侧识字绝不上云；
+  - 支持 App 内批量选图（≤9 张）与系统单图/多图分享（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`），自动过滤状态栏噪声并严格区分截图生成时间与消息发送时间。
 - **Phase 3A · 高德单校区主动顺路规划 + 地图一键选点**：
-  - 集成高德 Android 3D 地图、北斗/GNSS 定位和步行规划 V2。地图支持切换街道图与卫星图，真实步行轨迹用实线展示，缺少路网的路段用虚线估算。最多 4 个地点时查询双向步行矩阵，地点更多时查询已规划顺序的路段；
-  - 地图首屏、重新定位和真机验收的后续工作见[地图渲染与定位刷新计划](./docs/map-rendering-and-location.md)。
-  - 教室改到未建档新楼时立即清除旧 `placeId`、移出当前路线并提示「新地点待选点」，支持直接在高德底图落针建档并即时重算路线。
-- **Phase 3B · 四字段通知监听 + 精细白名单 + 按 App 种类分组**：
-  - `GeoMindNotificationListener` 严禁无障碍扫屏，未勾选 App 在代码第一行直接 `return` 零捕获；社交 App（QQ/微信）默认关闭，QQ 支持「仅关注群名关键词」过滤；
-  - 严格按 `EXTRA_MESSAGES → EXTRA_BIG_TEXT → EXTRA_TEXT_LINES → EXTRA_TITLE + EXTRA_TEXT` 四字段提取，隔离验证码、丢弃空壳通知、残缺通知生成带【打开原消息】与【截屏补全】的引导卡；
-  - Tab 1 新增「按 App 分组」5 组折叠视角（🛒购物与快递 / 💬社交与通知群 / 🎓校园与学习 / 💳账单与生活 / ✍️手动自建），Tab 3 实时记录「机型 × 来源」通知捕获分子/分母统计。
+  - 集成高德 Android 3D 地图、北斗/GNSS 定位与步行规划 V2，支持街道图/卫星图切换；≤4 个待办点查询双向步行矩阵绕行校园围墙与校门，实线展示真实步行路网、虚线诚实标注离线估算；
+  - 教室改到未建档新楼时立即清除旧 `placeId`、移出当前路线并提示「新地点待选点」，支持在底图落针建档并即时重算。
+- **Phase 3B · 四字段通知监听 + 会话级精细白名单 + 按 App 分组**：
+  - `GeoMindNotificationListener` 严禁无障碍扫屏，未勾选 App 在代码第一行直接 `return` 零捕获；社交 App（QQ/微信）默认关闭，支持会话/群名维度精细过滤与预览；
+  - 严格按 `EXTRA_MESSAGES → EXTRA_BIG_TEXT → EXTRA_TEXT_LINES → EXTRA_TITLE + EXTRA_TEXT` 提取，隔离验证码、丢弃空壳、残缺通知生成带【打开原消息】与【截屏补全】的引导卡；
+  - Tab 1 支持按 App 种类 5 组折叠视角（🛒购物与快递 / 💬社交与通知群 / 🎓校园与学习 / 💳账单与生活 / ✍️手动自建），Tab 3 实时统计「机型 × 来源」捕获指标。
 
-## 后续路线（Phase 4 冲刺）
-- **当前 ~ `01/03`**：真机全链路体检 + 清理 [`BUGS.md`](./BUGS.md) P0 项，向 10 名同学发放校园试用包；
-- **`01/03 ~ 01/10`**：真实校园 5~7 天试用与围墙/校门实走采样，收集全部**分子/分母**真实指标，**`01/10` 冻结功能**；
-- **`01/11 ~ 01/14`**：修复交付问题、录制 3 分钟一镜到底实机演示视频、完稿全部初赛文档并于 **`2027-01-15 18:00`** 截止前提前提交。
+### 2. `develop` 近期工程可靠性加固（PR #22 ~ #31）
+- **事务级写入与版本回执（PR #24 / #25）**：任务写入与变更审计绑定 Room 事务回执，并接入 Android Room 事务插桩回归测试（`TaskRevisionTransactionTest`）纳入 CI 校验；
+- **持久化提醒同步（PR #26）**：提醒调度状态随任务写入持久化同步，防止进程中断导致闹钟与数据库脱节；
+- **持久化通知收件箱与会话级白名单（PR #28 / #31）**：通知捕获升级为有界持久化收件箱与事务确认决策，支持会话感知的通知控制与预览；
+- **分享会话/草稿恢复与导入时间解耦（PR #29 / #30）**：支持恢复中断的分享会话与任务编辑草稿，拆分导入时间与消息时间证据，支持取消被新请求取代的在途 OCR；
+- **高德隐私撤回保护与独立路线诊断（PR #23 / #27）**：撤回高德同意时丢弃在途回调，补充地图首帧追踪与独立路线状态诊断；
+- **长校园公告精准动作-时间-地点绑定（PR #22）**：修复多事件长通知中时间与场地错配问题。
+
+### 3. 自动化测试覆盖概览
+| 测试类型 | 位置 / 套件 | 覆盖重点 |
+| :--- | :--- | :--- |
+| **JVM 离线单元测试（13 组）** | `app/src/test/java/com/geomind/app/` | 核心引擎、序列化 HTTP 隐私断言、OCR 清洗与取消、步行路网、通知白名单与收件箱、高德隐私撤回、长公告解析、写入回执与可靠性回归 |
+| **Room 插桩回归测试** | `app/src/androidTest/.../TaskRevisionTransactionTest.kt` | Room 事务原子性与回滚一致性（CI 校验） |
+| **DeepSeek L2 联网回归** | `Phase2ALiveEvaluationTest.kt` + `phase2a_samples.json` | 12 条真实大学生场景样本分子/分母评测（显式开关触发） |
+| **云端无状态中转单测** | `cloud/notification-relay/worker.test.mjs` | 预算限流、鉴权与脱敏中转逻辑 |
+
+---
+
+## 🗺️ 后续路线（Phase 4 冲刺）与 Backlog
+
+- **当前 ~ `01/03`**：基于 `develop` 完成真机全链路体检与 [`BUGS.md`](./BUGS.md) P0 清零，合入 `main` 后向 10 名同学发放校园试用包；
+- **`01/03 ~ 01/10`**：真实校园 5~7 天试用与围墙/校门路线实走采样，汇总全部**分子/分母**真实指标，**`01/10` 冻结功能**；
+- **`01/11 ~ 01/14`**：修复交付级问题、录制 3 分钟一镜到底实机演示视频、完稿全部初赛材料，于 **`2027-01-15 18:00`** 截止前提前提交。
 
 ### 📋 待办功能规划清单（Backlog）
 - [ ] **一键直达电商「待收货」快捷入口（淘宝 / 京东 / 拼多多 / 菜鸟）**（计划安排在 `01/10` 冻结前体验增强窗口）
-  - **交互位置**：放在 Tab 1「按 App 分组」的 `🛒 购物与快递` 分组标题栏右侧（或快递类待办卡片底部），展示紧凑快捷胶囊：`淘宝待收货`、`京东待收货`、`拼多多待收货`、`菜鸟`。
+  - **交互位置**：放在 Tab 1 购物与快递区顶部或快递卡片快捷区，提供紧凑快捷胶囊：`淘宝待收货`、`京东待收货`、`拼多多待收货`、`菜鸟`。
   - **合规实现与三层降级策略（零无障碍、纯标准 Android DeepLink）**：
     1. 在 `AndroidManifest.xml` 中补充 Android 11+ `<queries>` 包可见性声明（`com.taobao.taobao`、`com.jingdong.app.mall`、`com.xunmeng.pinduoduo`、`com.cainiao.wireless`）；
-    2. **Layer 1（深链直达待收货）**：优先通过各 App 的订单/待收货 Scheme 拉起对应页面（如京东 `openapp.jdmobile://virtual?...wait4Delivery`、拼多多订单页 Scheme、淘宝订单页 Scheme）；
-    3. **Layer 2（版本变更优雅降级）**：因电商大厂私有 Scheme 可能随版本变动或被风控拦截，若深链未命中则自动降级调用 `getLaunchIntentForPackage()` 一键拉起对应 App 首页；
-    4. **Layer 3（未安装兜底）**：本机未安装该 App 时仅弹出轻量提示，绝不崩溃。
-  - **真机验收点**：分别在已安装/未安装状态下点击各快捷入口，验证直达待收货或平滑降级拉起首页，形成「查物流 → 截屏分享回知途 OCR 更新取件码」完整体验闭环。
+    2. **Layer 1（深链直达待收货）**：优先通过各 App 的订单/待收货 Scheme 拉起对应页面；
+    3. **Layer 2（版本变更优雅降级）**：若深链在当前版本未命中，自动降级调用 `getLaunchIntentForPackage()` 拉起对应 App 首页；
+    4. **Layer 3（未安装兜底）**：未安装该 App 时仅弹轻量提示，绝不崩溃。
 - [ ] **清理 [`BUGS.md`](./BUGS.md) 全部 P0 项**（发 10 人校园试用包前完成）。
 - [ ] **后台地理围栏被动顺路提醒**（按既定节奏放在 `01/03` 校园试用包发出后再评估推进）。
 - [ ] **10 人校园 5~7 天真实试用与围墙/校门路线实走采样**（按分子/分母汇总评测数据）。
@@ -70,7 +97,7 @@
 | **全国赛复赛提交** | `2027-04-17 ~ 2027-04-19 18:00` | 以区域决赛材料为准；`04-30` 公布全国总决赛名单 |
 | **全国总决赛与答辩** | `2027-05-18` 提交 / `05-22 ~ 05-23` 决赛 | 现场演示、答辩与颁奖 |
 
-### 2. 评分权重对比（决定我们每个阶段的发力重点）
+### 2. 评分权重对比（决定每个阶段的发力重点）
 | 维度 | 区域初赛（满分 100） | 区域复赛 / 决赛 / 全国赛（满分 100） |
 | :--- | :---: | :---: |
 | **创新性**（题材 / 方案 / 体验） | **40 分**（初赛第一权重） | 20 分 |
@@ -113,29 +140,32 @@
 
 ---
 
-## 下载测试 APK
+## 📦 下载测试 APK（团队免配环境）
 
 | 用途 | 下载入口 | Artifacts 名称开头 |
-| --- | --- | --- |
+| :--- | :--- | :--- |
 | 日常功能测试 | [`develop` 测试包](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Adevelop) | `GeoMind-test-develop-` |
 | 整体验收 | [`main` 验收包](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Amain) | `GeoMind-acceptance-main-` |
-| 单项功能测试 | 由开发人员在 [打包工作流](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml) 中选择包含新版工作流的功能分支，手动运行并分享对应运行链接 | `GeoMind-preview-` |
+| 单项功能测试 | 由开发人员在 [打包工作流](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml) 中选择功能分支手动运行并分享链接 | `GeoMind-preview-` |
 
-1. 每轮测试开始前，从对应入口打开目标分支当前提交的成功运行，核对 Artifacts 的名称开头。当前提交正在构建或构建失败时，等待该提交成功后再开始新一轮测试。
+1. 每轮测试开始前，从对应入口打开目标分支当前提交的绿色 ✅ 成功运行，核对 Artifacts 名称开头；当前提交正在构建或失败时，等待构建成功后再开始测试。
 2. 在运行摘要或页面底部的 **Artifacts** 下载 ZIP，解压后将 APK 拖入安卓模拟器，或发送到 Android 8.0+ 真机安装。
-3. 团队在同一轮测试中使用同一个 Artifact 下载链接。提交问题时附上该链接和 `build-info.json` 中的 `commit`。如果该产物过期或需要换包，统一更新本轮使用的链接。
+3. 团队在同一轮测试中使用同一个 Artifact 下载链接，提问题时附上该链接及 `build-info.json` 中的 `commit`。
 
-APK 和 Artifact 名称包含用途、分支、Android 版本、短提交号、UTC 构建时间和运行编号。随包提供的 `build-info.json` 记录完整提交号、`versionCode`、APK 的 SHA-256 和签名指纹。历史产物 `GeoMind-debug-apk` 使用旧命名。
+> 产物命名包含用途、分支、Android 版本、短提交号、UTC 构建时间和运行编号；随包 `build-info.json` 记录完整 `commit`、`versionCode`、APK SHA-256 和签名指纹。分支流转规则：功能分支 → PR 合入 `develop`（日常测试）→ PR 合入 `main`（整体验收与发版标签）。
 
-`develop` 和 `main` 收到推送后自动打包，提交到这两个分支的 PR 运行 CI 检查。功能分支先合入 `develop`，日常测试通过后再由 `develop` 提交 PR 合入 `main`，在 `main` 完成整体验收，再为通过验收的提交创建正式版本标签。
+### 高德 Key 与统一调试签名
+- GitHub Actions 构建摘要会输出 APK 包名、签名 SHA-1 与签名来源；遇到高德 `1008`，请在高德开放平台核对 **Android 平台 SDK** Key 的包名 `com.geomind.app` 与实际 APK 签名 SHA-1。
+- 在仓库 Actions Secrets 中配置 `GEOMIND_DEBUG_KEYSTORE_BASE64`（标准调试别名 `androiddebugkey`、密码 `android` 的 keystore Base64）即可让云端构建长期保持同一 SHA-1；本地如需同签名构建，将环境变量 `GEOMIND_DEBUG_KEYSTORE` 指向同一份 keystore 文件。
 
-### 高德 Key 和调试签名
+---
 
-- GitHub Actions 的构建摘要会显示 APK 的包名、签名 SHA-1 和签名来源。遇到高德 `1008`，请在高德开放平台编辑该包使用的 **Android 平台 SDK** Key，核对包名 `com.geomind.app` 和实际 APK 的签名 SHA-1。
-- 团队需要长期使用同一 SHA-1 时，在仓库 Actions Secrets 中配置 `GEOMIND_DEBUG_KEYSTORE_BASE64`，内容为团队专用 Android 调试 keystore 的 Base64。使用标准调试别名 `androiddebugkey` 和调试密码 `android`，通过 Secrets 保存文件内容。未配置时，GitHub runner 使用自己的临时调试签名。
-- 本地需要生成同一签名的调试 APK 时，把环境变量 `GEOMIND_DEBUG_KEYSTORE` 指向同一份 keystore。签名不同的 APK 不能直接覆盖安装。
+## 🛠️ 本地源码构建与测试（可选）
 
-## 本地源码运行方式（可选）
-1. 如需构建带高德底图的 APK，复制 [`secrets.properties.example`](./secrets.properties.example) 为 `secrets.properties` 并填写 `AMAP_API_KEY`。APK 使用端侧解析，`DEEPSEEK_API_KEY` 仅供显式运行的本地 JVM 评测使用。
-2. 使用 **Android Studio (Ladybug / Jellyfish 及以上，JDK 17)** 打开本项目目录，等待 Gradle Sync 完成后即可编译运行至 Android 8.0+ 真机或模拟器；
-3. 命令行运行全套离线单元测试：`.\gradlew.bat :app:testDebugUnitTest`；如需联网运行 12 条真实 DeepSeek 样本评测：`.\gradlew.bat :app:testDebugUnitTest -DrunLiveDeepSeekEval=true`。
+1. 复制 [`local.properties.example`](./local.properties.example) 为 `local.properties` 配置本机 Android SDK 路径；如需构建带高德底图的 APK，复制 [`secrets.properties.example`](./secrets.properties.example) 为 `secrets.properties` 并填写 `AMAP_API_KEY`（`DEEPSEEK_API_KEY` 仅用于显式运行的本地 JVM 评测）。
+2. 使用 **Android Studio（Ladybug / Jellyfish 及以上，JDK 17）** 打开本项目目录，Gradle Sync 完成后即可运行至 Android 8.0+ 真机或模拟器。
+3. 常用命令行验证：
+   - 全套离线 JVM 单元测试：`.\gradlew.bat :app:testDebugUnitTest`
+   - 12 条真实 DeepSeek L2 样本联网评测：`.\gradlew.bat :app:testDebugUnitTest -DrunLiveDeepSeekEval=true`
+   - Room 事务插桩回归测试（需连接真机/模拟器）：`.\gradlew.bat :app:connectedDebugAndroidTest`
+   - 云端无状态中转 Worker 单测：`node --test cloud/notification-relay/worker.test.mjs`
