@@ -52,6 +52,9 @@ class HybridTaskParseRouter(
 
         // 复杂口语/多事项/疑似变更 -> 尝试走全请求脱敏 L2 DeepSeek
         val cloudInput = l2Parser?.let { selectCloudInput(cloudBody, localProposals) }
+        val review = if (l2Parser != null && PRIVATE_CONTEXT.containsMatchIn(cloudBody)) {
+            "含隐私信息的片段仅在本机核对"
+        } else null
         if (l2Parser != null && !cloudInput.isNullOrEmpty() && allowCloud()) {
             return try {
                 val l2Proposals = l2Parser.parse(
@@ -68,7 +71,7 @@ class HybridTaskParseRouter(
                 }
                 val combined = (localProposals + additions).distinctProposals()
                 HybridParseResult(combined, if (combined.any { it.routeLayer == DeepSeekL2Parser.ROUTE_LAYER_L2 })
-                    DeepSeekL2Parser.ROUTE_LAYER_L2 else ROUTE_LAYER_L1)
+                    DeepSeekL2Parser.ROUTE_LAYER_L2 else ROUTE_LAYER_L1, fallbackReason = review)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -82,7 +85,8 @@ class HybridTaskParseRouter(
 
         return HybridParseResult(
             proposals = localProposals,
-            routeLayer = ROUTE_LAYER_L1
+            routeLayer = ROUTE_LAYER_L1,
+            fallbackReason = review
         )
     }
 
@@ -113,7 +117,7 @@ class HybridTaskParseRouter(
         private val CLOUD_FRAGMENT_SEPARATOR = Regex("""[\r\n；;。！？]+""")
         // 私人地址及联系人字段无法靠数字占位符完整脱敏，留在端侧。
         private val PRIVATE_CONTEXT = Regex(
-            """宿舍|寝室|住址|地址|小区|公寓|门牌|收件人|联系人|姓名[:：]|身份证|学号|验证码|密码|\p{sc=Han}{2,}(?:路|街|巷)\s*\d+号"""
+            """宿舍|寝室|住址|地址|小区|公寓|门牌|收件人|联系人|群名|群聊|微信号|[Qq]{2}号|[@＠]|姓名[:：]|身份证|学号|验证码|密码|\p{sc=Han}{2,}(?:路|街|巷)\s*\d+号"""
         )
     }
 }

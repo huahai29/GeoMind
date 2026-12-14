@@ -1,6 +1,10 @@
 package com.geomind.app.service
 
 import android.os.SystemClock
+import com.geomind.app.engine.awaitBoundedBody
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -15,27 +19,26 @@ internal class ManagedRelayToken(
 ) {
     private val tokenUrl = relay.newBuilder().encodedPath("/v1/device-token").build()
     private var cached: Token? = null
+    private val refresh = Mutex()
 
-    @Synchronized
-    fun get(): String {
+    fun get(): String = runBlocking { awaitToken() }
+
+    suspend fun awaitToken(): String = refresh.withLock {
         val startedAt = elapsedMillis()
-        cached?.takeIf { startedAt < it.refreshAt }?.let { return it.value }
+        synchronized(this) { cached }?.takeIf { startedAt < it.refreshAt }?.let { return@withLock it.value }
 
         val request = Request.Builder().url(tokenUrl).post(ByteArray(0).toRequestBody()).build()
-        return client.newCall(request).execute().use { response ->
-            if (response.code == 429) throw CloudRelayQuotaException()
-            if (!response.isSuccessful) throw IOException("Relay enrollment failed (${response.code})")
-            val body = response.peekBody(MAX_TOKEN_RESPONSE_BYTES + 1)
-            if (body.contentLength() > MAX_TOKEN_RESPONSE_BYTES) throw IOException("Relay response too large")
-            val payload = JSONObject(body.string())
-            val token = payload.optString("token")
-            val expiresIn = payload.optLong("expires_in")
-            if (!TOKEN_PATTERN.matches(token) || expiresIn !in 60L..3600L) {
-                throw IOException("Invalid relay access token")
-            }
-            cached = Token(token, startedAt + (expiresIn - 30) * 1_000)
-            token
+        val body = client.newCall(request).awaitBoundedBody(MAX_TOKEN_RESPONSE_BYTES) { code ->
+            if (code == 429) CloudRelayQuotaException() else IOException("Relay enrollment failed ($code)")
         }
+        val payload = JSONObject(body)
+        val token = payload.optString("token")
+        val expiresIn = payload.optLong("expires_in")
+        if (!TOKEN_PATTERN.matches(token) || expiresIn !in 60L..3600L) {
+            throw IOException("Invalid relay access token")
+        }
+        synchronized(this) { cached = Token(token, startedAt + (expiresIn - 30) * 1_000) }
+        token
     }
 
     @Synchronized

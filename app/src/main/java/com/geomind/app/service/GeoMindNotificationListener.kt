@@ -225,10 +225,10 @@ class GeoMindNotificationListener : NotificationListenerService() {
                 }
             } else {
                 publish(capture, result.proposals)
-                if (connection != null && result.fallbackReason != null && !extracted.hasHiddenMessages) {
-                    NotificationCloudSettings.publishIfCurrent(connection) {
-                        addCompletionCard(input, extracted, contentIntent, generation, manualReview = true)
-                    }
+            }
+            if (connection != null && result.fallbackReason != null && !extracted.hasHiddenMessages) {
+                NotificationCloudSettings.publishIfCurrent(connection) {
+                    addCompletionCard(input, extracted, contentIntent, generation, manualReview = true)
                 }
             }
         } catch (e: CancellationException) {
