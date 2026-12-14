@@ -351,7 +351,8 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                             text = if (isParsing) {
                                 parsingStatusText ?: "正在端侧解析…"
                             } else {
-                                "端侧 OCR 与文本解析"
+                                if (currentTab == 2) "白名单精细管控 · 隐私本地优先"
+                                else "端侧 OCR 与文本解析"
                             },
                             fontSize = 11.sp,
                             color = if (isParsing) BrandBlue else MaterialTheme.colorScheme.onSurfaceVariant
@@ -483,6 +484,23 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                     onConfigureRelay = viewModel::configureNotificationRelay,
                     onDisableRelay = viewModel::disableNotificationRelay,
                     logs = logs,
+                    traces = viewModel.reminderTraces.collectAsState(initial = emptyList()).value,
+                    tasks = tasks,
+                    onClearAudit = viewModel::clearAudit,
+                    onClearTraces = viewModel::clearReminderTraces,
+                    onRemoved = { appId, entry ->
+                        coroutineScope.launch {
+                            snackbarHostState.currentSnackbarData?.dismiss()
+                            val undo = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                                snackbarHostState.showSnackbar("已移出「" + entry.name + "」", "撤销",
+                                    duration = SnackbarDuration.Indefinite)
+                            }
+                            if (undo == SnackbarResult.ActionPerformed) viewModel.updateWhitelistConfig { current ->
+                                if (current.allApps().none { it.id == appId }) current
+                                else current.withAppConversations(appId, current.conversationsForApp(appId) + entry)
+                            }
+                        }
+                    },
                     onUpdateWhitelist = viewModel::updateWhitelistConfig,
                     onClearMetrics = viewModel::clearNotificationMetrics,
                     onRescheduleReminders = viewModel::rescheduleAllRemindersNow,
@@ -1482,6 +1500,11 @@ private fun PrivacyCenterScreen(
     onConfigureRelay: (String, String, (String?) -> Unit) -> Unit,
     onDisableRelay: () -> Unit,
     logs: List<CaptureLogEntity>,
+    tasks: List<TaskEntity>,
+    traces: List<com.geomind.app.data.ReminderTrace>,
+    onClearAudit: () -> Unit,
+    onClearTraces: () -> Unit,
+    onRemoved: (String, com.geomind.app.engine.FollowedConversation) -> Unit,
     onUpdateWhitelist: ((NotificationWhitelistConfig) -> NotificationWhitelistConfig) -> Unit,
     onClearMetrics: () -> Unit,
     onRescheduleReminders: () -> Unit,
@@ -1542,81 +1565,49 @@ private fun PrivacyCenterScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val connected by NotificationCaptureStore.isListenerConnected.collectAsState()
+    val grants = listOf(notifEnabled, reminderEnabled, fullScreenAlarmAllowed, exactAlarmAllowed)
+    val ready = permissionsReady(grants, connected)
+    var hidden by remember(lockEnabled) { mutableStateOf(com.geomind.app.PrivacySettings.hidden(context)) }
+    var confirm by remember { mutableStateOf<String?>(null) }
+    val allData = "本机全部数据"
+    val privacyData = "隐私诊断"
+    val alarmData = "提醒诊断"
+    val auditData = "解析审计"
+    confirm?.let { selection ->
+        AlertDialog(onDismissRequest = { confirm = null },
+            title = { Text("清空" + selection + "？") },
+            text = { Text(if (selection == allData)
+                "将清除本机全部事项、地点、导入记录、白名单、云解析配置、历史和诊断记录，并撤销未触发的闹钟。此操作不可恢复。"
+                else "仅删除" + selection + "记录，保留待办和已设置的闹钟。此操作不可恢复。") },
+            confirmButton = { TextButton(onClick = {
+                when (selection) {
+                    allData -> onClearAll()
+                    alarmData -> onClearTraces()
+                    privacyData -> onClearMetrics()
+                    auditData -> onClearAudit()
+                }
+                confirm = null
+            }) { Text("确认清空", color = BrandRed) } },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } })
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            if (reconnect) {
-                Text("系统连接已断开，请点「去管理」将知途开关关闭再重新打开即可恢复", color = BrandAmber)
-                TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
-                    Text("去管理")
-                }
-            }
-            NotificationWhitelistCard(whitelistConfig, onUpdateWhitelist)
-        }
-
-        item {
-            var showGuide by remember { mutableStateOf(false) }
-            TextButton(onClick = { showGuide = !showGuide }) { Text("后台提醒设置与排查") }
-            if (showGuide) {
-                Text(backgroundGuide(Build.MANUFACTURER), fontSize = 13.sp)
-                Text("系统设置中强行停止应用后闹钟无法触发。各机型设置名称可能不同。", color = BrandAmber, fontSize = 12.sp)
-                Row {
-                    TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }) {
-                        Text("忽略电池优化")
-                    }
-                    TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.fromParts("package", context.packageName, null))) }) { Text("应用详情设置") }
-                }
-            }
-        }
-
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = BrandGreenSoft),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("数据存储与联网范围", fontWeight = FontWeight.Bold, color = Color(0xFF065F46), fontSize = 14.sp)
-                    Text(
-                        text = "事项、地点、变更历史和审计日志保存在本机。已确认事项可能保留原文和取件码，数据库未单独加密。\n\n仅解析已允许来源的通知。截图识别在本机完成，待确认内容暂存在内存中。授权高德后，地图、定位和路网查询可能发送位置及路线坐标。",
-                        fontSize = 12.sp,
-                        color = Color(0xFF047857)
-                    )
-                }
-            }
-        }
-
-        item { NotificationRelayCard(notificationRelay, onEnableRelay, onConfigureRelay, onDisableRelay) }
-
-        item {
-            var hidden by remember(lockEnabled) { mutableStateOf(com.geomind.app.PrivacySettings.hidden(context)) }
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("隐私保护", fontWeight = FontWeight.Bold)
-                    ToggleRow("应用锁", lockEnabled, onChangeLock)
-                    Text("开启后，进入知途或从后台返回时需要系统身份验证。主界面禁止截屏和录屏。闹钟仍会正常触发。", fontSize = 12.sp)
-                    HorizontalDivider()
-                    if (lockEnabled) {
-                        Text("应用锁已强制隐藏新通知中的事项详情", fontSize = 13.sp)
-                    } else {
-                        ToggleRow("隐藏新通知中的事项详情", hidden) {
-                            com.geomind.app.PrivacySettings.setHidden(context, it)
-                            hidden = it
+            key(grants, connected, reconnect) {
+                Disclosure(if (ready) "系统权限已全部就绪（4/4）" else
+                "系统权限（" + grants.count { it } + "/4）" + if (!connected) " · 监听未连接" else "",
+                    initiallyOpen = !ready, ready = ready) {
+                    if (reconnect) {
+                        Text("系统连接已断开，请点「去管理」将知途开关关闭再重新打开即可恢复", color = BrandAmber)
+                        TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
+                            Text("去管理")
                         }
                     }
-                    Text("适用于之后发出的闹钟和顺路提醒。已发出的通知请手动清除。", fontSize = 12.sp)
-                }
-            }
-        }
-
-        // 系统授权检查卡片
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("系统权限状态（随时可查可关）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     PermissionRow(
                         title = "通知使用权（QQ/学习通/短信四字段感知）",
                         granted = notifEnabled,
@@ -1670,80 +1661,63 @@ private fun PrivacyCenterScreen(
                 }
             }
         }
-
-        // Phase 3B：按「机型 × 来源」记录的通知捕获实测统计
         item {
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("通知捕获实测统计（机型 × 来源）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        if (notificationMetrics.isNotEmpty()) {
-                            TextButton(onClick = onClearMetrics) {
-                                Text("清空", fontSize = 11.sp)
-                            }
-                        }
-                    }
-                    Text(
-                        text = "当前设备：${NotificationCaptureStore.currentDeviceLabel}",
-                        fontSize = 11.sp,
-                        color = BrandBlue
-                    )
-                    val listenerConnected by NotificationCaptureStore.isListenerConnected.collectAsState()
-                    val listenerAccess by NotificationCaptureStore.hasSystemAccess.collectAsState()
-                    Text(
-                        text = "监听服务状态：${when {
-                            !listenerAccess -> "未授予通知使用权，可在上方打开系统设置"
-                            listenerConnected -> "已连接系统通知栏 ✓"
-                            else -> "已授权，正在等待系统连接"
-                        }} · 默认短信包：${whitelistConfig.dynamicDefaultSmsPackage ?: "系统默认"}",
-                        fontSize = 11.sp,
-                        color = if (listenerConnected) BrandGreen else BrandAmber
-                    )
-                    if (notificationMetrics.isEmpty()) {
-                        Text(
-                            text = "尚未收到白名单应用通知（开启上方通知使用权后，收到短信/QQ/学习通通知将自动记录分子/分母指标与耗时）。",
-                            fontSize = 12.sp,
-                            color = Color.Gray
-                        )
-                    } else {
-                        notificationMetrics.forEach { m ->
-                            Text(
-                                text = "• ${m.sourceName}：完整正文 ${m.completeBodyCount}/${m.receivedCount} · 空壳 ${m.emptyShellCount} · 残缺待补全 ${m.truncatedCount} · 平均 ${m.avgLatencyMs}ms" +
-                                    if (m.queueFullCount > 0) " · 队列满跳过 ${m.queueFullCount}" else "",
-                                fontSize = 12.sp,
-                                color = Color(0xFF334155)
-                            )
-                        }
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("智能解析与隐私保护", fontWeight = FontWeight.Bold)
+                    NotificationRelayCard(notificationRelay, onEnableRelay, onConfigureRelay, onDisableRelay)
+                    HorizontalDivider()
+                    ToggleRow("应用锁", lockEnabled, onChangeLock)
+                    if (lockEnabled) Text("应用锁已隐藏提醒详情，返回应用时需要身份验证", fontSize = 12.sp)
+                    else ToggleRow("隐藏提醒详情", hidden) {
+                        com.geomind.app.PrivacySettings.setHidden(context, it)
+                        hidden = it
                     }
                 }
             }
         }
-
-        // 脱敏审计日志
+        item { NotificationWhitelistCard(whitelistConfig, onRemoved, onUpdateWhitelist) }
+        item { PrivacyRecords { confirm = privacyData } }
         item {
-            Text("解析审计摘要（最近 ${logs.size} 条）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            ReminderRecords(traces, tasks, hidden, onCheck = {
+                context.openSystemSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null)))
+            }, onClear = { confirm = alarmData })
         }
-        val logSummary = logs.groupingBy { Triple(it.sourcePkg, it.routeLayer, it.userAction) }.eachCount()
-        items(logSummary.entries.toList()) { (key, count) ->
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(12.dp)) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("[${key.second}] ${key.first} · ${key.third.name} · $count 条",
-                        fontSize = 11.sp, color = BrandBlue, fontWeight = FontWeight.SemiBold)
+        item {
+            Disclosure("隐私边界与数据存储说明") {
+                Text("事项、地点、变更历史、待核对消息和审计日志保存在本机，数据库未单独加密。已确认事项可能保留原文和取件码。")
+                Text("未获准的会话不读正文。候选会话发现仅使用通知标题。截图识字在本机完成，云解析需另行授权。高德授权后地图、定位和路网查询可能发送位置与路线坐标。")
+            }
+        }
+        item {
+            Disclosure("实测诊断与解析审计") {
+                Text("当前设备 · " + NotificationCaptureStore.currentDeviceLabel, fontSize = 12.sp)
+                notificationMetrics.forEach { m ->
+                    Text("• ${m.sourceName} · 完整正文 ${m.completeBodyCount}/${m.receivedCount} · 空壳 ${m.emptyShellCount} · 残缺 ${m.truncatedCount} · 平均 ${m.avgLatencyMs}ms · 队列满 ${m.queueFullCount}", fontSize = 12.sp)
+                }
+                logs.groupingBy { Triple(it.sourcePkg, it.routeLayer, it.userAction) }.eachCount().forEach { (key, count) ->
+                    Text("[${key.second}] ${key.first} · ${key.third.name} · $count 条", fontSize = 12.sp)
+                }
+                TextButton(onClick = { confirm = auditData }) { Text("清空解析审计") }
+            }
+        }
+        item {
+            Disclosure("后台提醒设置与排查") {
+                Text(backgroundGuide(Build.MANUFACTURER), fontSize = 13.sp)
+                Text("系统设置中强行停止应用后闹钟无法触发。各机型设置名称可能不同。", color = BrandAmber, fontSize = 12.sp)
+                Row {
+                    TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }) {
+                        Text("忽略电池优化")
+                    }
+                    TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null))) }) { Text("应用详情设置") }
                 }
             }
         }
-
         item {
-            OutlinedButton(
-                onClick = onClearAll,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = BrandRed),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("一键清空本机全部待办、变更历史与审计日志")
+            OutlinedButton(onClick = { confirm = allData }, modifier = Modifier.fillMaxWidth()) {
+                Text("清空本机全部数据", color = BrandRed)
             }
         }
     }
@@ -2224,7 +2198,11 @@ private fun ProposalDiffConfirmDialog(
                     Text("原文证据：「${proposal.evidenceQuote}」", fontSize = 12.sp, color = Color(0xFF334155))
                 }
                 if (proposal.maskedPreview.isNotBlank()) {
-                    Text("隐私脱敏预览：${proposal.maskedPreview}", fontSize = 11.sp, color = BrandBlue)
+                    key(proposal.operationId) {
+                        Disclosure("查看隐私脱敏预览") {
+                            Text(proposal.maskedPreview, fontSize = 12.sp, color = BrandBlue)
+                        }
+                    }
                 }
             }
         },

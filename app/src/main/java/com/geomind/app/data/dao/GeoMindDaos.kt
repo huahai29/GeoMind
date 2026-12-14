@@ -96,6 +96,9 @@ interface ReminderChangeDao {
 
 @Dao
 interface PlaceDao {
+    @Query("DELETE FROM places")
+    suspend fun clearAll()
+
     @Query("SELECT * FROM places ORDER BY isCommonDestination DESC, id ASC")
     fun observeAllPlaces(): Flow<List<PlaceEntity>>
 

@@ -489,6 +489,7 @@ internal class RouteMapOverlays {
 private fun AMap.listenForPlaceSelection(
     view: View,
     onPointSelected: (LatLng) -> Unit,
+    onPoiSelected: (String?) -> Unit,
     onTapPending: (Boolean) -> Unit,
     onTapUnavailable: () -> Unit
 ) {
@@ -503,7 +504,12 @@ private fun AMap.listenForPlaceSelection(
     }
 
     setOnMapClickListener { selectFromSdk(it) }
-    setOnPOIClickListener { poi -> poi.coordinate?.let(::selectFromSdk) }
+    setOnPOIClickListener { poi ->
+        if (view.isAttachedToWindow) poi.coordinate?.let {
+            selectFromSdk(it)
+            onPoiSelected(poi.name)
+        }
+    }
 
     // 在抬手时读取投影，防止确认单击前的地图移动改变该屏幕位置对应的坐标。
     val detector = GestureDetector(view.context, object : GestureDetector.SimpleOnGestureListener() {
@@ -551,9 +557,10 @@ fun AmapPlacePickerDialog(
 ) {
     val context = LocalContext.current
 
-    var placeName by remember(initialPlaceName) { mutableStateOf(initialPlaceName) }
+    var placeName by rememberSaveable(initialPlaceName) { mutableStateOf(initialPlaceName) }
+    var nameEdited by rememberSaveable(initialPlaceName) { mutableStateOf(false) }
     var closeHourText by remember { mutableStateOf("22") }
-    var isCommonDest by remember { mutableStateOf(false) }
+    var isCommonDest by rememberSaveable(createDestination) { mutableStateOf(createDestination) }
     var latInput by rememberSaveable { mutableStateOf(initialCenter.latitude.toString()) }
     var lngInput by rememberSaveable { mutableStateOf(initialCenter.longitude.toString()) }
     var hasPickedPoint by rememberSaveable { mutableStateOf(false) }
@@ -618,6 +625,11 @@ fun AmapPlacePickerDialog(
                                         aMap.listenForPlaceSelection(
                                             view = this,
                                             onPointSelected = selectPoint,
+                                            onPoiSelected = { name ->
+                                                if (!editCoordinatesOnly) {
+                                                    placeName = suggestPlaceName(placeName, nameEdited, name)
+                                                }
+                                            },
                                             onTapPending = { tapPending = it },
                                             onTapUnavailable = {
                                                 selectionError = "暂未读到点击位置，请重试或使用地图中心。"
@@ -734,8 +746,10 @@ fun AmapPlacePickerDialog(
                 if (!editCoordinatesOnly) {
                     OutlinedTextField(
                         value = placeName,
-                        onValueChange = { placeName = it },
-                        label = { Text("校园地点名称（如 新建创新楼502）") },
+                        onValueChange = { placeName = it; nameEdited = it.isNotBlank() },
+                        label = { Text("校园地点名称 * 必填") },
+                        isError = placeName.isBlank(),
+                        supportingText = if (placeName.isBlank()) ({ Text("请填写校园地点名称后保存") }) else null,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -746,15 +760,13 @@ fun AmapPlacePickerDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (!createDestination) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("设为常用「下一站」快捷终点", fontSize = 12.sp)
-                            Switch(checked = isCommonDest, onCheckedChange = { isCommonDest = it })
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("设为常用「下一站」快捷终点", fontSize = 12.sp)
+                        Switch(checked = isCommonDest, onCheckedChange = { isCommonDest = it })
                     }
                 }
             }

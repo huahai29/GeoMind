@@ -340,6 +340,13 @@ object NotificationCaptureStore {
     }
 
     @Synchronized
+    fun clearLocalSettings(context: Context) {
+        updateConfig(context) { NotificationWhitelistConfig(masterListenEnabled = false, enabledAppIds = emptySet()) }
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().remove(KEY_OBSERVED_TITLES).apply()
+        clearMetricsAndPending()
+    }
+
+    @Synchronized
     fun clearMetricsAndPending() {
         _generation.value++
         clearMetrics()
