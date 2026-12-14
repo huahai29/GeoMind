@@ -17,7 +17,9 @@ import com.geomind.app.data.entity.TaskRevisionEntity
 import com.geomind.app.data.entity.UserFeedbackAction
 import com.geomind.app.engine.GeoPoint
 import com.geomind.app.engine.LocationUpdate
+import com.geomind.app.engine.WalkingRouteInputs
 import com.geomind.app.engine.classifyLocationUpdate
+import com.geomind.app.engine.walkingRouteRequest
 import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.NotificationWhitelistConfig
 import com.geomind.app.engine.OcrBatchLimitPolicy
@@ -1110,6 +1112,10 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         refreshWalkingRoadNetwork(silent = true)
     }
 
+    private fun walkingRouteInputs() = WalkingRouteInputs(
+        routeStart.value, _selectedTaskIds.value, _selectedDestinationId.value
+    )
+
     /**
      * Phase 3A：调用高德步行路径规划刷新真实校园步行路网（绕行围墙/校门），失败时自动降级为离线估算
      */
@@ -1120,7 +1126,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val requestRevision = amapAccess.beginRouteRequest() ?: return
-        if (!silent) routeStart.value = _currentLocation.value
+        val request = walkingRouteRequest(walkingRouteInputs(), _currentLocation.value, silent)
+        routeStart.value = request.inputs.start
         roadNetworkRefresh?.cancel()
         roadNetworkRefresh = viewModelScope.launch {
             _isRefreshingRoute.value = true
@@ -1128,13 +1135,13 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val allPlaces = placeDao.getAllPlaces()
                 val placeMap = allPlaces.associateBy { it.id }
-                val selectedIds = _selectedTaskIds.value
+                val (start, selectedIds, destId) = request.inputs
                 val tasksToVisit = taskDao.getActiveTasks()
                     .filter { it.id in selectedIds && it.placeId in placeMap }
-                val destId = _selectedDestinationId.value
                 val dest = destId?.let { placeMap[it] }
-                val start = routeStart.value
 
+                val authorized = amapAccess.acceptsRouteResult(requestRevision)
+                if (!request.acceptsResult(walkingRouteInputs(), isActive, authorized)) return@launch
                 if (tasksToVisit.isEmpty() && dest == null) {
                     _walkMatrix.value = emptyMap()
                     _routeNotice.value = "先选一个「下一站」或勾选已绑定地点的待办，再重算步行路线"
@@ -1146,18 +1153,17 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     routeEngine.planRouteWithWalkMatrix(start, tasksToVisit, placeMap, dest, previousLegs)
                 }
 
-                if (!amapAccess.acceptsRouteResult(requestRevision)) return@launch
+                val readyToFetch = amapAccess.acceptsRouteResult(requestRevision)
+                if (!request.acceptsResult(walkingRouteInputs(), isActive, readyToFetch)) return@launch
                 val fetched = amapRouteService.fetchWalkMatrixForPlan(
                     context = getApplication(),
                     start = start,
                     stopPlaces = planned.stops.map { it.place },
                     destination = dest,
-                    forceRefresh = !silent
+                    forceRefresh = request.forceRefresh
                 )
-                if (!isActive || !amapAccess.acceptsRouteResult(requestRevision)) return@launch
-                if (selectedIds != _selectedTaskIds.value || destId != _selectedDestinationId.value ||
-                    start != routeStart.value
-                ) return@launch
+                val stillAuthorized = amapAccess.acceptsRouteResult(requestRevision)
+                if (!request.acceptsResult(walkingRouteInputs(), isActive, stillAuthorized)) return@launch
                 _walkMatrix.value = fetched.legs
                 val reason = fetched.failureHint()
                 if (reason != null) {
@@ -1174,7 +1180,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
-                if (amapAccess.acceptsRouteResult(requestRevision)) {
+                val authorized = amapAccess.acceptsRouteResult(requestRevision)
+                if (request.acceptsResult(walkingRouteInputs(), isActive, authorized)) {
                     android.util.Log.w("GeoMindRoute", "route_query error=${t.javaClass.simpleName}")
                     _routeNotice.value = "路线查询异常，请重试。地图会保留可用路线并估算缺失路段"
                 }
