@@ -3,6 +3,11 @@ package com.geomind.app
 import com.geomind.app.data.entity.SourceType
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
+import com.geomind.app.engine.ConversationMatch
+import com.geomind.app.engine.FollowedChatApp
+import com.geomind.app.engine.FollowedConversation
+import com.geomind.app.engine.availableConversationTitles
+import com.geomind.app.engine.migrateEnabledNotificationApps
 import com.geomind.app.engine.AppGroup
 import com.geomind.app.engine.ExtractionOutcome
 import com.geomind.app.engine.FourFieldNotificationInput
@@ -27,9 +32,16 @@ import org.junit.Test
  */
 class NotificationCaptureEngineTest {
 
+    private val followedClassGroup = NotificationWhitelistConfig(
+        enabledAppIds = NotificationWhitelistConfig().enabledAppIds + "qq",
+        followedConversations = mapOf(
+            FollowedChatApp.QQ to setOf(FollowedConversation("班级通知群", ConversationMatch.EXACT))
+        )
+    )
+
     @Test
     fun qqLongPreviewWithoutEllipsisRequiresCompletionBeforeParsing() {
-        val config = NotificationWhitelistConfig(enabledAppIds = NotificationWhitelistConfig().enabledAppIds + "qq")
+        val config = followedClassGroup
         val completeClause = "班长：明天下午三点在图书馆开班会，请各组负责人提前核对纸质名单和考勤材料并通知本组同学"
         val partial = "$completeClause。班会流程以班级最新通知为准，结束后需要提交签字表，补交材料包括"
         val input = FourFieldNotificationInput("com.tencent.mobileqq", "班级通知群", partial, null)
@@ -55,16 +67,17 @@ class NotificationCaptureEngineTest {
     fun qqTextFallbackUsesPostTimeAndRemovesSenderAndGroupEnvelope() {
         val zone = ZoneId.systemDefault()
         val post = LocalDateTime.of(2026, 12, 12, 18, 5).atZone(zone).toInstant().toEpochMilli()
-        val config = NotificationWhitelistConfig(enabledAppIds = NotificationWhitelistConfig().enabledAppIds + "qq")
+        val config = followedClassGroup
         val body = "示例同学(3条新消息)：@全体成员 明天上午10点半在图书馆参加志愿服务培训会"
         val input = FourFieldNotificationInput("com.tencent.mobileqq", "班级通知群", body, null, postTimeMillis = post)
         for (source in listOf(input, input.copy(text = "展开预览", bigText = body))) {
             val extracted = NotificationFourFieldExtractor.extract(source, config)!!
             assertEquals(ExtractionOutcome.COMPLETE_BODY, extracted.outcome)
             assertTrue(extracted.hasHiddenMessages)
-            assertFalse(extracted.mergedText.contains("示例同学"))
+            assertTrue(extracted.mergedText.contains("示例同学"))
+            assertFalse(extracted.parsingText.contains("示例同学"))
             assertFalse(extracted.mergedText.contains("班级通知群"))
-            val result = LocalTaskParser().parse(extracted.mergedText, extracted.sourceLabel,
+            val result = LocalTaskParser().parse(extracted.parsingText, extracted.sourceLabel,
                 source.trustedSendTime(), emptyList(), emptyList(), source.referenceTime(extracted)).single()
             assertEquals("志愿服务培训会", result.patch.title)
             assertEquals(LocalDateTime.of(2026, 12, 13, 10, 30).atZone(zone).toInstant().toEpochMilli(), result.patch.deadlineMillis)
@@ -75,7 +88,7 @@ class NotificationCaptureEngineTest {
 
     @Test
     fun collapsedQqLinesRetainVisibleMessagesAndDoNotDateHistoricalLinesByPostTime() {
-        val config = NotificationWhitelistConfig(enabledAppIds = NotificationWhitelistConfig().enabledAppIds + "qq")
+        val config = followedClassGroup
         val input = FourFieldNotificationInput("com.tencent.mobileqq", "班级通知群 (3条新消息)",
             "学委：明天上午10点半开培训会", null,
             textLines = listOf("班长：明天上午9点开年级大会", "学委：明天上午10点半开培训会"), postTimeMillis = 100_000)
@@ -85,7 +98,7 @@ class NotificationCaptureEngineTest {
         assertEquals(listOf(null, 100_000L), messages.zip(extracted).map { (item, result) -> item.referenceTime(result) })
         assertTrue(messages.all { it.trustedSendTime() == null })
         assertEquals(listOf(false, true), extracted.map { it.hasHiddenMessages })
-        assertTrue(extracted.first().mergedText.startsWith("明天上午9点"))
+        assertTrue(extracted.first().parsingText.startsWith("明天上午9点"))
 
         val style = input.splitMessages(listOf("历史消息" to 45_000L, "无有效时间" to 102_000L))
         assertEquals(listOf(45_000L, null), style.map { it.trustedSendTime() })
@@ -94,7 +107,7 @@ class NotificationCaptureEngineTest {
 
     @Test
     fun foldedContinuationBelongsToItsPrecedingMessageAndAmbiguousCodesStayLocal() {
-        val config = NotificationWhitelistConfig(enabledAppIds = NotificationWhitelistConfig().enabledAppIds + "qq")
+        val config = followedClassGroup
         val input = FourFieldNotificationInput(
             "com.tencent.mobileqq", "班级通知群 (3条新消息)", "学委：上午9点开班会", null,
             textLines = listOf("班长：明天下午3点开年级大会", "地点：图书馆", "学委：上午9点开班会")
@@ -159,7 +172,9 @@ class NotificationCaptureEngineTest {
     fun testQqGroupKeywordFilterBlocksPrivateChatAndAllowsCourseGroup() {
         val config = NotificationWhitelistConfig(
             enabledAppIds = NotificationWhitelistConfig().enabledAppIds + "qq",
-            qqGroupKeywordsRaw = "2301,通知,大物"
+            followedConversations = mapOf(
+                FollowedChatApp.QQ to setOf(FollowedConversation("通知", ConversationMatch.KEYWORD))
+            )
         )
 
         val privateChat = NotificationFourFieldExtractor.extract(
@@ -171,7 +186,7 @@ class NotificationCaptureEngineTest {
             ),
             config
         )
-        assertEquals(ExtractionOutcome.FILTERED_BY_QQ_KEYWORD, privateChat?.outcome)
+        assertNull(privateChat)
 
         val courseGroup = NotificationFourFieldExtractor.extract(
             FourFieldNotificationInput(
@@ -190,7 +205,9 @@ class NotificationCaptureEngineTest {
     fun testFourFieldPriorityExtractionAndOtpEmptyTruncatedHandling() {
         val config = NotificationWhitelistConfig(
             enabledAppIds = NotificationWhitelistConfig().enabledAppIds + "qq",
-            qqGroupKeywordsRaw = "通知"
+            followedConversations = mapOf(
+                FollowedChatApp.QQ to setOf(FollowedConversation("通知", ConversationMatch.KEYWORD))
+            )
         )
 
         // 1. EXTRA_MESSAGES 优先级最高
@@ -258,6 +275,80 @@ class NotificationCaptureEngineTest {
             config
         )
         assertEquals(ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION, truncated?.outcome)
+    }
+
+    @Test
+    fun conversationRulesAreAppScopedAndUseOnlyTheNormalizedTitle() {
+        val group = FollowedConversation("软件班通知群", ConversationMatch.EXACT)
+        val keyword = FollowedConversation("课代表", ConversationMatch.KEYWORD)
+        val config = NotificationWhitelistConfig(
+            enabledAppIds = setOf("qq", "wechat"),
+            followedConversations = mapOf(
+                FollowedChatApp.QQ to setOf(group),
+                FollowedChatApp.WECHAT to setOf(keyword)
+            )
+        )
+        val qq = "com.tencent.mobileqq"
+        val tim = "com.tencent.tim"
+        val wechat = "com.tencent.mm"
+        assertTrue(config.allowsNotification(qq, "软件班通知群(3条新消息)"))
+        assertTrue(config.allowsNotification(tim, " 软件班通知群（3条新消息）[2条] "))
+        assertFalse(config.allowsNotification(qq, "软件班通知群二群"))
+        assertFalse(config.allowsNotification(qq, "QQ(3条新消息)"))
+        assertFalse(config.allowsNotification(qq, null))
+        assertFalse(config.allowsNotification(wechat, "软件班通知群"))
+        assertTrue(config.allowsNotification(wechat, "物理课代表[2条]"))
+        assertFalse(config.copy(masterListenEnabled = false).allowsNotification(qq, group.name))
+        assertFalse(config.copy(enabledAppIds = setOf("wechat")).allowsNotification(qq, group.name))
+        assertFalse(config.copy(followedConversations = emptyMap()).allowsNotification(wechat, keyword.name))
+        assertNull(NotificationFourFieldExtractor.extract(
+            FourFieldNotificationInput(wechat, "陌生人", "物理课代表：快来上课", null), config
+        ))
+    }
+
+    @Test
+    fun candidatesDeduplicateCountedTitlesAndExcludeFollowedNames() {
+        val names = listOf("软件班通知群(3条新消息)", "软件班通知群[2条]", "学习委员", "QQ（3条新消息）", "[2条]")
+        assertEquals(listOf("软件班通知群", "学习委员"), availableConversationTitles(names, emptySet()))
+        assertEquals(
+            listOf("学习委员"),
+            availableConversationTitles(names, setOf(FollowedConversation("软件班通知群", ConversationMatch.EXACT)))
+        )
+    }
+
+    @Test
+    fun legacyGroupPausesRemainEffectiveDuringMigration() {
+        val appIds = setOf("sms", "qq", "wechat", "alipay")
+        assertEquals(appIds, migrateEnabledNotificationApps(appIds, null))
+        assertEquals(setOf("sms", "alipay"), migrateEnabledNotificationApps(appIds, setOf("SHOPPING_DELIVERY", "BILL_LIFE")))
+        assertTrue(NotificationWhitelistConfig().enabledAppIds.intersect(setOf("qq", "wechat", "dingtalk", "alipay")).isEmpty())
+    }
+
+    @Test
+    fun qqPreviewKeepsVisibleTextAndRequiresEvidenceBeyondAnEllipsis() {
+        val group = "软件班通知群"
+        val config = NotificationWhitelistConfig(
+            enabledAppIds = setOf("qq", "wechat"),
+            followedConversations = FollowedChatApp.entries.associateWith {
+                setOf(FollowedConversation(group, ConversationMatch.EXACT))
+            }
+        )
+        val input = FourFieldNotificationInput("com.tencent.mobileqq", "$group(3条新消息)", null, null)
+        fun extract(text: String) = NotificationFourFieldExtractor.extract(input.copy(text = text), config)!!
+        val complete = extract("$group：原计划发到$group…")
+        assertEquals(ExtractionOutcome.COMPLETE_BODY, complete.outcome)
+        assertEquals("原计划发到$group…", complete.mergedText)
+        assertTrue(complete.hasHiddenMessages)
+        assertEquals("另一个群：下周再说...", extract("另一个群：下周再说...").mergedText)
+        assertEquals("$group 明天见", extract("$group 明天见").mergedText)
+        assertEquals(ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION, extract("$group：地点：…").outcome)
+        assertEquals("请同学们确认【消息过长】", extract("$group：请同学们确认【消息过长】").mergedText)
+        assertEquals(ExtractionOutcome.COMPLETE_BODY, NotificationFourFieldExtractor.extract(
+            input.copy(text = "地点：…", bigText = "$group：地点：A301…"), config
+        )?.outcome)
+        assertEquals("请到教室集合", NotificationFourFieldExtractor.extract(
+            input.copy(packageName = "com.tencent.mm", text = "$group：请到教室集合"), config
+        )?.mergedText)
     }
 
     @Test

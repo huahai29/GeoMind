@@ -7,9 +7,13 @@ import android.provider.Telephony
 import androidx.core.app.NotificationManagerCompat
 import androidx.room.withTransaction
 import com.geomind.app.data.GeoMindDatabase
-import com.geomind.app.engine.AppGroup
+import com.geomind.app.data.entity.NotificationInboxEntry
 import com.geomind.app.engine.MonitoredAppCatalog
 import com.geomind.app.engine.NotificationWhitelistConfig
+import com.geomind.app.engine.ConversationMatch
+import com.geomind.app.engine.FollowedChatApp
+import com.geomind.app.engine.FollowedConversation
+import com.geomind.app.engine.migrateEnabledNotificationApps
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,7 +31,8 @@ data class IncompleteNotificationCard(
     val receivedAtMillis: Long,
     val notificationTitle: String = "",
     val hiddenMessages: Boolean = false,
-    val manualReview: Boolean = false
+    val manualReview: Boolean = false,
+    val truncated: Boolean = false
 )
 
 /**
@@ -61,6 +66,21 @@ object NotificationCaptureStore {
     private val _config = MutableStateFlow(NotificationWhitelistConfig())
     val config: StateFlow<NotificationWhitelistConfig> = _config.asStateFlow()
 
+    private data class BodyPreview(val packageName: String, val title: String, val body: String)
+
+    // The inbox stores masked evidence. The full notification is available while this process lives.
+    private val previews = LinkedHashMap<String, BodyPreview>()
+
+    @Synchronized
+    internal fun rememberPreview(entries: List<NotificationInboxEntry>, body: String, expectedGeneration: Long) {
+        if (generation != expectedGeneration) return
+        entries.forEach { previews[it.id] = BodyPreview(it.packageName, it.notificationTitle, body) }
+        while (previews.size > 200) previews.remove(previews.keys.first())
+    }
+
+    @Synchronized
+    internal fun previewBody(id: String): String? = previews[id]?.body
+
     private val _incompleteCards = MutableStateFlow<List<IncompleteNotificationCard>>(emptyList())
     val incompleteCards: StateFlow<List<IncompleteNotificationCard>> = _incompleteCards.asStateFlow()
 
@@ -79,6 +99,7 @@ object NotificationCaptureStore {
         if (!granted && _hasSystemAccess.value) {
             _generation.value++
             _incompleteCards.value = emptyList()
+            previews.clear()
         }
         _hasSystemAccess.value = granted
         return granted
@@ -94,9 +115,9 @@ object NotificationCaptureStore {
                 inbox.clear()
             } else {
                 for (entry in inbox.pending()) {
-                    if (!snapshot.isPackageAllowed(entry.packageName) ||
-                        !snapshot.matchesQqGroupFilter(entry.packageName, entry.notificationTitle)
-                    ) inbox.consume(entry.id)
+                    if (!snapshot.allowsNotification(entry.packageName, entry.notificationTitle)) {
+                        inbox.consume(entry.id)
+                    }
                 }
             }
             val cutoff = System.currentTimeMillis() - NotificationInbox.RETENTION_MS
@@ -105,6 +126,7 @@ object NotificationCaptureStore {
         }
     }
 
+    @Volatile private var activeTitleReader: ((FollowedChatApp) -> List<String>)? = null
     @Volatile private var initialized = false
     private val _generation = MutableStateFlow(0L)
     val generationChanges = _generation.asStateFlow()
@@ -116,9 +138,18 @@ object NotificationCaptureStore {
         get() = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})"
 
     @Synchronized
-    fun setListenerConnected(connected: Boolean) {
+    fun setListenerConnected(
+        connected: Boolean,
+        titleReader: ((FollowedChatApp) -> List<String>)? = null
+    ) {
+        activeTitleReader = if (connected) titleReader else null
         if (!connected && _isListenerConnected.value) _generation.value++
         _isListenerConnected.value = connected
+    }
+
+    fun currentConversationTitles(app: FollowedChatApp): List<String> {
+        if (app.appId !in config.value.enabledAppIds) return emptyList()
+        return activeTitleReader?.invoke(app).orEmpty()
     }
 
     fun ensureLoaded(context: Context) {
@@ -129,19 +160,26 @@ object NotificationCaptureStore {
             val prefs = appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             val master = prefs.getBoolean(KEY_MASTER, true)
             val groupNames = prefs.getStringSet(KEY_GROUPS, null)
-            val groups = if (groupNames == null) {
-                MonitoredAppCatalog.defaultEnabledGroups()
-            } else {
-                groupNames.mapNotNull { runCatching { AppGroup.valueOf(it) }.getOrNull() }.toSet()
-            }
             val apps = prefs.getStringSet(KEY_APPS, null) ?: MonitoredAppCatalog.defaultEnabledAppIds()
-            val qqKeywords = prefs.getString(KEY_QQ_KEYWORDS, "通知,班,实验,课程,体测") ?: ""
+            val legacyQq = prefs.getString(KEY_QQ_KEYWORDS, null)
+                ?.takeUnless { it == "通知,班,实验,课程,体测" }
+                .orEmpty()
+                .split(",", "，", " ", "\n")
+                .map(String::trim)
+                .filter(String::isNotEmpty)
+                .toSet()
+            val followed = FollowedChatApp.entries.associateWith { app ->
+                ConversationMatch.entries.flatMap { match ->
+                    val legacy = if (app == FollowedChatApp.QQ && match == ConversationMatch.KEYWORD) legacyQq else emptySet()
+                    (prefs.getStringSet("followed_${app.appId}_${match.name}", null) ?: legacy)
+                        .map { FollowedConversation(it, match) }
+                }.toSet()
+            }
             val defaultSmsPkg = runCatching { Telephony.Sms.getDefaultSmsPackage(appContext) }.getOrNull()
             _config.value = NotificationWhitelistConfig(
                 masterListenEnabled = master,
-                enabledGroups = groups,
-                enabledAppIds = apps.toSet(),
-                qqGroupKeywordsRaw = qqKeywords,
+                enabledAppIds = migrateEnabledNotificationApps(apps, groupNames),
+                followedConversations = followed,
                 dynamicDefaultSmsPackage = defaultSmsPkg
             )
             initialized = true
@@ -155,15 +193,25 @@ object NotificationCaptureStore {
         if (updated == _config.value) return
         _generation.value++
         _config.value = updated
+        previews.entries.removeAll { (_, preview) -> !updated.allowsNotification(preview.packageName, preview.title) }
         _incompleteCards.update { cards ->
-            cards.filter { updated.isPackageAllowed(it.packageName) && updated.matchesQqGroupFilter(it.packageName, it.notificationTitle) }
+            cards.filter { updated.allowsNotification(it.packageName, it.notificationTitle) }
         }
         val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putBoolean(KEY_MASTER, updated.masterListenEnabled)
-            .putStringSet(KEY_GROUPS, updated.enabledGroups.map { it.name }.toSet())
             .putStringSet(KEY_APPS, updated.enabledAppIds)
-            .putString(KEY_QQ_KEYWORDS, updated.qqGroupKeywordsRaw)
+            .remove(KEY_GROUPS)
+            .remove(KEY_QQ_KEYWORDS)
+            .also { editor ->
+                FollowedChatApp.entries.forEach { app ->
+                    val entries = updated.conversationsFor(app)
+                    ConversationMatch.entries.forEach { match ->
+                        val names = entries.filter { it.match == match }.map { it.name }.toSet()
+                        editor.putStringSet("followed_${app.appId}_${match.name}", names)
+                    }
+                }
+            }
             .apply()
     }
 
@@ -216,5 +264,6 @@ object NotificationCaptureStore {
         _generation.value++
         clearMetrics()
         _incompleteCards.value = emptyList()
+        previews.clear()
     }
 }

@@ -47,7 +47,8 @@ data class ParsedProposalItem(
     val notificationTitle: String = "",
     val referenceTimestampMillis: Long? = sourceTimestampMillis,
     val operationId: String = UUID.randomUUID().toString(),
-    val importSessionId: String? = null
+    val importSessionId: String? = null,
+    val notificationBody: String? = null
 )
 
 internal val ParsedProposalItem.canChooseDeadline: Boolean
@@ -578,6 +579,7 @@ class LocalTaskParser(
             sourceType = item.sourceType,
             notificationPackage = item.notificationPackage,
             notificationTitle = item.notificationTitle,
+            notificationBody = item.notificationBody,
             referenceTimestampMillis = item.referenceTimestampMillis,
             operationId = item.operationId,
             importSessionId = item.importSessionId

@@ -83,6 +83,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,6 +108,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.data.entity.PlaceEntity
+import com.geomind.app.data.entity.SourceType
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskRevisionEntity
@@ -114,7 +116,6 @@ import java.util.UUID
 import androidx.compose.foundation.verticalScroll
 import com.geomind.app.engine.AppGroup
 import com.geomind.app.engine.GeoPoint
-import com.geomind.app.engine.MonitoredAppCatalog
 import com.geomind.app.engine.NotificationWhitelistConfig
 import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.ParsedProposalItem
@@ -780,6 +781,7 @@ private fun TaskListScreen(
         // 残缺/被截断通知优雅引导补全卡片（绝不瞎编，一键打开原群或选截屏补全）
         if (incompleteNotifications.isNotEmpty()) {
             items(incompleteNotifications, key = { "incomplete_${it.id}" }) { card ->
+                var showBody by remember(card.id) { mutableStateOf(false) }
                 Card(
                     colors = CardDefaults.cardColors(containerColor = BrandAmberSoft),
                     shape = RoundedCornerShape(14.dp)
@@ -787,16 +789,21 @@ private fun TaskListScreen(
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = when {
+                                card.truncated -> "${card.sourceLabel} 的通知正文被截断 · 待补全"
                                 card.manualReview -> "${card.sourceLabel} 的通知需要人工核对"
                                 card.hiddenMessages -> "${card.sourceLabel} 有折叠消息待补全"
-                                else -> "${card.sourceLabel} 的通知正文被截断"
+                                else -> "${card.sourceLabel} 的通知待补全"
                             },
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
                             color = BrandAmber
                         )
                         if (card.snippet.isNotBlank()) {
-                            Text(text = "摘要：「${card.snippet}」", fontSize = 12.sp, color = Color(0xFF78350F))
+                            Text(
+                                text = card.snippet, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                fontSize = 12.sp, color = Color(0xFF78350F)
+                            )
+                            TextButton(onClick = { showBody = true }) { Text("查看通知正文") }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (card.contentIntent != null) {
@@ -815,6 +822,20 @@ private fun TaskListScreen(
                         }
                         TextButton(onClick = onOpenImport) { Text("粘贴原文补全", fontSize = 11.sp) }
                     }
+                }
+                if (showBody) {
+                    AlertDialog(
+                        onDismissRequest = { showBody = false },
+                        title = { Text(if (card.truncated || card.hiddenMessages) "通知正文 · 待补全" else "通知正文") },
+                        text = {
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                                ExpandableNotificationBody(card.snippet)
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showBody = false }) { Text("关闭") }
+                        }
+                    )
                 }
             }
         }
@@ -1439,6 +1460,10 @@ private fun PrivacyCenterScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
+            NotificationWhitelistCard(whitelistConfig, onUpdateWhitelist)
+        }
+
+        item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = BrandGreenSoft),
                 shape = RoundedCornerShape(16.dp)
@@ -1532,75 +1557,6 @@ private fun PrivacyCenterScreen(
                             }
                         }
                     )
-                }
-            }
-        }
-
-        // Phase 3B：分组总开关 + 单个 App 独立勾选白名单 + QQ 群名关键词过滤
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("精细化 App 粒度感知白名单（社交 App 默认关闭）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    ToggleRow("总开关：允许通知栏事务感知", whitelistConfig.masterListenEnabled) { v ->
-                        onUpdateWhitelist { it.copy(masterListenEnabled = v) }
-                    }
-
-                    val monitorGroups = listOf(
-                        AppGroup.SHOPPING_DELIVERY,
-                        AppGroup.CAMPUS_STUDY,
-                        AppGroup.SOCIAL_GROUP,
-                        AppGroup.BILL_LIFE
-                    )
-                    monitorGroups.forEach { group ->
-                        val groupApps = MonitoredAppCatalog.allApps.filter { it.group == group }
-                        val groupEnabled = group in whitelistConfig.enabledGroups
-                        HorizontalDivider()
-                        ToggleRow(group.displayTitle, groupEnabled) { enabled ->
-                            onUpdateWhitelist { cfg ->
-                                val nextGroups = if (enabled) cfg.enabledGroups + group else cfg.enabledGroups - group
-                                cfg.copy(enabledGroups = nextGroups)
-                            }
-                        }
-                        if (groupEnabled) {
-                            groupApps.forEach { app ->
-                                val checked = app.id in whitelistConfig.enabledAppIds
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onUpdateWhitelist { cfg ->
-                                                val nextApps = if (checked) cfg.enabledAppIds - app.id else cfg.enabledAppIds + app.id
-                                                cfg.copy(enabledAppIds = nextApps)
-                                            }
-                                        }
-                                        .padding(start = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Checkbox(
-                                        checked = checked,
-                                        onCheckedChange = { nowChecked ->
-                                            onUpdateWhitelist { cfg ->
-                                                val nextApps = if (nowChecked) cfg.enabledAppIds + app.id else cfg.enabledAppIds - app.id
-                                                cfg.copy(enabledAppIds = nextApps)
-                                            }
-                                        }
-                                    )
-                                    Text(app.displayName, fontSize = 12.sp, color = Color(0xFF334155))
-                                }
-                            }
-                            if (group == AppGroup.SOCIAL_GROUP) {
-                                OutlinedTextField(
-                                    value = whitelistConfig.qqGroupKeywordsRaw,
-                                    onValueChange = { text ->
-                                        onUpdateWhitelist { it.copy(qqGroupKeywordsRaw = text) }
-                                    },
-                                    label = { Text("QQ 仅关注群名关键词（逗号分隔，屏蔽水群与私聊）", fontSize = 11.sp) },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -2140,7 +2096,15 @@ private fun ProposalDiffConfirmDialog(
                     Text("消息发送时间未知，请核对原文中的日期和时间。", fontSize = 11.sp, color = BrandAmber)
                 }
                 Text("来源：${proposal.sourceApp} · 引擎：${proposal.routeLayer}", fontSize = 11.sp, color = Color.Gray)
-                Text("原文证据：「${proposal.evidenceQuote}」", fontSize = 12.sp, color = Color(0xFF334155))
+                val notificationBody = proposal.notificationBody
+                if (proposal.sourceType == SourceType.NOTIFICATION) {
+                    Text(if (notificationBody.isNullOrBlank()) "脱敏原文证据" else "通知正文", fontSize = 12.sp)
+                    key(proposal.operationId) {
+                        ExpandableNotificationBody(notificationBody?.takeIf(String::isNotBlank) ?: proposal.evidenceQuote)
+                    }
+                } else {
+                    Text("原文证据：「${proposal.evidenceQuote}」", fontSize = 12.sp, color = Color(0xFF334155))
+                }
                 if (proposal.maskedPreview.isNotBlank()) {
                     Text("隐私脱敏预览：${proposal.maskedPreview}", fontSize = 11.sp, color = BrandBlue)
                 }

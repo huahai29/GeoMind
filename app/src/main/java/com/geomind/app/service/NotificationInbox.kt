@@ -22,13 +22,21 @@ internal object NotificationInbox {
     }
 
     suspend fun publish(
-        db: GeoMindDatabase, entries: List<NotificationInboxEntry>, now: Long, allowed: () -> Boolean
+        db: GeoMindDatabase,
+        entries: List<NotificationInboxEntry>,
+        now: Long,
+        onInserted: (List<NotificationInboxEntry>) -> Unit = {},
+        allowed: () -> Boolean
     ) {
         db.withTransaction {
             if (!allowed()) return@withTransaction
             val inbox = db.notificationInboxDao()
             val inserted = entries.filter { inbox.insert(it) != -1L }
-            if (!allowed()) inserted.forEach { inbox.delete(it.id) }
+            if (allowed()) {
+                onInserted(inserted)
+            } else {
+                inserted.forEach { inbox.delete(it.id) }
+            }
             inbox.prune(now - RETENTION_MS)
         }
     }
