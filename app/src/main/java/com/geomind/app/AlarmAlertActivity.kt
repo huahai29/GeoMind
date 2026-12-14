@@ -15,6 +15,7 @@ import android.os.VibratorManager
 import android.util.Log
 import android.widget.Toast
 import android.view.WindowManager
+import com.geomind.app.service.AlarmSoundService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.RepeatMode
@@ -96,6 +97,7 @@ class AlarmAlertActivity : ComponentActivity() {
             GeoMindTheme {
                 AlarmAlertScreen(
                     onDismissAlarm = {
+                        alarmPayload?.let { AlarmSoundService.silence(it.taskId, it.expectedRequestCode) }
                         stopAlarmRingAndVibrate()
                         finish()
                     },
@@ -129,7 +131,7 @@ class AlarmAlertActivity : ComponentActivity() {
                     if (ReminderDeliveryGuard.evaluate(payload, task) !is ReminderDeliveryDecision.Deliver) {
                         stopAlarmRingAndVibrate()
                         finish()
-                    } else if (!started) {
+                    } else if (!started && !intent.getBooleanExtra(AlarmSoundService.EXTRA_SERVICE_RINGING, false)) {
                         started = true
                         startAlarmRingAndVibrate()
                     }
@@ -143,7 +145,7 @@ class AlarmAlertActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        stopAlarmRingAndVibrate()
+        stopAlarmRingAndVibrate(cancelNotification = false)
         super.onDestroy()
     }
 
@@ -235,6 +237,7 @@ class AlarmAlertActivity : ComponentActivity() {
 
     private fun applyReminderAction(snooze: Boolean) {
         val payload = alarmPayload ?: return
+        AlarmSoundService.silence(payload.taskId, payload.expectedRequestCode)
         validation?.cancel()
         stopAlarmRingAndVibrate()
         lifecycleScope.launch {

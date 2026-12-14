@@ -34,6 +34,24 @@ import org.junit.Test
  */
 class NotificationCaptureEngineTest {
 
+    @Test
+    fun newerChatPreviewIsNotLostWhenMessagingStyleStillContainsOnlyHistory() {
+        val history = "明天10点在图书馆开班会"
+        val latest = "明天下午3点在体育馆体测"
+        val input = FourFieldNotificationInput(
+            "com.tencent.mobileqq", "测试群 (2条新消息)", "同学：$latest", null, postTimeMillis = 2000
+        )
+        val split = input.splitMessages(listOf(history to 1000L))
+        assertEquals(2, split.size)
+        assertEquals(listOf(history), split.first().messages)
+        assertFalse(split.first().isLatest)
+        assertTrue(split.last().isLatest)
+        assertEquals("同学：$latest", split.last().text)
+        assertEquals(null, split.last().trustedSendTime())
+        assertEquals(1, input.copy(text = "同学：$history").splitMessages(listOf(history to 1000L)).size)
+        assertEquals(1, input.copy(text = "验证码 123456").splitMessages(listOf(history to 1000L)).size)
+    }
+
     private val followedClassGroup = NotificationWhitelistConfig(
         enabledAppIds = NotificationWhitelistConfig().enabledAppIds + "qq",
         followedConversations = mapOf(

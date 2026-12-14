@@ -154,7 +154,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
         val config = NotificationCaptureStore.config.value
         val extracted = NotificationFourFieldExtractor.extract(input, config) ?: return
         val metricsGeneration = NotificationCaptureStore.metricsGeneration
-        val fingerprint = "$generation|$pkg|${extracted.title}"
+        val fingerprint = "$generation|$pkg|${cleanConversationTitle(extracted.title)}"
         val sourceMetricName = config.findAppByPackage(pkg)
             ?.displayName?.substringBefore("（") ?: pkg
 

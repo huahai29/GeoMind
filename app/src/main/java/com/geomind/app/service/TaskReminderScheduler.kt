@@ -168,6 +168,7 @@ object TaskReminderScheduler {
      * 改期确认、只改教室重挂、关闭闹钟、任务完成或删除时调用：凭 alarmRequestCode 彻底撤销旧闹钟
      */
     private fun cancelReminder(context: Context, alarmRequestCode: Int, taskId: Long) {
+        AlarmSoundService.silence(taskId, alarmRequestCode)
         AndroidAlarmGateway(context.applicationContext).cancel(alarmRequestCode, taskId)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(ScheduledReminderPayload.tag(taskId, alarmRequestCode), ALARM_ID)
@@ -352,14 +353,19 @@ class TaskReminderReceiver : BroadcastReceiver() {
             try {
                 val currentTask = GeoMindDatabase.getInstance(appContext).taskDao().getById(payload.taskId)
                 val decision = ReminderDeliveryGuard.evaluate(payload, currentTask)
+                if (decision is ReminderDeliveryDecision.Drop) {
+                    Log.i("GeoMindAlarm", "Scheduled reminder ignored: ${decision.reason}")
+                }
                 if (decision is ReminderDeliveryDecision.Deliver) {
                     TaskReminderScheduler.ensureChannels(appContext)
                     val notificationId = TaskReminderScheduler.ALARM_ID
+                    val serviceRinging = AlarmSoundService.request(appContext, payload)
 
                     val alarmActivityIntent = Intent(appContext, AlarmAlertActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                         with(TaskReminderScheduler) { putReminderPayload(payload) }
                         putExtra(AlarmAlertActivity.EXTRA_NOTIFICATION_ID, notificationId)
+                        putExtra(AlarmSoundService.EXTRA_SERVICE_RINGING, serviceRinging)
                     }
                     val fullScreenPi = PendingIntent.getActivity(
                         appContext,
@@ -406,6 +412,7 @@ class TaskReminderReceiver : BroadcastReceiver() {
                         .setPublicVersion(TaskReminderScheduler.publicAlarmNotification(appContext))
                         .setSound(alarmSoundUri)
                         .setVibrate(longArrayOf(0, 600, 400, 600, 800))
+                        .setSilent(serviceRinging)
                         .setOngoing(true)
                         .setAutoCancel(false)
                         .setContentIntent(fullScreenPi)
@@ -415,13 +422,12 @@ class TaskReminderReceiver : BroadcastReceiver() {
                         .build()
 
                     // FLAG_INSISTENT：让闹钟铃声与震动持续循环，直到用户点关闭或点进全屏响铃页
-                    notification.flags = notification.flags or Notification.FLAG_INSISTENT
+                    if (!serviceRinging) notification.flags = notification.flags or Notification.FLAG_INSISTENT
 
                     val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.notify(payload.notificationTag, notificationId, notification)
 
-                    // 若当前系统允许直接拉起全屏闹钟界面（如前台/锁屏），直接呼出全屏响铃页
-                    runCatching { appContext.startActivity(alarmActivityIntent) }
+                    Log.i("GeoMindAlarm", "Reminder posted, foreground sound requested=$serviceRinging")
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -440,6 +446,7 @@ class TaskReminderReceiver : BroadcastReceiver() {
 class AlarmActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val payload = TaskReminderScheduler.reminderPayload(intent) ?: return
+        AlarmSoundService.silence(payload.taskId, payload.expectedRequestCode)
         val notificationId = intent.getIntExtra(TaskReminderScheduler.EXTRA_NOTIFICATION_ID, -1)
         val appContext = context.applicationContext
         if (notificationId > 0) {
