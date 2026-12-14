@@ -181,7 +181,7 @@ data class NotificationWhitelistConfig(
         val conversations = conversationsForApp(desc.id)
         val isStrictChatApp = FollowedChatApp.forPackage(packageName) != null
         if (conversations.isEmpty()) {
-            // QQ/微信默认严格白名单（必须显式加入至少一个对话框才放行）；其他 App 未配置对话框白名单时默认整 App 放行
+            // QQ/微信/钉钉默认严格白名单（必须显式加入至少一个对话框才放行）；其他 App 未配置对话框白名单时默认整 App 放行
             return !isStrictChatApp
         }
         val cleanTitle = cleanConversationTitle(title)
@@ -375,7 +375,7 @@ object NotificationFourFieldExtractor {
         val truncated = TRUNCATED_HINT_REGEX.containsMatchIn(bodyOnly) || when (chatApp) {
             FollowedChatApp.QQ -> fieldUsed != "EXTRA_BIG_TEXT" &&
                 appearsCutOff(ELLIPSIS_END.replace(bodyOnly, "").trimEnd())
-            FollowedChatApp.WECHAT -> false
+            FollowedChatApp.WECHAT, FollowedChatApp.DINGTALK -> false
             null -> ELLIPSIS_END.containsMatchIn(bodyOnly)
         }
         if (truncated) {

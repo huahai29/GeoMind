@@ -1472,6 +1472,8 @@ private fun PrivacyCenterScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    LaunchedEffect(context) { NotificationCaptureStore.requestConnection(context) }
+    val reconnect by NotificationCaptureStore.needsReconnect.collectAsState()
     fun reminderSoundEnabled(): Boolean {
         val channel = notificationManager.getNotificationChannel(TaskReminderScheduler.CHANNEL_REMINDER)
         return notificationManager.areNotificationsEnabled() &&
@@ -1528,6 +1530,12 @@ private fun PrivacyCenterScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
+            if (reconnect) {
+                Text("系统连接已断开，请点「去管理」将知途开关关闭再重新打开即可恢复", color = BrandAmber)
+                TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
+                    Text("去管理")
+                }
+            }
             NotificationWhitelistCard(whitelistConfig, onUpdateWhitelist)
         }
 
