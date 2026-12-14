@@ -179,11 +179,16 @@ object TaskUpdateEngine {
         )
     }
 
-    fun previewReminder(old: TaskEntity, patch: TaskPatch, nowMillis: Long): Long? = when {
-        old.remindAtMillis == null -> null
-        patch.deadlineMillis != null && patch.deadlineMillis != old.deadlineMillis ->
-            computeDefaultRemindAt(patch.deadlineMillis, nowMillis)
-        else -> old.remindAtMillis.takeIf { it > nowMillis }
+    fun previewReminder(old: TaskEntity, patch: TaskPatch, nowMillis: Long): Long? {
+        val deadline = patch.change(PatchField.DEADLINE, patch.deadlineMillis).applyTo(old.deadlineMillis)
+        val offset = patch.change(PatchField.REMINDER_OFFSET, patch.reminderOffsetMillis)
+        if (offset == FieldChange.Clear || PatchField.DEADLINE in patch.clear) return null
+        if (deadline == old.deadlineMillis && offset == FieldChange.Keep)
+            return old.remindAtMillis?.takeIf { it > nowMillis }
+        val previous = old.remindAtMillis?.let { old.deadlineMillis?.minus(it) }
+        val lead = offset.applyTo(previous)
+        if (lead != null && deadline != null) return (deadline - lead).takeIf { it > nowMillis }
+        return if (old.remindAtMillis != null) computeDefaultRemindAt(deadline, nowMillis) else null
     }
 
     fun reviewProposal(proposal: ParsedProposalItem, latest: TaskEntity): ParsedProposalItem {
@@ -212,8 +217,7 @@ object TaskUpdateEngine {
         selectedPlace: PlaceEntity? = null
     ): TaskUpdateResult {
         val patch = proposal.patch
-        val deadlineChanged = patch.deadlineMillis != null && patch.deadlineMillis != old.deadlineMillis
-        val newDeadline = if (deadlineChanged) patch.deadlineMillis else old.deadlineMillis
+        val newDeadline = patch.change(PatchField.DEADLINE, patch.deadlineMillis).applyTo(old.deadlineMillis)
 
         // 闹钟默认可选：
         // - 若用户在确认弹窗中显式设置了/关闭了闹钟（useOverrideRemindAt == true），以用户选择为准；
@@ -225,18 +229,18 @@ object TaskUpdateEngine {
             else -> previewReminder(old, patch, nowMillis)
         }
 
-        val (newPlaceId, newPlaceKeyword, bindingCleared) = selectedPlace?.let { Triple(it.id, it.name, false) } ?: resolveUpdatedPlace(
-            oldPlaceId = old.placeId,
-            oldPlaceKeyword = old.placeKeyword,
-            incomingPlaceKeyword = patch.placeKeyword,
-            knownPlaces = knownPlaces
-        )
-
-        val mergedDetail = mergeDetail(
-            oldDetail = old.detail,
-            detailReplace = patch.detailReplace,
-            detailAppend = patch.detailAppend
-        )
+        val incoming = patch.change(PatchField.PLACE, patch.placeKeyword)
+        val binding = patch.change(PatchField.PLACE_ID, selectedPlace?.id ?: patch.placeId)
+        val (resolvedId, newPlaceKeyword, _) = when {
+            incoming == FieldChange.Clear -> Triple(null, null, old.placeId != null)
+            selectedPlace != null -> Triple(selectedPlace.id, selectedPlace.name, false)
+            else -> resolveUpdatedPlace(old.placeId, old.placeKeyword, incoming.applyTo(null), knownPlaces)
+        }
+        val newPlaceId = if (incoming == FieldChange.Clear) null else binding.applyTo(resolvedId)
+        val bindingCleared = old.placeId != null && newPlaceId == null
+        val notes = if (patch.detailReplace != null || patch.detailAppend != null)
+            mergeDetail(old.detail, patch.detailReplace, patch.detailAppend) else null
+        val mergedDetail = patch.change(PatchField.DETAIL, notes).applyTo(old.detail).orEmpty()
 
         val newVersion = old.version + 1
         val newReqCode = nextAlarmRequestCode(old.alarmRequestCode, old.id, newVersion, nowMillis)
@@ -248,7 +252,7 @@ object TaskUpdateEngine {
 
         val updated = old.copy(
             isCompleted = cancelled || old.isCompleted,
-            title = patch.title ?: old.title,
+            title = patch.change(PatchField.TITLE, patch.title).applyTo(old.title) ?: "未命名事项",
             category = patch.category ?: old.category,
             detail = mergedDetail,
             deadlineMillis = newDeadline,
