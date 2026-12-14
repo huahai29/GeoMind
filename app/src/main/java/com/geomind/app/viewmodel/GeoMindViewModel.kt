@@ -271,6 +271,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshNotificationAccess() {
         val granted = NotificationCaptureStore.refreshSystemAccess(getApplication())
+        if (TaskReminderScheduler.canScheduleExactAlarms(getApplication()) && TaskReminderScheduler.needsExactPermission.value)
+            rescheduleAllRemindersNow()
         viewModelScope.launch {
             taskWrites.withLock { NotificationCaptureStore.pruneInbox(getApplication(), granted) }
         }
@@ -657,7 +659,13 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
 
     fun rescheduleAllRemindersNow() {
         viewModelScope.launch {
-            TaskReminderScheduler.rescheduleAllActiveReminders(getApplication())
+            try {
+                TaskReminderScheduler.rescheduleAllActiveReminders(getApplication())
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: RuntimeException) {
+                _toastMessage.value = "部分闹钟未能重新调度，请检查权限后重试"
+            }
         }
     }
 

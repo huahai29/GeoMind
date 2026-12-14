@@ -20,7 +20,8 @@ class GeoMindApplication : Application() {
         TaskReminderScheduler.ensureChannels(this)
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                TaskReminderScheduler.reconcilePendingReminders(this@GeoMindApplication)
+                TaskReminderScheduler.rescheduleAllActiveReminders(this@GeoMindApplication)
+                com.geomind.app.service.AlarmJournal.checkMissed(this@GeoMindApplication)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: RuntimeException) {
