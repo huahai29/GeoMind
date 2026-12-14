@@ -552,7 +552,8 @@ fun AmapPlacePickerDialog(
     onDismiss: () -> Unit,
     onConfirm: (name: String, lat: Double, lng: Double, closeHour: Int?, isCommonDestination: Boolean) -> Unit,
     saveNotice: String? = null,
-    saving: Boolean = false
+    saving: Boolean = false,
+    createDestination: Boolean = false
 ) {
     val context = LocalContext.current
 
@@ -588,7 +589,11 @@ fun AmapPlacePickerDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         title = {
             Text(
-                text = if (editCoordinatesOnly) "校正「$initialPlaceName」的位置" else "地图选点建档",
+                text = when {
+                    editCoordinatesOnly -> "校正「$initialPlaceName」的位置"
+                    createDestination -> "新建终点地点"
+                    else -> "地图选点建档"
+                },
                 fontWeight = FontWeight.Bold,
                 fontSize = 16.sp
             )
@@ -747,13 +752,15 @@ fun AmapPlacePickerDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("设为常用「下一站」快捷终点", fontSize = 12.sp)
-                        Switch(checked = isCommonDest, onCheckedChange = { isCommonDest = it })
+                    if (!createDestination) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("设为常用「下一站」快捷终点", fontSize = 12.sp)
+                            Switch(checked = isCommonDest, onCheckedChange = { isCommonDest = it })
+                        }
                     }
                 }
             }

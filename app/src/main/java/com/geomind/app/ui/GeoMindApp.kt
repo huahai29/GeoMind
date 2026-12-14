@@ -204,6 +204,9 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     var showAmapConsent by rememberSaveable { mutableStateOf(false) }
     var placePickerTargetTask by remember { mutableStateOf<TaskEntity?>(null) }
     var placeToCorrect by remember { mutableStateOf<PlaceEntity?>(null) }
+    var creatingDestination by remember { mutableStateOf(false) }
+    var managingPlaces by remember { mutableStateOf(false) }
+    var placeToDelete by remember { mutableStateOf<PlaceEntity?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val appContext = LocalContext.current
@@ -428,10 +431,11 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                         placePickerTargetTask = null
                         showPlacePickerDialog = true
                     },
-                    onCorrectPlace = { place ->
-                        placeToCorrect = place
+                    onAddDestination = {
+                        creatingDestination = true
                         showPlacePickerDialog = true
                     },
+                    onManagePlaces = { managingPlaces = true },
                     onSimulateArrive = viewModel::simulateArriveAtPlace,
                     onLoadCampusDemo = viewModel::loadCampusDemo
                 )
@@ -482,6 +486,56 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     }
 
     // 弹窗：高德地图一键选点建档（解决「新地点待选点」并立即重算顺路路线）
+    if (managingPlaces && placeToDelete == null) {
+        AlertDialog(
+            onDismissRequest = { managingPlaces = false },
+            title = { Text("管理地点") },
+            text = {
+                if (places.isEmpty()) {
+                    Text("暂无已保存地点")
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(places, key = { it.id }) { place ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(place.name, modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    managingPlaces = false
+                                    placeToCorrect = place
+                                    showPlacePickerDialog = true
+                                }) { Text("校正") }
+                                TextButton(onClick = { placeToDelete = place }) { Text("删除") }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { managingPlaces = false }) { Text("关闭") }
+            }
+        )
+    }
+
+    placeToDelete?.let { place ->
+        AlertDialog(
+            onDismissRequest = { placeToDelete = null },
+            title = { Text("删除「${place.name}」？") },
+            text = {
+                if (tasks.any { it.placeId == place.id }) {
+                    Text("删除后，相关待办会保留地点名称，但无法再用该地点参与路线计算。")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    placeToDelete = null
+                    viewModel.deleteSavedPlace(place)
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { placeToDelete = null }) { Text("取消") }
+            }
+        )
+    }
+
     if (showPlacePickerDialog) {
         val savedPlace = placeToCorrect
         val operationId = remember { UUID.randomUUID().toString() }
@@ -492,11 +546,13 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
             showPlacePickerDialog = false
             placePickerTargetTask = null
             placeToCorrect = null
+            creatingDestination = false
         }
         AmapPlacePickerDialog(
             initialPlaceName = initialPlaceName,
             initialCenter = savedPlace?.let { GeoPoint(it.name, it.latitude, it.longitude) } ?: currentLocation,
             editCoordinatesOnly = savedPlace != null,
+            createDestination = creatingDestination,
             amapStatus = amapStatus,
             saving = savingPlace,
             saveNotice = placePickerTargetTask?.takeIf { targetChanged }?.let {
@@ -524,7 +580,8 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                             }
                         },
                         onSaved = closePicker,
-                        onFinished = { savingPlace = false }
+                        onFinished = { savingPlace = false },
+                        selectAsDestination = creatingDestination
                     )
                 }
             }
@@ -1074,7 +1131,8 @@ private fun GeoRouteScreen(
     onRefreshRoadNet: () -> Unit,
     onPickPlaceForTask: (TaskEntity) -> Unit,
     onAddNewCampusPlace: () -> Unit,
-    onCorrectPlace: (PlaceEntity) -> Unit,
+    onAddDestination: () -> Unit,
+    onManagePlaces: () -> Unit,
     onSimulateArrive: (PlaceEntity) -> Unit,
     onLoadCampusDemo: () -> Unit
 ) {
@@ -1234,6 +1292,7 @@ private fun GeoRouteScreen(
                     onClick = { onSelectDestination(null) },
                     label = { Text("不限终点") }
                 )
+                OutlinedButton(onClick = onAddDestination) { Text("＋ 新建地点") }
                 places.filter { it.isCommonDestination || it.name.contains("宿舍") || it.name.contains("教") }.forEach { place ->
                     FilterChip(
                         selected = selectedDestId == place.id,
@@ -1244,20 +1303,13 @@ private fun GeoRouteScreen(
             }
         }
 
-        // 3. 自由勾选本次想一起办的几个待办
         if (places.isNotEmpty()) {
             item {
-                Text("校正已保存地点", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    places.forEach { place ->
-                        TextButton(onClick = { onCorrectPlace(place) }) { Text(place.name) }
-                    }
-                }
+                TextButton(onClick = onManagePlaces) { Text("管理地点") }
             }
         }
+
+        // 3. 自由勾选本次想一起办的几个待办
         item {
             Text("② 勾选本次出门想顺手办的待办（已选 ${selectedTaskIds.size} 项）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }
@@ -1367,7 +1419,7 @@ private fun GeoRouteScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("🧪 演示/验收模拟（模拟走到 100m 围栏内触发系统通知）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     if (places.isEmpty()) {
-                        OutlinedButton(onClick = onLoadCampusDemo) { Text("加载校园演示数据") }
+                        OutlinedButton(onClick = onLoadCampusDemo) { Text("加载厦大翔安校区演示数据") }
                     }
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
