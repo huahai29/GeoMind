@@ -49,6 +49,7 @@ object MonitoredAppCatalog {
     )
 
     val QQ_PACKAGES = setOf("com.tencent.mobileqq", "com.tencent.tim")
+    val WECHAT_PACKAGES = setOf("com.tencent.mm")
 
     val allApps: List<MonitoredAppDescriptor> = listOf(
         MonitoredAppDescriptor("sms", "系统短信（取件码/账单）", AppGroup.SHOPPING_DELIVERY, SMS_PACKAGES, defaultEnabled = true),
@@ -61,11 +62,11 @@ object MonitoredAppCatalog {
         MonitoredAppDescriptor("chaoxing", "学习通", AppGroup.CAMPUS_STUDY, setOf("com.chaoxing.mobile"), defaultEnabled = true),
         MonitoredAppDescriptor("yuketang", "雨课堂", AppGroup.CAMPUS_STUDY, setOf("com.xuetangx.ykt"), defaultEnabled = true),
 
-        MonitoredAppDescriptor("qq", "QQ / TIM（支持群名关键词过滤）", AppGroup.SOCIAL_GROUP, QQ_PACKAGES, defaultEnabled = false),
-        MonitoredAppDescriptor("wechat", "微信（默认关闭）", AppGroup.SOCIAL_GROUP, setOf("com.tencent.mm"), defaultEnabled = false),
-        MonitoredAppDescriptor("dingtalk", "钉钉（默认关闭）", AppGroup.SOCIAL_GROUP, setOf("com.alibaba.android.rimet"), defaultEnabled = false),
+        MonitoredAppDescriptor("qq", "QQ / TIM", AppGroup.SOCIAL_GROUP, QQ_PACKAGES, defaultEnabled = false),
+        MonitoredAppDescriptor("wechat", "微信", AppGroup.SOCIAL_GROUP, WECHAT_PACKAGES, defaultEnabled = false),
+        MonitoredAppDescriptor("dingtalk", "钉钉", AppGroup.SOCIAL_GROUP, setOf("com.alibaba.android.rimet"), defaultEnabled = false),
 
-        MonitoredAppDescriptor("alipay", "支付宝账单提醒（默认关闭）", AppGroup.BILL_LIFE, setOf("com.eg.android.AlipayGphone"), defaultEnabled = false)
+        MonitoredAppDescriptor("alipay", "支付宝", AppGroup.BILL_LIFE, setOf("com.eg.android.AlipayGphone"), defaultEnabled = false)
     )
 
     fun findByPackage(pkg: String, dynamicDefaultSmsPackage: String? = null): MonitoredAppDescriptor? {
@@ -78,54 +79,43 @@ object MonitoredAppCatalog {
 
     fun defaultEnabledAppIds(): Set<String> =
         allApps.filter { it.defaultEnabled }.map { it.id }.toSet()
-
-    fun defaultEnabledGroups(): Set<AppGroup> = setOf(
-        AppGroup.SHOPPING_DELIVERY,
-        AppGroup.CAMPUS_STUDY,
-        AppGroup.SOCIAL_GROUP,
-        AppGroup.BILL_LIFE
-    )
 }
 
-/**
- * 精细化 App 粒度隐私白名单配置
- */
+/** 精细化 App 粒度隐私白名单配置 */
 data class NotificationWhitelistConfig(
     val masterListenEnabled: Boolean = true,
-    val enabledGroups: Set<AppGroup> = MonitoredAppCatalog.defaultEnabledGroups(),
     val enabledAppIds: Set<String> = MonitoredAppCatalog.defaultEnabledAppIds(),
-    val qqGroupKeywordsRaw: String = "通知,班,实验,课程,体测",
+    val followedConversations: Map<FollowedChatApp, Set<FollowedConversation>> = emptyMap(),
     val dynamicDefaultSmsPackage: String? = null
 ) {
-    val qqGroupKeywords: List<String>
-        get() = qqGroupKeywordsRaw.split(",", "，", " ", "\n")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
+    fun conversationsFor(app: FollowedChatApp): Set<FollowedConversation> =
+        followedConversations[app].orEmpty()
 
-    /**
-     * 代码第一行零捕获守卫：未勾选的 App 直接返回 false（不读正文、不写日志、不进库、不碰网）
-     */
     fun allowsProposal(item: ParsedProposalItem): Boolean {
-        if (item.sourceType != com.geomind.app.data.entity.SourceType.NOTIFICATION) return true
+        if (item.sourceType != SourceType.NOTIFICATION) return true
         val pkg = item.notificationPackage ?: return false
-        return isPackageAllowed(pkg) && matchesQqGroupFilter(pkg, item.notificationTitle)
+        return allowsNotification(pkg, item.notificationTitle)
     }
 
     fun isPackageAllowed(packageName: String): Boolean {
         if (!masterListenEnabled) return false
         val desc = MonitoredAppCatalog.findByPackage(packageName, dynamicDefaultSmsPackage) ?: return false
-        if (desc.group !in enabledGroups) return false
         return desc.id in enabledAppIds
     }
 
-    /**
-     * 针对 QQ/TIM 额外执行「仅关注群名关键词」过滤，彻底屏蔽水群与好友私聊
-     */
-    fun matchesQqGroupFilter(packageName: String, notificationTitle: String): Boolean {
-        if (packageName !in MonitoredAppCatalog.QQ_PACKAGES) return true
-        val keywords = qqGroupKeywords
-        if (keywords.isEmpty()) return true
-        return keywords.any { kw -> notificationTitle.contains(kw, ignoreCase = true) }
+    fun allowsNotification(packageName: String, title: String?): Boolean =
+        isPackageAllowed(packageName) && matchesConversation(packageName, title)
+
+    private fun matchesConversation(packageName: String, title: String?): Boolean {
+        val app = FollowedChatApp.forPackage(packageName) ?: return true
+        val cleanTitle = cleanConversationTitle(title)
+        if (cleanTitle.isEmpty()) return false
+        return conversationsFor(app).any { followed ->
+            followed.name.isNotBlank() && when (followed.match) {
+                ConversationMatch.EXACT -> cleanTitle == followed.name
+                ConversationMatch.KEYWORD -> cleanTitle.contains(followed.name, ignoreCase = true)
+            }
+        }
     }
 }
 
@@ -184,10 +174,7 @@ enum class ExtractionOutcome {
     TRUNCATED_NEEDS_COMPLETION,
 
     /** 含登录/支付验证码，出于隐私安全直接隔离丢弃 */
-    DROPPED_SENSITIVE_OTP,
-
-    /** QQ 群名未命中关键词过滤，直接丢弃 */
-    FILTERED_BY_QQ_KEYWORD
+    DROPPED_SENSITIVE_OTP
 }
 
 data class NotificationExtractionResult(
@@ -198,7 +185,8 @@ data class NotificationExtractionResult(
     val mergedText: String,
     val title: String,
     val hasHiddenMessages: Boolean = false,
-    val cloudBody: String = ""
+    val cloudBody: String = "",
+    val parsingText: String = mergedText
 )
 
 /**
@@ -211,7 +199,8 @@ object NotificationFourFieldExtractor {
     private val EMPTY_SHELL_REGEX = Regex(
         """^(?:\[\d+条\]\s*)?(?:你?有?[一\d]+条新消息|收到[一\d]+条新消息|新消息提醒|\[图片\]|\[语音\]|\[视频\]|\[表情\]|\[动画表情\]|发来一条消息|请求添加你为好友)$"""
     )
-    private val TRUNCATED_HINT_REGEX = Regex("""(?:\.\.\.|…)\s*$|[\[【](?:长消息|消息过长)[\]】]|点击查看详情|查看全文|展开查看""")
+    private val TRUNCATED_HINT_REGEX = Regex("""[\[【](?:长消息|消息过长)[\]】]|(?:点击查看详情|查看全文|展开查看)\s*$""")
+    private val ELLIPSIS_END = Regex("""(?:\.{3,}|…+)\s*$""")
     private val UNFINISHED_QQ_FIELD = Regex(
         """(?:改到|调到|改至|改在|移至|安排在|调整为|请带上?|请携带|地点\s*[:：]|时间\s*[:：])\s*$"""
     )
@@ -222,27 +211,16 @@ object NotificationFourFieldExtractor {
         config: NotificationWhitelistConfig
     ): NotificationExtractionResult? {
         // 第 1 行硬守卫：未在白名单的 App 直接返回 null（零读取、零日志、零入库）
-        if (!config.isPackageAllowed(input.packageName)) return null
+        if (!config.allowsNotification(input.packageName, input.title)) return null
 
         val desc = MonitoredAppCatalog.findByPackage(input.packageName, config.dynamicDefaultSmsPackage) ?: return null
-        val cleanTitle = input.title?.trim().orEmpty()
-        val isQq = input.packageName in MonitoredAppCatalog.QQ_PACKAGES
+        val chatApp = FollowedChatApp.forPackage(input.packageName)
+        val cleanTitle = if (chatApp == null) input.title?.trim().orEmpty() else cleanConversationTitle(input.title)
+        val isQq = chatApp == FollowedChatApp.QQ
         val appName = when (input.packageName) {
             "com.tencent.mobileqq" -> "QQ"
             "com.tencent.tim" -> "TIM"
             else -> desc.displayName
-        }
-
-        // QQ 群名关键词过滤
-        if (!config.matchesQqGroupFilter(input.packageName, cleanTitle)) {
-            return NotificationExtractionResult(
-                outcome = ExtractionOutcome.FILTERED_BY_QQ_KEYWORD,
-                sourceLabel = buildSourceLabel(appName, cleanTitle),
-                appGroup = desc.group,
-                extractedFieldUsed = "NONE",
-                mergedText = "",
-                title = cleanTitle
-            )
         }
 
         // 严格按四字段优先级提取最完整正文
@@ -265,9 +243,11 @@ object NotificationFourFieldExtractor {
             }
             append(body)
         }.trim()
-        val combined = if (isQq) body.lineSequence().joinToString("\n") { CampusNotice.cleanEnvelope(it, qq = true) }.trim()
-            else withTitle
-        val reportedCount = qqMessageCount.findAll(listOfNotNull(cleanTitle, input.text, input.bigText, body).joinToString(" "))
+        val displayBody = if (chatApp == null) withTitle else removeRepeatedConversationPrefix(body, cleanTitle)
+        val parsingText = if (isQq) {
+            displayBody.lineSequence().joinToString("\n") { CampusNotice.cleanEnvelope(it, qq = true) }.trim()
+        } else displayBody
+        val reportedCount = qqMessageCount.findAll(listOfNotNull(input.title, input.text, input.bigText, body).joinToString(" "))
             .mapNotNull { it.value.substringBefore('条').trim().toIntOrNull() }.maxOrNull() ?: 0
         val hidden = isQq && input.isLatest && reportedCount > input.visibleMessageCount
 
@@ -286,8 +266,8 @@ object NotificationFourFieldExtractor {
         }
 
         // 空壳通知检测（如“你有一条新消息”“[图片]”）
-        val bodyOnly = (if (isQq) combined else body.ifEmpty { cleanTitle })
-        if (combined.isBlank() || EMPTY_SHELL_REGEX.matches(bodyOnly) || EMPTY_SHELL_REGEX.matches(combined)) {
+        val bodyOnly = if (chatApp != null) parsingText else body.ifEmpty { cleanTitle }
+        if (parsingText.isBlank() || EMPTY_SHELL_REGEX.matches(bodyOnly) || EMPTY_SHELL_REGEX.matches(parsingText)) {
             return NotificationExtractionResult(
                 outcome = ExtractionOutcome.EMPTY_SHELL,
                 sourceLabel = sourceLabel,
@@ -299,15 +279,19 @@ object NotificationFourFieldExtractor {
             )
         }
 
-        val truncated = TRUNCATED_HINT_REGEX.containsMatchIn(bodyOnly) ||
-            (isQq && appearsCutOff(bodyOnly))
+        val truncated = TRUNCATED_HINT_REGEX.containsMatchIn(bodyOnly) || when (chatApp) {
+            FollowedChatApp.QQ -> fieldUsed != "EXTRA_BIG_TEXT" &&
+                appearsCutOff(ELLIPSIS_END.replace(bodyOnly, "").trimEnd())
+            FollowedChatApp.WECHAT -> false
+            null -> ELLIPSIS_END.containsMatchIn(bodyOnly)
+        }
         if (truncated) {
             return NotificationExtractionResult(
                 outcome = ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION,
                 sourceLabel = sourceLabel,
                 appGroup = desc.group,
                 extractedFieldUsed = fieldUsed,
-                mergedText = combined,
+                mergedText = displayBody,
                 title = cleanTitle,
                 hasHiddenMessages = hidden
             )
@@ -318,10 +302,11 @@ object NotificationFourFieldExtractor {
             sourceLabel = sourceLabel,
             appGroup = desc.group,
             extractedFieldUsed = fieldUsed,
-            mergedText = combined,
+            mergedText = displayBody,
             title = cleanTitle,
             hasHiddenMessages = hidden,
-            cloudBody = if (isQq) combined else body
+            cloudBody = if (chatApp == null) body else parsingText,
+            parsingText = parsingText
         )
     }
 

@@ -233,13 +233,13 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     val cutoff = System.currentTimeMillis() - NotificationInbox.RETENTION_MS
                     val persisted = if (!store.hasSystemAccess.value) emptyList() else inbox.pending()
                         .asSequence()
-                        .filter { it.receivedAt >= cutoff && store.config.value.isPackageAllowed(it.packageName) &&
-                            store.config.value.matchesQqGroupFilter(it.packageName, it.notificationTitle) }
+                        .filter { it.receivedAt >= cutoff && store.config.value.allowsNotification(it.packageName, it.notificationTitle) }
                         .sortedWith(compareBy({ it.receivedAt }, { it.id }))
                         .toList()
                         .mapNotNull { entry ->
                             existing[entry.id] ?: try {
                                 NotificationInbox.restore(db, entry)
+                                    ?.copy(notificationBody = store.previewBody(entry.id))
                             } catch (e: org.json.JSONException) {
                                 inbox.consume(entry.id)
                                 null
