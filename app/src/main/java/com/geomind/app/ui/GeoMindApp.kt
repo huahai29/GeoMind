@@ -1600,8 +1600,13 @@ private fun PrivacyCenterScreen(
                         color = BrandBlue
                     )
                     val listenerConnected by NotificationCaptureStore.isListenerConnected.collectAsState()
+                    val listenerAccess by NotificationCaptureStore.hasSystemAccess.collectAsState()
                     Text(
-                        text = "监听服务状态：${if (listenerConnected) "已连接系统通知栏 ✓" else "等待绑定（若刚授权请重开一次通知使用权）"} · 默认短信包：${whitelistConfig.dynamicDefaultSmsPackage ?: "系统默认"}",
+                        text = "监听服务状态：${when {
+                            !listenerAccess -> "未授予通知使用权，可在上方打开系统设置"
+                            listenerConnected -> "已连接系统通知栏 ✓"
+                            else -> "已授权，正在等待系统连接"
+                        }} · 默认短信包：${whitelistConfig.dynamicDefaultSmsPackage ?: "系统默认"}",
                         fontSize = 11.sp,
                         color = if (listenerConnected) BrandGreen else BrandAmber
                     )
@@ -1627,13 +1632,14 @@ private fun PrivacyCenterScreen(
 
         // 脱敏审计日志
         item {
-            Text("脱敏解析审计日志（最近 ${logs.size} 条）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text("解析审计摘要（最近 ${logs.size} 条）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }
-        items(logs.take(10), key = { it.id }) { log ->
+        val logSummary = logs.groupingBy { Triple(it.sourcePkg, it.routeLayer, it.userAction) }.eachCount()
+        items(logSummary.entries.toList()) { (key, count) ->
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(12.dp)) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("[${log.routeLayer}] 来源：${log.sourcePkg} · ${log.userAction.name}", fontSize = 11.sp, color = BrandBlue, fontWeight = FontWeight.SemiBold)
-                    Text("脱敏文本：${log.maskedSnippet}", fontSize = 12.sp, color = Color(0xFF334155))
+                    Text("[${key.second}] ${key.first} · ${key.third.name} · $count 条",
+                        fontSize = 11.sp, color = BrandBlue, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

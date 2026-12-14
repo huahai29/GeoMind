@@ -4,14 +4,15 @@ import android.app.PendingIntent
 import android.content.Context
 import android.os.Build
 import android.provider.Telephony
+import androidx.core.app.NotificationManagerCompat
+import androidx.room.withTransaction
+import com.geomind.app.data.GeoMindDatabase
 import com.geomind.app.engine.AppGroup
 import com.geomind.app.engine.MonitoredAppCatalog
 import com.geomind.app.engine.NotificationWhitelistConfig
-import com.geomind.app.engine.ParsedProposalItem
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 
 /**
@@ -63,14 +64,46 @@ object NotificationCaptureStore {
     private val _incompleteCards = MutableStateFlow<List<IncompleteNotificationCard>>(emptyList())
     val incompleteCards: StateFlow<List<IncompleteNotificationCard>> = _incompleteCards.asStateFlow()
 
-    private val _incomingProposals = MutableStateFlow<List<ParsedProposalItem>>(emptyList())
-    val incomingProposals: StateFlow<List<ParsedProposalItem>> = _incomingProposals.asStateFlow()
 
     private val _sourceMetrics = MutableStateFlow<List<NotificationSourceMetrics>>(emptyList())
     val sourceMetrics: StateFlow<List<NotificationSourceMetrics>> = _sourceMetrics.asStateFlow()
 
     private val _isListenerConnected = MutableStateFlow(false)
     val isListenerConnected: StateFlow<Boolean> = _isListenerConnected.asStateFlow()
+    private val _hasSystemAccess = MutableStateFlow(false)
+    val hasSystemAccess = _hasSystemAccess.asStateFlow()
+
+    @Synchronized
+    fun refreshSystemAccess(context: Context): Boolean {
+        val granted = context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+        if (!granted && _hasSystemAccess.value) {
+            _generation.value++
+            _incompleteCards.value = emptyList()
+        }
+        _hasSystemAccess.value = granted
+        return granted
+    }
+
+    internal suspend fun pruneInbox(
+        context: Context, granted: Boolean, snapshot: NotificationWhitelistConfig = config.value
+    ) {
+        val db = GeoMindDatabase.getInstance(context)
+        db.withTransaction {
+            val inbox = db.notificationInboxDao()
+            if (!granted) {
+                inbox.clear()
+            } else {
+                for (entry in inbox.pending()) {
+                    if (!snapshot.isPackageAllowed(entry.packageName) ||
+                        !snapshot.matchesQqGroupFilter(entry.packageName, entry.notificationTitle)
+                    ) inbox.consume(entry.id)
+                }
+            }
+            val cutoff = System.currentTimeMillis() - NotificationInbox.RETENTION_MS
+            inbox.prune(cutoff)
+            db.captureLogDao().prune(cutoff)
+        }
+    }
 
     @Volatile private var initialized = false
     private val _generation = MutableStateFlow(0L)
@@ -122,7 +155,6 @@ object NotificationCaptureStore {
         if (updated == _config.value) return
         _generation.value++
         _config.value = updated
-        _incomingProposals.update { it.filter(updated::allowsProposal) }
         _incompleteCards.update { cards ->
             cards.filter { updated.isPackageAllowed(it.packageName) && updated.matchesQqGroupFilter(it.packageName, it.notificationTitle) }
         }
@@ -134,19 +166,6 @@ object NotificationCaptureStore {
             .putString(KEY_QQ_KEYWORDS, updated.qqGroupKeywordsRaw)
             .apply()
     }
-
-    fun pushIncomingProposals(proposals: List<ParsedProposalItem>) {
-        if (proposals.isEmpty()) return
-        _incomingProposals.update { it + proposals }
-    }
-
-    @Synchronized
-    fun pushIncomingProposals(proposals: List<ParsedProposalItem>, expectedGeneration: Long) {
-        if (generation == expectedGeneration) pushIncomingProposals(proposals)
-    }
-
-    fun consumeIncomingProposals(): List<ParsedProposalItem> =
-        _incomingProposals.getAndUpdate { emptyList() }
 
     @Synchronized
     fun addIncompleteCard(card: IncompleteNotificationCard, expectedGeneration: Long) {
@@ -197,6 +216,5 @@ object NotificationCaptureStore {
         _generation.value++
         clearMetrics()
         _incompleteCards.value = emptyList()
-        _incomingProposals.value = emptyList()
     }
 }

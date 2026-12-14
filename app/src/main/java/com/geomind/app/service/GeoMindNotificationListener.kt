@@ -2,12 +2,12 @@ package com.geomind.app.service
 
 import android.app.Notification
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.geomind.app.data.GeoMindDatabase
-import com.geomind.app.data.entity.SourceType
 import com.geomind.app.engine.ExtractionOutcome
 import com.geomind.app.engine.DeepSeekL2Parser
 import com.geomind.app.engine.FourFieldNotificationInput
@@ -26,6 +26,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import com.geomind.app.engine.NotificationReplayFilter
 import com.geomind.app.engine.ParsedProposalItem
 
@@ -44,6 +46,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
     private val replayFilter = NotificationReplayFilter()
     private val offlineRouter = HybridTaskParseRouter()
     private val captureQueue = Channel<QueuedCapture>(capacity = 32)
+    private var rebind: Job? = null
 
     private data class QueuedCapture(
         val input: FourFieldNotificationInput,
@@ -58,6 +61,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
     override fun onCreate() {
         super.onCreate()
         NotificationCaptureStore.ensureLoaded(applicationContext)
+        NotificationCaptureStore.refreshSystemAccess(applicationContext)
         serviceScope.launch {
             NotificationCaptureStore.generationChanges.collectLatest { generation ->
                 for (capture in captureQueue) {
@@ -69,13 +73,33 @@ class GeoMindNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        rebind?.cancel()
         NotificationCaptureStore.ensureLoaded(applicationContext)
+        NotificationCaptureStore.refreshSystemAccess(applicationContext)
         NotificationCaptureStore.setListenerConnected(true)
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         NotificationCaptureStore.setListenerConnected(false)
+        rebind?.cancel()
+        val granted = NotificationCaptureStore.refreshSystemAccess(applicationContext)
+        rebind = serviceScope.launch {
+            if (!granted) {
+                NotificationCaptureStore.pruneInbox(applicationContext, false)
+                return@launch
+            }
+            for (wait in listOf(1_000L, 4_000L, 12_000L)) {
+                delay(wait)
+                if (NotificationCaptureStore.isListenerConnected.value) return@launch
+                if (!NotificationCaptureStore.refreshSystemAccess(applicationContext)) {
+                    NotificationCaptureStore.pruneInbox(applicationContext, false)
+                    return@launch
+                }
+                runCatching { requestRebind(ComponentName(applicationContext, GeoMindNotificationListener::class.java)) }
+                    .onFailure { Log.w("GeoMindNotification", "Rebind failed: ${it.javaClass.simpleName}") }
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -182,10 +206,12 @@ class GeoMindNotificationListener : NotificationListenerService() {
                     NotificationCloudSettings.isCurrent(connection)
             }
             if (connection != null && result.routeLayer == DeepSeekL2Parser.ROUTE_LAYER_L2) {
-                val published = NotificationCloudSettings.publishIfCurrent(connection) { publish(capture, result.proposals) }
-                if (!published) {
-                    val offline = offlineRouter.parse(extracted.mergedText, extracted.sourceLabel, timestamp,
-                        activeTasks, allPlaces, referenceTimestampMillis = reference)
+                publish(capture, result.proposals) { NotificationCloudSettings.isCurrent(connection) }
+                if (!NotificationCloudSettings.isCurrent(connection)) {
+                    val offline = offlineRouter.parse(
+                        extracted.mergedText, extracted.sourceLabel, timestamp, activeTasks, allPlaces,
+                        referenceTimestampMillis = reference
+                    )
                     publish(capture, offline.proposals)
                 }
             } else {
@@ -208,14 +234,24 @@ class GeoMindNotificationListener : NotificationListenerService() {
         }
     }
 
-    private fun publish(capture: QueuedCapture, proposals: List<ParsedProposalItem>) {
-        NotificationCaptureStore.pushIncomingProposals(
-            proposals.map {
-                it.copy(sourceType = SourceType.NOTIFICATION, notificationPackage = capture.input.packageName,
-                    notificationTitle = capture.extracted.title)
-            },
-            expectedGeneration = capture.generation
-        )
+    private suspend fun publish(
+        capture: QueuedCapture, proposals: List<ParsedProposalItem>, connectionCurrent: () -> Boolean = { true }
+    ) {
+        if (proposals.isEmpty()) return
+        val pkg = capture.input.packageName
+        val title = capture.extracted.title
+        val stamp = capture.input.messageTimestampMillis ?: capture.input.postTimeMillis
+        val baseId = NotificationInbox.fingerprint(pkg, capture.extracted.mergedText, stamp)
+        val now = System.currentTimeMillis()
+        val entries = proposals.mapIndexed { index, proposal ->
+            NotificationInbox.entry("$baseId-$index", pkg, title, now, proposal)
+        }
+        NotificationInbox.publish(GeoMindDatabase.getInstance(applicationContext), entries, now) {
+            val store = NotificationCaptureStore
+            store.generation == capture.generation && store.hasSystemAccess.value &&
+                store.config.value.isPackageAllowed(pkg) && store.config.value.matchesQqGroupFilter(pkg, title) &&
+                connectionCurrent()
+        }
     }
 
     private fun addCompletionCard(

@@ -11,6 +11,8 @@ import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskRevisionEntity
 import com.geomind.app.data.entity.TaskWriteReceipt
+import com.geomind.app.data.entity.ReminderChange
+import com.geomind.app.data.entity.NotificationInboxEntry
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -71,6 +73,21 @@ interface TaskWriteReceiptDao {
 }
 
 @Dao
+interface ReminderChangeDao {
+    @Insert
+    suspend fun insert(change: ReminderChange)
+
+    @Query("SELECT id FROM pending_reminder_changes ORDER BY id")
+    suspend fun pendingIds(): List<Long>
+
+    @Query("SELECT * FROM pending_reminder_changes WHERE id = :id")
+    suspend fun get(id: Long): ReminderChange?
+
+    @Query("DELETE FROM pending_reminder_changes WHERE id = :id")
+    suspend fun delete(id: Long)
+}
+
+@Dao
 interface PlaceDao {
     @Query("SELECT * FROM places ORDER BY isCommonDestination DESC, id ASC")
     fun observeAllPlaces(): Flow<List<PlaceEntity>>
@@ -92,12 +109,42 @@ interface PlaceDao {
 }
 
 @Dao
+interface NotificationInboxDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(entry: NotificationInboxEntry): Long
+
+    @Query("SELECT * FROM notification_inbox WHERE payload IS NOT NULL ORDER BY receivedAt, id")
+    fun observePending(): Flow<List<NotificationInboxEntry>>
+
+    @Query("SELECT * FROM notification_inbox WHERE payload IS NOT NULL")
+    suspend fun pending(): List<NotificationInboxEntry>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM notification_inbox WHERE id = :id AND payload IS NOT NULL)")
+    suspend fun containsPending(id: String): Boolean
+
+    @Query("UPDATE notification_inbox SET payload = NULL, notificationTitle = '' WHERE id = :id")
+    suspend fun consume(id: String)
+
+    @Query("DELETE FROM notification_inbox WHERE id = :id")
+    suspend fun delete(id: String)
+
+    @Query("DELETE FROM notification_inbox WHERE receivedAt < :cutoff OR id NOT IN (SELECT id FROM notification_inbox ORDER BY receivedAt DESC, id DESC LIMIT 200)")
+    suspend fun prune(cutoff: Long)
+
+    @Query("DELETE FROM notification_inbox")
+    suspend fun clear()
+}
+
+@Dao
 interface CaptureLogDao {
     @Query("SELECT * FROM capture_logs ORDER BY timestamp DESC LIMIT 50")
     fun observeLogs(): Flow<List<CaptureLogEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(log: CaptureLogEntity): Long
+
+    @Query("DELETE FROM capture_logs WHERE timestamp < :cutoff OR id NOT IN (SELECT id FROM capture_logs ORDER BY timestamp DESC, id DESC LIMIT 200)")
+    suspend fun prune(cutoff: Long)
 
     @Query("DELETE FROM capture_logs")
     suspend fun clearAll()

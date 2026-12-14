@@ -153,6 +153,9 @@ class LocalTaskParser(
             return parseBillClause(clause, sourceApp, messageTimestampMillis, maskedPreview, referenceTimestampMillis)
         }
 
+        parseRequestedAction(clause, sourceApp, messageTimestampMillis, knownPlaces, maskedPreview, referenceTimestampMillis)
+            ?.let { return it }
+
         // 规则 3：校园调课 / 换教室 / 体测面试换场地 / 作业延期与补充要求
         if (isCampusEvent(clause)) {
             return parseCampusEventClause(clause, sourceApp, messageTimestampMillis, activeTasks, knownPlaces, maskedPreview,
@@ -160,6 +163,44 @@ class LocalTaskParser(
         }
 
         return null
+    }
+
+    private fun parseRequestedAction(
+        clause: String,
+        sourceApp: String,
+        messageTimestampMillis: Long?,
+        knownPlaces: List<PlaceEntity>,
+        maskedPreview: String,
+        referenceTimestampMillis: Long?
+    ): ParsedProposalItem? {
+        val requests = RequestedCampusAction.findAll(clause)
+        if (requests.isEmpty()) return null
+        val request = requests.singleOrNull()
+        if (request == null) return ParsedProposalItem(
+            ProposalAction.NEEDS_REVIEW, patch = TaskPatch(), timeUncertain = true,
+            changeSummary = "同一段中有多个行动安排，请分开导入或核对原文",
+            evidenceQuote = clause, sourceApp = sourceApp, sourceTimestampMillis = messageTimestampMillis,
+            maskedPreview = maskedPreview
+        )
+        val place = request.venueText?.let { CampusNotice.place("地点：$it", knownPlaces) }
+        // 行动没有日期时，不能拿另一个安排的日期来确认它。
+        val reference = referenceTimestampMillis.takeUnless {
+            request.prefixHasDate && !MessageTime.hasDateHint(request.timeText)
+        }
+        val schedule = MessageTime.schedule(request.timeText, reference)
+        val detail = listOfNotNull(
+            schedule?.rangeText?.let { "活动时间：$it" },
+            "地点不明确，请核对原文".takeIf { place?.uncertain == true }
+        ).joinToString(" · ").ifBlank { null }
+        return ParsedProposalItem(
+            action = if (schedule == null) ProposalAction.NEEDS_REVIEW else ProposalAction.CREATE,
+            patch = TaskPatch(title = request.title, deadlineMillis = schedule?.start, placeKeyword = place?.name,
+                detailAppend = detail, category = TaskCategory.LIFE),
+            timeUncertain = schedule == null,
+            changeSummary = "请对照原文选择行动的日期和时间".takeIf { schedule == null },
+            evidenceQuote = clause, sourceApp = sourceApp, sourceTimestampMillis = messageTimestampMillis,
+            maskedPreview = maskedPreview
+        )
     }
 
     private fun isCampusEvent(clause: String): Boolean =

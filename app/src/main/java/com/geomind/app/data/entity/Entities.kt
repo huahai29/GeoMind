@@ -6,6 +6,22 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.TypeConverter
 
+@Entity(tableName = "notification_inbox")
+data class NotificationInboxEntry(
+    @PrimaryKey val id: String,
+    val packageName: String,
+    val notificationTitle: String,
+    val receivedAt: Long,
+    val payload: String?
+)
+
+@Entity(tableName = "pending_reminder_changes")
+data class ReminderChange(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val taskId: Long,
+    val oldRequestCode: Int?
+)
+
 enum class TaskCategory(val label: String) {
     CLASS_VENUE("调课/场地"),
     DELIVERY("快递取件"),

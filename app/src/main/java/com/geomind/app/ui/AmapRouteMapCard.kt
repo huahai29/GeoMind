@@ -3,6 +3,7 @@ package com.geomind.app.ui
 import android.graphics.Point
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -70,17 +71,18 @@ import com.geomind.app.ui.theme.BrandBlue
 import com.geomind.app.ui.theme.BrandGreen
 import com.geomind.app.ui.theme.BrandGreenSoft
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 @Composable
-private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
+private fun rememberAmapView(trace: RouteMapTrace? = null, onFailure: () -> Unit): TextureMapView? {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var view by remember(context, lifecycle) { mutableStateOf<TextureMapView?>(null) }
 
     DisposableEffect(context, lifecycle) {
         fun reportFailure(error: Throwable) {
-            Log.w("GeoMindMap", "AMap view unavailable", error)
+            trace?.failure("view", error) ?: Log.w("GeoMindMap", "AMap view unavailable: ${error.javaClass.simpleName}")
             onFailure()
         }
 
@@ -104,7 +106,10 @@ private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
         }
 
         val attachListener = object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(view: View) = resumeIfAttached()
+            override fun onViewAttachedToWindow(view: View) {
+                trace?.attached()
+                resumeIfAttached()
+            }
             override fun onViewDetachedFromWindow(view: View) = pause()
         }
 
@@ -114,7 +119,7 @@ private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
             mapView = null
             current?.removeOnAttachStateChangeListener(attachListener)
             runCatching { current?.onDestroy() }
-                .onFailure { Log.w("GeoMindMap", "Could not release AMap view", it) }
+                .onFailure { Log.w("GeoMindMap", "Could not release AMap view: ${it.javaClass.simpleName}") }
         }
 
         val observer = LifecycleEventObserver { _, event ->
@@ -133,7 +138,11 @@ private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
             }
             val current = TextureMapView(context)
             mapView = current
+            trace?.created()
             current.onCreate(Bundle())
+            trace?.let { diagnostics ->
+                checkNotNull(current.map).setOnMapLoadedListener { diagnostics.loaded() }
+            }
             current.addOnAttachStateChangeListener(attachListener)
             view = current
             lifecycle.addObserver(observer)
@@ -148,9 +157,38 @@ private fun rememberAmapView(onFailure: () -> Unit): TextureMapView? {
     return view
 }
 
+internal class RouteMapTrace {
+    private val startedAt = SystemClock.elapsedRealtime()
+    private val attached = AtomicBoolean()
+    private val laidOut = AtomicBoolean()
+    private val loaded = AtomicBoolean()
+    private val overlays = AtomicBoolean()
+
+    fun created() = report("created")
+    fun attached() = once(attached, "attached")
+    fun laidOut() = once(laidOut, "first_layout")
+    fun loaded() = once(loaded, "onMapLoaded")
+    fun overlays() = once(overlays, "first_overlays")
+
+    fun failure(stage: String, error: Throwable) {
+        Log.w("GeoMindMap", "route_map ${elapsed()}ms stage=$stage error=${error.javaClass.simpleName}")
+    }
+
+    private fun once(flag: AtomicBoolean, stage: String) {
+        if (flag.compareAndSet(false, true)) report(stage)
+    }
+
+    private fun report(stage: String) {
+        Log.i("GeoMindMap", "route_map ${elapsed()}ms stage=$stage")
+    }
+
+    private fun elapsed() = SystemClock.elapsedRealtime() - startedAt
+}
+
 internal class RouteMapHost(
     val view: TextureMapView?,
     val overlays: RouteMapOverlays,
+    val trace: RouteMapTrace?,
     val failed: Boolean,
     val onFailure: () -> Unit
 )
@@ -163,9 +201,10 @@ internal fun rememberRouteMapHost(amapStatus: AmapStatus, visible: Boolean): Rou
     var opened by remember(context) { mutableStateOf(false) }
     var failed by remember(context) { mutableStateOf(false) }
     if (visible && !opened) SideEffect { opened = true }
-    val view = if (opened && !failed) rememberAmapView { failed = true } else null
+    val trace = if (opened) remember(context) { RouteMapTrace() } else null
+    val view = if (opened && !failed) rememberAmapView(trace) { failed = true } else null
     val overlays = remember(view) { RouteMapOverlays() }
-    return RouteMapHost(view, overlays, failed) { failed = true }
+    return RouteMapHost(view, overlays, trace, failed) { failed = true }
 }
 
 /** 高德路线底图。底图不可用时显示状态，路线摘要和站点由路线页展示。 */
@@ -180,9 +219,10 @@ internal fun AmapRouteMapCard(
     modifier: Modifier = Modifier
 ) {
 
+    val roadLabel = routeRoadLabel(routePlan, isRefreshingRoadNet)
     if (amapStatus != AmapStatus.READY) {
         RouteMapStatus(
-            message = amapStatus.message,
+            message = "${amapStatus.message}\n路网 · $roadLabel",
             modifier = modifier
         )
         return
@@ -191,24 +231,28 @@ internal fun AmapRouteMapCard(
     val mapView = host?.view
     if (mapView == null || !showNativeMap) {
         RouteMapStatus(
-            message = when {
+            message = (when {
                 !showNativeMap -> "正在选点，关闭选点后恢复地图。"
                 host?.failed == true -> "高德底图暂不可用，可查看下方路线摘要和站点。"
                 else -> "正在加载高德底图。"
-            },
+            }) + "\n路网 · $roadLabel",
             modifier = modifier
         )
         return
     }
 
     val overlays = host.overlays
+    val overview = overlays.overview
     LaunchedEffect(mapView, overlays.satellite) {
         runCatching {
             val aMap = checkNotNull(mapView.map)
             overlays.configure(aMap)
             val mapType = if (overlays.satellite) AMap.MAP_TYPE_SATELLITE else AMap.MAP_TYPE_NORMAL
             if (aMap.mapType != mapType) aMap.mapType = mapType
-        }.onFailure { Log.w("GeoMindMap", "Could not switch map layer", it) }
+        }.onFailure {
+            host.trace?.failure("map_layer", it)
+            host.onFailure()
+        }
     }
 
     Card(
@@ -233,11 +277,13 @@ internal fun AmapRouteMapCard(
                 update = { container ->
                     container.doOnLayout {
                         if (it.isAttachedToWindow && mapView.parent === container) {
+                            host.trace?.laidOut()
                             runCatching {
-                                overlays.render(checkNotNull(mapView.map), routePlan, currentLocation, it.width, it.height)
+                                overlays.render(checkNotNull(mapView.map), routePlan, currentLocation, it.width, it.height, overview)
+                                host.trace?.overlays()
                             }
                                 .onFailure { error ->
-                                    Log.w("GeoMindMap", "Could not render route map", error)
+                                    host.trace?.failure("overlays", error)
                                     host.onFailure()
                                 }
                         }
@@ -256,10 +302,18 @@ internal fun AmapRouteMapCard(
                     Text(if (overlays.satellite) "切换街道图" else "切换卫星图", fontSize = 12.sp)
                 }
             }
+            Surface(
+                color = Color.White.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
+            ) {
+                TextButton(onClick = { overlays.overview++ }) {
+                    Text("全览", fontSize = 12.sp)
+                }
+            }
 
             // 右上角诚实来源徽标：高德步行路网 vs 离线直线估算
             val isRoadNet = routePlan.distanceSource == RouteDistanceSource.AMAP_WALK_ROADNET
-            val hasRoadLeg = routePlan.routeLegs.any { it.isRoadNetwork && it.distanceMeters > 0 }
             Surface(
                 color = if (isRoadNet) BrandGreenSoft.copy(alpha = 0.94f) else BrandAmberSoft.copy(alpha = 0.94f),
                 shape = RoundedCornerShape(99.dp),
@@ -268,13 +322,7 @@ internal fun AmapRouteMapCard(
                     .padding(10.dp)
             ) {
                 Text(
-                    text = when {
-                        isRefreshingRoadNet -> "高德步行路网计算中..."
-                        isRoadNet -> "✓ 高德步行路网"
-                        hasRoadLeg -> "实线步行 · 虚线估算"
-                        routePlan.routeLegs.isEmpty() -> "选择路线地点"
-                        else -> "⚠ 离线直线估算"
-                    },
+                    text = roadLabel,
                     color = if (isRoadNet) BrandGreen else BrandAmber,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -283,6 +331,14 @@ internal fun AmapRouteMapCard(
             }
         }
     }
+}
+
+internal fun routeRoadLabel(plan: RoutePlanResult, refreshing: Boolean): String = when {
+    refreshing -> "高德步行路网计算中..."
+    plan.distanceSource == RouteDistanceSource.AMAP_WALK_ROADNET -> "✓ 高德步行路网"
+    plan.routeLegs.any { it.isRoadNetwork && it.distanceMeters > 0 } -> "实线步行 · 虚线估算"
+    plan.routeLegs.isEmpty() -> "选择路线地点"
+    else -> "⚠ 离线直线估算"
 }
 
 @Composable
@@ -303,6 +359,7 @@ private fun RouteMapStatus(message: String, modifier: Modifier = Modifier) {
 
 internal class RouteMapOverlays {
     var satellite by mutableStateOf(false)
+    var overview by mutableStateOf(0)
 
     private enum class Waypoint { START, STOP, DESTINATION }
     private data class MarkerKey(val waypoint: Waypoint, val id: Long = 0L)
@@ -318,6 +375,7 @@ internal class RouteMapOverlays {
     private var configured = false
     private var fittedWaypoints: Map<MarkerKey, LatLng>? = null
     private var fittedSize: Pair<Int, Int>? = null
+    private var fittedOverview = 0
 
     fun configure(map: AMap) {
         if (configured) return
@@ -331,7 +389,7 @@ internal class RouteMapOverlays {
         configured = true
     }
 
-    fun render(map: AMap, plan: RoutePlanResult, location: GeoPoint, width: Int, height: Int) {
+    fun render(map: AMap, plan: RoutePlanResult, location: GeoPoint, width: Int, height: Int, overview: Int) {
         val startKey = MarkerKey(Waypoint.START)
         val start = LatLng(plan.startPoint.latitude, plan.startPoint.longitude)
         val waypoints = linkedMapOf(startKey to start)
@@ -366,10 +424,13 @@ internal class RouteMapOverlays {
             }
         }
         syncLines(map, wantedLines)
-        if (width > 0 && height > 0 && (waypoints != fittedWaypoints || fittedSize != (width to height))) {
+        if (width > 0 && height > 0 &&
+            (waypoints != fittedWaypoints || fittedSize != (width to height) || overview != fittedOverview)
+        ) {
             fitCamera(map, waypoints.values, wantedLines.values, width, height)
             fittedWaypoints = waypoints
             fittedSize = width to height
+            fittedOverview = overview
         }
     }
 

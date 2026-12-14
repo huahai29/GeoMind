@@ -2,6 +2,7 @@ package com.geomind.app
 
 import android.database.sqlite.SQLiteConstraintException
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.geomind.app.data.GeoMindDatabase
@@ -9,6 +10,16 @@ import com.geomind.app.data.TaskWrite
 import com.geomind.app.data.TaskWriteConflict
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskRevisionEntity
+import com.geomind.app.engine.ReminderDeliveryDecision
+import com.geomind.app.engine.ReminderDeliveryGuard
+import com.geomind.app.engine.ScheduledReminderPayload
+import com.geomind.app.engine.TaskUpdateEngine
+import com.geomind.app.service.TaskReminderScheduler
+import com.geomind.app.service.NotificationCaptureStore
+import com.geomind.app.service.NotificationInbox
+import com.geomind.app.engine.ParsedProposalItem
+import com.geomind.app.engine.ProposalAction
+import com.geomind.app.engine.TaskPatch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -74,6 +85,7 @@ class TaskRevisionTransactionTest {
             assertEquals(old, db.taskDao().getById(id))
             assertTrue(db.taskRevisionDao().observeRevisionsForTask(id).first().isEmpty())
             assertNull(db.taskWriteReceiptDao().get("receipt-failure"))
+            assertTrue(db.reminderChangeDao().pendingIds().isEmpty())
         }
     }
 
@@ -119,6 +131,8 @@ class TaskRevisionTransactionTest {
                 // 还原 v1 表和索引，然后构造旧版允许的同版本重复历史。
                 sql.execSQL("DROP TABLE legacy_task_revisions")
                 sql.execSQL("DROP TABLE task_write_receipts")
+                sql.execSQL("DROP TABLE pending_reminder_changes")
+                sql.execSQL("DROP TABLE notification_inbox")
                 sql.execSQL("DROP INDEX index_task_revisions_taskId_version")
                 sql.execSQL("""INSERT INTO task_revisions (
                         taskId, version, changeSummary, oldSnapshotJson, newSnapshotJson, evidenceQuote, sourceApp, confirmedAtMillis
@@ -127,7 +141,7 @@ class TaskRevisionTransactionTest {
                 taskId
             }
             val migrated = Room.databaseBuilder(context, GeoMindDatabase::class.java, fixture)
-                .addMigrations(GeoMindDatabase.MIGRATION_1_2).build()
+                .addMigrations(GeoMindDatabase.MIGRATION_1_2, GeoMindDatabase.MIGRATION_2_3, GeoMindDatabase.MIGRATION_3_4).build()
             withDatabase(migrated) { db ->
                 assertEquals(task.copy(id = id), db.taskDao().getById(id))
                 val history = db.taskRevisionDao().observeRevisionsForTask(id).first()
@@ -141,6 +155,175 @@ class TaskRevisionTransactionTest {
             context.deleteDatabase(fixture)
         }
         Unit
+    }
+
+    @Test
+    fun retriesAfterReopenAndAppliesOnlyTheCurrentReminder() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "reminder-recovery-${UUID.randomUUID()}.db"
+        try {
+            val old = withDatabase(Room.databaseBuilder(context, GeoMindDatabase::class.java, name).build()) { db ->
+                val task = TaskEntity(title = "班会", placeKeyword = "东楼", remindAtMillis = 6000L, alarmRequestCode = 42)
+                val id = db.taskDao().insert(task)
+                val original = task.copy(id = id)
+                val move = TaskUpdateEngine.applyManualEdit(
+                    original, newPlaceKeyword = "西楼", knownPlaces = emptyList(), nowMillis = 1000
+                ).updatedTask
+                assertEquals(original.remindAtMillis, move.remindAtMillis)
+                assertTrue(db.saveTaskWithRevision(TaskWrite(id, 1, "move"), move, revision(id, 2)))
+                original
+            }
+            val platform = mutableMapOf((old.id to old.alarmRequestCode) to old)
+            withDatabase(Room.databaseBuilder(context, GeoMindDatabase::class.java, name).build()) { db ->
+                val cancel: (Int, Long) -> Unit = { code, id -> platform.remove(id to code) }
+                val schedule: (TaskEntity) -> Unit = { platform[it.id to it.alarmRequestCode] = it }
+                var failures = 0
+                db.applyPendingReminderChanges(cancel, { task ->
+                    schedule(task)
+                    throw IllegalStateException("Process interrupted after applying alarm")
+                }, { failures++ })
+                assertEquals(1, failures)
+                assertEquals(1, db.reminderChangeDao().pendingIds().size)
+                val moved = platform.values.single()
+                assertEquals("西楼", moved.placeKeyword)
+                val changed = TaskUpdateEngine.applyManualEdit(
+                    moved, newRemindAtMillis = 9000L, knownPlaces = emptyList(), nowMillis = 1500
+                ).updatedTask
+                assertTrue(db.saveTaskWithRevision(TaskWrite(old.id, 2, "reschedule"), changed, revision(old.id, 3)))
+                repeat(2) { db.applyPendingReminderChanges(cancel, schedule) { throw it } }
+                assertEquals(listOf(changed), platform.values.toList())
+                assertTrue(db.reminderChangeDao().pendingIds().isEmpty())
+                val payload = ScheduledReminderPayload(old.id, moved.version, 6000L, moved.alarmRequestCode)
+                assertTrue(ReminderDeliveryGuard.evaluate(payload, changed) is ReminderDeliveryDecision.Drop)
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+        Unit
+    }
+
+    @Test
+    fun reminderQueueFailureRollsBackTaskHistoryAndReceipt() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        withDatabase(Room.inMemoryDatabaseBuilder(context, GeoMindDatabase::class.java).build()) { db ->
+            val original = TaskEntity(title = "提醒", remindAtMillis = 6000L, alarmRequestCode = 17)
+            val id = db.taskDao().insert(original)
+            val old = original.copy(id = id)
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_reminder BEFORE INSERT ON pending_reminder_changes " +
+                    "BEGIN SELECT RAISE(ABORT, 'reminder failure'); END"
+            )
+            val changed = old.copy(version = 2, remindAtMillis = null)
+            val failure = runCatching {
+                db.saveTaskWithRevision(TaskWrite(id, 1, "queue-failure"), changed, revision(id, 2))
+            }.exceptionOrNull()
+            assertTrue(failure is SQLiteConstraintException)
+            assertEquals(old, db.taskDao().getById(id))
+            assertTrue(db.taskRevisionDao().observeRevisionsForTask(id).first().isEmpty())
+            assertNull(db.taskWriteReceiptDao().get("queue-failure"))
+            db.applyPendingReminderChanges({ _, _ -> error("Canceled old reminder") }, { error("Scheduled reminder") }) { throw it }
+        }
+    }
+
+    @Test
+    fun publicAlarmContainsOnlyGenericText() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val extras = TaskReminderScheduler.publicAlarmNotification(context).extras
+        assertEquals("知途闹钟", extras.getCharSequence(android.app.Notification.EXTRA_TITLE))
+        assertEquals("有事项提醒", extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
+        assertNull(extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT))
+    }
+
+    @Test
+    fun inboxSurvivesReopenDeduplicatesAndKeepsFailedConfirmations() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "notification-inbox-${UUID.randomUUID()}.db"
+        val item = ParsedProposalItem(
+            ProposalAction.CREATE, patch = TaskPatch(title = "实验", placeKeyword = "图书馆", deadlineMillis = 8000),
+            evidenceQuote = "raw message", maskedPreview = "masked", sourceApp = "通知",
+            sourceTimestampMillis = 5000
+        )
+        val time = 5500L
+        val key = NotificationInbox.fingerprint("com.example", item.evidenceQuote, time)
+        val entry = NotificationInbox.entry(key, "com.example", "测试来源", time, item)
+        try {
+            withDatabase(Room.databaseBuilder(context, GeoMindDatabase::class.java, name).build()) {
+                NotificationInbox.publish(it, listOf(entry), time) { true }
+            }
+            withDatabase(Room.databaseBuilder(context, GeoMindDatabase::class.java, name).build()) { db ->
+                val inbox = db.notificationInboxDao()
+                NotificationInbox.publish(db, listOf(entry), time + 1) { true }
+                val restored = requireNotNull(NotificationInbox.restore(db, inbox.pending().single()))
+                assertEquals(item.patch, restored.patch)
+                assertEquals("masked", restored.evidenceQuote)
+                assertEquals(key, restored.operationId)
+                NotificationCaptureStore.clearMetrics()
+                assertTrue(inbox.containsPending(key))
+                val attempt = runCatching {
+                    db.withTransaction {
+                        db.taskDao().insert(TaskEntity(title = "实验"))
+                        inbox.consume(key)
+                        error("transaction failure")
+                    }
+                }
+                assertTrue(attempt.isFailure)
+                assertTrue(inbox.containsPending(key))
+                assertTrue(db.taskDao().getActiveTasks().isEmpty())
+                db.withTransaction {
+                    db.taskDao().insert(TaskEntity(title = "实验"))
+                    inbox.consume(key)
+                }
+                NotificationInbox.publish(db, listOf(entry), time + 2) { true }
+                assertEquals(1, db.taskDao().getActiveTasks().size)
+                assertFalse(inbox.containsPending(key))
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+        Unit
+    }
+
+    @Test
+    fun inboxRejectsLateResultsAndKeepsOnlyNewestBoundedRows() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        withDatabase(Room.inMemoryDatabaseBuilder(context, GeoMindDatabase::class.java).build()) { db ->
+            val now = System.currentTimeMillis()
+            val item = ParsedProposalItem(
+                ProposalAction.CREATE, patch = TaskPatch(title = "测试"), evidenceQuote = "fixture",
+                sourceApp = "测试", sourceTimestampMillis = null
+            )
+            val entries = (0..200).map { index ->
+                NotificationInbox.entry("burst-$index", "com.example", "", now + index, item)
+            }
+            NotificationInbox.publish(db, entries, now + 201) { true }
+            val inbox = db.notificationInboxDao()
+            assertEquals(200, inbox.pending().size)
+            assertFalse(inbox.containsPending("burst-0"))
+            inbox.clear()
+
+            // 权限在写入中途撤回。落库后复验必须清理这批内容。
+            var checks = 0
+            NotificationInbox.publish(db, entries.take(1), now + 201) { checks++ == 0 }
+            assertTrue(inbox.pending().isEmpty())
+            NotificationInbox.publish(db, entries.takeLast(1), now + 201) { false }
+            assertTrue(inbox.pending().isEmpty())
+        }
+    }
+
+    @Test
+    fun androidAlarmIntentsStaySeparateForTheSameTimeAndRequestCode() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val task = TaskEntity(id = 31, title = "测试", remindAtMillis = 6000, alarmRequestCode = 7)
+        val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        val first = requireNotNull(TaskReminderScheduler.buildReminderPendingIntent(context, task, flags))
+        val second = requireNotNull(TaskReminderScheduler.buildReminderPendingIntent(context, task.copy(id = 32), flags))
+        try {
+            assertFalse(first == second)
+            assertEquals(first, TaskReminderScheduler.buildReminderPendingIntent(context, task.copy(version = 2), flags))
+        } finally {
+            first.cancel()
+            second.cancel()
+        }
     }
 
     private suspend fun <T> withDatabase(db: GeoMindDatabase, block: suspend (GeoMindDatabase) -> T): T =
