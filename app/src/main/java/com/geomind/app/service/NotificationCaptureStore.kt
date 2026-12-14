@@ -8,16 +8,21 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.room.withTransaction
 import com.geomind.app.data.GeoMindDatabase
 import com.geomind.app.data.entity.NotificationInboxEntry
-import com.geomind.app.engine.MonitoredAppCatalog
-import com.geomind.app.engine.NotificationWhitelistConfig
+import com.geomind.app.engine.AppGroup
 import com.geomind.app.engine.ConversationMatch
+import com.geomind.app.engine.CustomMonitoredApp
 import com.geomind.app.engine.FollowedChatApp
 import com.geomind.app.engine.FollowedConversation
+import com.geomind.app.engine.MonitoredAppCatalog
+import com.geomind.app.engine.NotificationWhitelistConfig
+import com.geomind.app.engine.cleanConversationTitle
 import com.geomind.app.engine.migrateEnabledNotificationApps
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * 残缺/被截断通知引导卡片（保留系统原通知 contentIntent，支持一键打开原群并截屏补全）
@@ -62,6 +67,10 @@ object NotificationCaptureStore {
     private const val KEY_GROUPS = "enabled_groups"
     private const val KEY_APPS = "enabled_apps"
     private const val KEY_QQ_KEYWORDS = "qq_group_keywords"
+    private const val KEY_CUSTOM_APPS = "custom_monitored_apps_json"
+    private const val KEY_APP_CONVERSATIONS = "app_conversations_json"
+    private const val KEY_OBSERVED_TITLES = "observed_dialog_titles_json"
+    private const val MAX_OBSERVED_TITLES_PER_APP = 30
 
     private val _config = MutableStateFlow(NotificationWhitelistConfig())
     val config: StateFlow<NotificationWhitelistConfig> = _config.asStateFlow()
@@ -87,6 +96,12 @@ object NotificationCaptureStore {
 
     private val _sourceMetrics = MutableStateFlow<List<NotificationSourceMetrics>>(emptyList())
     val sourceMetrics: StateFlow<List<NotificationSourceMetrics>> = _sourceMetrics.asStateFlow()
+
+    /**
+     * 本地仅记录每个 App 最近出现过的清洗后对话框标题（不存正文），供「待加入监听的对话框」列表展示
+     */
+    private val _observedDialogTitles = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+    val observedDialogTitles: StateFlow<Map<String, List<String>>> = _observedDialogTitles.asStateFlow()
 
     private val _isListenerConnected = MutableStateFlow(false)
     val isListenerConnected: StateFlow<Boolean> = _isListenerConnected.asStateFlow()
@@ -126,7 +141,7 @@ object NotificationCaptureStore {
         }
     }
 
-    @Volatile private var activeTitleReader: ((FollowedChatApp) -> List<String>)? = null
+    @Volatile private var activeTitleReader: ((Set<String>) -> List<String>)? = null
     @Volatile private var initialized = false
     private val _generation = MutableStateFlow(0L)
     val generationChanges = _generation.asStateFlow()
@@ -140,16 +155,44 @@ object NotificationCaptureStore {
     @Synchronized
     fun setListenerConnected(
         connected: Boolean,
-        titleReader: ((FollowedChatApp) -> List<String>)? = null
+        titleReader: ((Set<String>) -> List<String>)? = null
     ) {
         activeTitleReader = if (connected) titleReader else null
         if (!connected && _isListenerConnected.value) _generation.value++
         _isListenerConnected.value = connected
     }
 
-    fun currentConversationTitles(app: FollowedChatApp): List<String> {
-        if (app.appId !in config.value.enabledAppIds) return emptyList()
-        return activeTitleReader?.invoke(app).orEmpty()
+    fun currentConversationTitles(app: FollowedChatApp): List<String> =
+        currentConversationTitlesForPackages(app.packages)
+
+    fun currentConversationTitlesForPackages(packages: Set<String>): List<String> {
+        if (packages.isEmpty()) return emptyList()
+        return activeTitleReader?.invoke(packages).orEmpty()
+    }
+
+    /**
+     * 仅记录清洗后的非空对话框标题（绝不存储正文），供 Tab 3「待加入监听的对话框」一键点选
+     */
+    @Synchronized
+    fun recordObservedDialogTitle(context: Context?, appId: String, rawTitle: String?) {
+        val cleaned = cleanConversationTitle(rawTitle)
+        if (cleaned.isEmpty()) return
+        val currentMap = _observedDialogTitles.value
+        val existing = currentMap[appId].orEmpty()
+        if (existing.firstOrNull() == cleaned) return
+        val updatedList = (listOf(cleaned) + existing.filterNot { it == cleaned }).take(MAX_OBSERVED_TITLES_PER_APP)
+        val nextMap = currentMap + (appId to updatedList)
+        _observedDialogTitles.value = nextMap
+        context?.applicationContext?.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putString(KEY_OBSERVED_TITLES, serializeObservedTitles(nextMap))
+            ?.apply()
+    }
+
+    @Synchronized
+    fun mergeActiveTitlesForApp(context: Context, appId: String, packages: Set<String>) {
+        val activeTitles = currentConversationTitlesForPackages(packages)
+        activeTitles.forEach { raw -> recordObservedDialogTitle(context, appId, raw) }
     }
 
     fun ensureLoaded(context: Context) {
@@ -176,10 +219,21 @@ object NotificationCaptureStore {
                 }.toSet()
             }
             val defaultSmsPkg = runCatching { Telephony.Sms.getDefaultSmsPackage(appContext) }.getOrNull()
+            val customApps = parseCustomApps(prefs.getString(KEY_CUSTOM_APPS, null))
+            val perAppConversations = parseAppConversations(prefs.getString(KEY_APP_CONVERSATIONS, null)).toMutableMap()
+            followed.forEach { (chatApp, set) ->
+                if (set.isNotEmpty() && chatApp.appId !in perAppConversations) {
+                    perAppConversations[chatApp.appId] = set
+                }
+            }
+            _observedDialogTitles.value = parseObservedTitles(prefs.getString(KEY_OBSERVED_TITLES, null))
             _config.value = NotificationWhitelistConfig(
                 masterListenEnabled = master,
-                enabledAppIds = migrateEnabledNotificationApps(apps, groupNames),
+                enabledAppIds = migrateEnabledNotificationApps(apps, groupNames) +
+                    apps.filter { it.startsWith("custom:") },
                 followedConversations = followed,
+                appConversations = perAppConversations,
+                customApps = customApps,
                 dynamicDefaultSmsPackage = defaultSmsPkg
             )
             initialized = true
@@ -201,6 +255,8 @@ object NotificationCaptureStore {
         prefs.edit()
             .putBoolean(KEY_MASTER, updated.masterListenEnabled)
             .putStringSet(KEY_APPS, updated.enabledAppIds)
+            .putString(KEY_CUSTOM_APPS, serializeCustomApps(updated.customApps))
+            .putString(KEY_APP_CONVERSATIONS, serializeAppConversations(updated.appConversations))
             .remove(KEY_GROUPS)
             .remove(KEY_QQ_KEYWORDS)
             .also { editor ->
@@ -264,6 +320,108 @@ object NotificationCaptureStore {
         _generation.value++
         clearMetrics()
         _incompleteCards.value = emptyList()
+        _observedDialogTitles.value = emptyMap()
         previews.clear()
+    }
+
+    private fun serializeCustomApps(apps: List<CustomMonitoredApp>): String {
+        val arr = JSONArray()
+        apps.forEach { app ->
+            arr.put(
+                JSONObject().apply {
+                    put("pkg", app.packageName)
+                    put("name", app.displayName)
+                    put("group", app.group.name)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun parseCustomApps(raw: String?): List<CustomMonitoredApp> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val pkg = obj.optString("pkg").trim()
+                    val name = obj.optString("name").trim()
+                    val group = runCatching { AppGroup.valueOf(obj.optString("group")) }.getOrNull()
+                    if (pkg.isNotEmpty() && name.isNotEmpty() && group != null) {
+                        add(CustomMonitoredApp(pkg, name, group))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeAppConversations(map: Map<String, Set<FollowedConversation>>): String {
+        val root = JSONObject()
+        map.forEach { (appId, entries) ->
+            val arr = JSONArray()
+            entries.forEach { entry ->
+                arr.put(
+                    JSONObject().apply {
+                        put("name", entry.name)
+                        put("match", entry.match.name)
+                    }
+                )
+            }
+            root.put(appId, arr)
+        }
+        return root.toString()
+    }
+
+    private fun parseAppConversations(raw: String?): Map<String, Set<FollowedConversation>> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            buildMap {
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val appId = keys.next()
+                    val arr = root.optJSONArray(appId) ?: continue
+                    val set = LinkedHashSet<FollowedConversation>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val name = obj.optString("name").trim()
+                        val match = runCatching { ConversationMatch.valueOf(obj.optString("match")) }
+                            .getOrDefault(ConversationMatch.EXACT)
+                        if (name.isNotEmpty()) set.add(FollowedConversation(name, match))
+                    }
+                    put(appId, set)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun serializeObservedTitles(map: Map<String, List<String>>): String {
+        val root = JSONObject()
+        map.forEach { (appId, titles) ->
+            root.put(appId, JSONArray(titles))
+        }
+        return root.toString()
+    }
+
+    private fun parseObservedTitles(raw: String?): Map<String, List<String>> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            buildMap {
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val appId = keys.next()
+                    val arr = root.optJSONArray(appId) ?: continue
+                    val list = buildList {
+                        for (i in 0 until arr.length()) {
+                            val title = arr.optString(i).trim()
+                            if (title.isNotEmpty()) add(title)
+                        }
+                    }
+                    if (list.isNotEmpty()) put(appId, list)
+                }
+            }
+        }.getOrDefault(emptyMap())
     }
 }

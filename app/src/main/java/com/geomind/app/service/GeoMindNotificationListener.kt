@@ -119,18 +119,23 @@ class GeoMindNotificationListener : NotificationListenerService() {
         val generation = NotificationCaptureStore.generation
         val config = NotificationCaptureStore.config.value
 
-        // 第一行硬守卫：凡未勾选的 App 直接 return 丢弃（零读取、零日志、零入库、零联网）
+        // 仅记录已知/已添加 App 的清洗后对话框标题供「待加入监听」挑选（绝不读取未授权对话框正文）
+        val matchedApp = config.findAppByPackage(pkg)
+        if (config.masterListenEnabled && matchedApp != null) {
+            runCatching {
+                val rawTitle = sbn.notification?.extras?.let(::conversationTitle)
+                NotificationCaptureStore.recordObservedDialogTitle(applicationContext, matchedApp.id, rawTitle)
+            }
+        }
+
+        // 第一行硬守卫：凡未勾选的 App 直接 return 丢弃（零正文读取、零日志、零入库、零联网）
         if (!config.isPackageAllowed(pkg)) return
 
         val notification = sbn.notification ?: return
         val startNs = System.nanoTime()
         val inputs = try {
             val extras = notification.extras ?: return
-            val title = if (FollowedChatApp.forPackage(pkg) != null) {
-                conversationTitle(extras)
-            } else {
-                extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
-            }
+            val title = conversationTitle(extras)
             if (!config.allowsNotification(pkg, title)) return
             readNotificationInput(notification, pkg, title, sbn.postTime)
         } catch (e: RuntimeException) {
@@ -150,7 +155,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
         val extracted = NotificationFourFieldExtractor.extract(input, config) ?: return
         val metricsGeneration = NotificationCaptureStore.metricsGeneration
         val fingerprint = "$generation|$pkg|${extracted.title}"
-        val sourceMetricName = MonitoredAppCatalog.findByPackage(pkg, config.dynamicDefaultSmsPackage)
+        val sourceMetricName = config.findAppByPackage(pkg)
             ?.displayName?.substringBefore("（") ?: pkg
 
         when (extracted.outcome) {
@@ -287,10 +292,10 @@ class GeoMindNotificationListener : NotificationListenerService() {
         )
     }
 
-    private fun readActiveConversationTitles(app: FollowedChatApp): List<String> {
+    private fun readActiveConversationTitles(packages: Set<String>): List<String> {
         val active = runCatching { activeNotifications }.getOrNull() ?: return emptyList()
         return active.asSequence()
-            .filter { it.packageName in app.packages }
+            .filter { it.packageName in packages }
             .mapNotNull { entry -> runCatching { entry.notification.extras?.let(::conversationTitle) }.getOrNull() }
             .toList()
     }

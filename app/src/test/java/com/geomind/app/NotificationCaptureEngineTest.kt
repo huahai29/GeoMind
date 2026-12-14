@@ -4,9 +4,11 @@ import com.geomind.app.data.entity.SourceType
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.engine.ConversationMatch
+import com.geomind.app.engine.CustomMonitoredApp
 import com.geomind.app.engine.FollowedChatApp
 import com.geomind.app.engine.FollowedConversation
 import com.geomind.app.engine.availableConversationTitles
+import com.geomind.app.engine.cleanConversationTitle
 import com.geomind.app.engine.migrateEnabledNotificationApps
 import com.geomind.app.engine.AppGroup
 import com.geomind.app.engine.ExtractionOutcome
@@ -364,5 +366,85 @@ class NotificationCaptureEngineTest {
         assertEquals(AppGroup.CAMPUS_STUDY, TaskAppGroupClassifier.classify(study))
         assertEquals(AppGroup.BILL_LIFE, TaskAppGroupClassifier.classify(bill))
         assertEquals(AppGroup.MANUAL, TaskAppGroupClassifier.classify(manual))
+    }
+
+    @Test
+    fun groupMasterSwitchStaysStrictlySyncedWithChildApps() {
+        val defaultConfig = NotificationWhitelistConfig()
+        // 默认社交组全部未勾选 -> 分组总开关必须为关
+        assertFalse(defaultConfig.isGroupEnabled(AppGroup.SOCIAL_GROUP))
+        // 默认校园与学习组开启了学习通 -> 分组总开关为开
+        assertTrue(defaultConfig.isGroupEnabled(AppGroup.CAMPUS_STUDY))
+
+        // 手动关闭校园组所有子 App -> 分组总开关自动为关
+        val campusIds = defaultConfig.appsInGroup(AppGroup.CAMPUS_STUDY).map { it.id }.toSet()
+        val allCampusOff = defaultConfig.copy(enabledAppIds = defaultConfig.enabledAppIds - campusIds)
+        assertFalse(allCampusOff.isGroupEnabled(AppGroup.CAMPUS_STUDY))
+
+        // 拨开分组总开关 -> 至少开启一个首选子 App
+        val socialOn = defaultConfig.withGroupToggled(AppGroup.SOCIAL_GROUP, true)
+        assertTrue(socialOn.isGroupEnabled(AppGroup.SOCIAL_GROUP))
+        assertTrue(socialOn.enabledAppIds.any { id -> socialOn.appsInGroup(AppGroup.SOCIAL_GROUP).any { it.id == id } })
+
+        // 拨关分组总开关 -> 关闭该组所有子 App（含自定义 App）
+        val withCustom = socialOn.withCustomAppAdded(
+            CustomMonitoredApp("com.tencent.wework", "企业微信", AppGroup.SOCIAL_GROUP)
+        )
+        assertTrue(withCustom.isGroupEnabled(AppGroup.SOCIAL_GROUP))
+        val socialOff = withCustom.withGroupToggled(AppGroup.SOCIAL_GROUP, false)
+        assertFalse(socialOff.isGroupEnabled(AppGroup.SOCIAL_GROUP))
+        assertFalse(socialOff.isPackageAllowed("com.tencent.wework"))
+    }
+
+    @Test
+    fun customInstalledAppSupportsUniversalExtractionAndPerAppDialogFilter() {
+        val wework = CustomMonitoredApp("com.tencent.wework", "企业微信", AppGroup.SOCIAL_GROUP)
+        val added = NotificationWhitelistConfig().withCustomAppAdded(wework)
+        assertTrue(added.isPackageAllowed("com.tencent.wework"))
+        assertEquals(wework.id, added.findAppByPackage("com.tencent.wework")?.id)
+
+        // 未配置特定对话框时，新加入的非 QQ/微信 App 允许通用四字段提取
+        val allAllowed = NotificationFourFieldExtractor.extract(
+            FourFieldNotificationInput(
+                packageName = "com.tencent.wework",
+                title = "软件工程项目组(2条新消息)",
+                text = "明天下午3点在主楼302开评审会",
+                bigText = null
+            ),
+            added
+        )
+        assertEquals(ExtractionOutcome.COMPLETE_BODY, allAllowed?.outcome)
+        assertTrue(allAllowed?.sourceLabel?.contains("企业微信") == true)
+
+        // 配置该 App 专属监听对话框后，严格按对话框白名单过滤
+        val scoped = added.withAppConversations(
+            wework.id,
+            setOf(FollowedConversation("软件工程项目组", ConversationMatch.EXACT))
+        )
+        assertTrue(scoped.allowsNotification("com.tencent.wework", "软件工程项目组(3条新消息)"))
+        assertFalse(scoped.allowsNotification("com.tencent.wework", "闲聊水群"))
+        assertNull(
+            NotificationFourFieldExtractor.extract(
+                FourFieldNotificationInput("com.tencent.wework", "闲聊水群", "今晚去聚餐", null),
+                scoped
+            )
+        )
+
+        // 移出自定义 App 后清理配置并彻底零捕获
+        val removed = scoped.withCustomAppRemoved(wework.packageName)
+        assertFalse(removed.isPackageAllowed("com.tencent.wework"))
+        assertTrue(removed.conversationsForApp(wework.id).isEmpty())
+    }
+
+    @Test
+    fun universalTitleCleaningStripsCountsAndFiltersEmptyShells() {
+        assertEquals("24河北计算机李论", cleanConversationTitle("24河北计算机李论(3条新消息)"))
+        assertEquals("宿舍群", cleanConversationTitle("[2条] 宿舍群"))
+        assertEquals("软件班通知群", cleanConversationTitle("软件班通知群（5条新消息）[2条]"))
+        assertEquals("", cleanConversationTitle("你收到了一条新消息"))
+        assertEquals("", cleanConversationTitle("你收到1条新消息"))
+        assertEquals("", cleanConversationTitle("QQ(3条新消息)"))
+        assertEquals("", cleanConversationTitle("微信[2条]"))
+        assertEquals("", cleanConversationTitle("企业微信"))
     }
 }
