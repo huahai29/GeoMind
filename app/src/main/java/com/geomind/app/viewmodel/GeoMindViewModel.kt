@@ -68,7 +68,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -133,8 +132,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     private val _selectedDestinationId = MutableStateFlow<Long?>(null)
     val selectedDestinationId: StateFlow<Long?> = _selectedDestinationId.asStateFlow()
 
-    // 当前模拟/真实起点（默认设为“三教204”，Phase 3 接入高德北斗/GNSS 实时定位）
-    private val demoStart = GeoPoint("演示起点 · 三教附近", 34.2452, 108.9125)
+    // 厦大翔安校区的高德地图 POI（GCJ-02）。
+    private val demoStart = GeoPoint("演示起点 · 厦大翔安校区", 24.608429, 118.309669)
     private val _currentLocation = MutableStateFlow(demoStart)
     val currentLocation: StateFlow<GeoPoint> = _currentLocation.asStateFlow()
     private val routeStart = MutableStateFlow(demoStart)
@@ -444,85 +443,59 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 val (taskIds, destinationId) = selection
                 _selectedTaskIds.value = taskIds
                 _selectedDestinationId.value = destinationId
-                _toastMessage.value = "已加载校园演示数据"
+                _toastMessage.value = "已加载厦大翔安校区演示数据"
                 refreshWalkingRoadNetwork(silent = true)
             }
         }
     }
 
-    private suspend fun insertCampusDemo(): Pair<Set<Long>, Long?> {
+    private suspend fun insertCampusDemo(): Pair<Set<Long>, Long> {
+        // 校园 POI 坐标从 WGS-84 转为高德地图所用的 GCJ-02。
+        // https://www.openstreetmap.org/way/935741263
+        val library = PlaceEntity(
+            name = "德旺图书馆",
+            aliases = "德旺,图书馆,还书",
+            latitude = 24.605464,
+            longitude = 118.311413
+        )
+        // https://www.openstreetmap.org/node/13457523158
+        val kunluan = PlaceEntity(
+            name = "坤銮楼",
+            aliases = "国际中文教育学院,海外教育学院",
+            latitude = 24.606106,
+            longitude = 118.312765,
+            isCommonDestination = true
+        )
+        // https://www.openstreetmap.org/way/935730238
+        val imaging = PlaceEntity(
+            name = "分子影像大楼",
+            aliases = "分子影像楼",
+            latitude = 24.607045,
+            longitude = 118.306526
+        )
+        val libraryId = placeDao.insert(library)
+        val kunluanId = placeDao.insert(kunluan)
+        val imagingId = placeDao.insert(imaging)
 
-        val defaultPlaces = listOf(
-            PlaceEntity(name = "东区菜鸟驿站", aliases = "菜鸟,驿站,快递点", latitude = 34.2466, longitude = 108.9148, radiusMeters = 100f, closeHour = 21, isCommonDestination = false),
-            PlaceEntity(name = "图书馆", aliases = "图馆,借书,还书", latitude = 34.2474, longitude = 108.9112, radiusMeters = 120f, closeHour = 22, isCommonDestination = false),
-            PlaceEntity(name = "打印店", aliases = "图文,打印,复印", latitude = 34.2459, longitude = 108.9136, radiusMeters = 80f, closeHour = 21, isCommonDestination = false),
-            PlaceEntity(name = "三教204", aliases = "三教,教学楼", latitude = 34.2452, longitude = 108.9125, radiusMeters = 100f, closeHour = 22, isCommonDestination = true),
-            PlaceEntity(name = "实验楼B301", aliases = "实验楼,物理实验楼,B301", latitude = 34.2439, longitude = 108.9154, radiusMeters = 100f, closeHour = 22, isCommonDestination = true),
-            PlaceEntity(name = "南区操场", aliases = "操场,体育场", latitude = 34.2428, longitude = 108.9118, radiusMeters = 120f, closeHour = 22, isCommonDestination = false),
-            PlaceEntity(name = "南区宿舍", aliases = "宿舍,寝室,回寝", latitude = 34.2485, longitude = 108.9162, radiusMeters = 120f, closeHour = null, isCommonDestination = true)
-        )
-        placeDao.insertAll(defaultPlaces)
-        val savedPlaces = placeDao.getAllPlaces().associateBy { it.name }
-
-        val now = System.currentTimeMillis()
-        val tomorrow10am = Calendar.getInstance().apply {
-            add(Calendar.DAY_OF_YEAR, 1)
-            set(Calendar.HOUR_OF_DAY, 10)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-        }.timeInMillis
-
-        taskDao.insert(
+        val returnBookId = taskDao.insert(
             TaskEntity(
-                title = "大物实验课",
-                detail = "需携带纸质预习报告",
-                category = TaskCategory.CLASS_VENUE,
-                sourceType = SourceType.SHARE_OCR,
-                sourceApp = "学习通截屏",
-                sourceQuote = "周六上午10:00三教204上大物实验课，带纸质预习报告",
-                sourceTimestampMillis = now - 3600_000L * 4,
-                deadlineMillis = tomorrow10am,
-                placeId = savedPlaces["三教204"]?.id,
-                placeKeyword = "三教204"
-            )
-        )
-        val t2Id = taskDao.insert(
-            TaskEntity(
-                title = "东区菜鸟驿站取快递",
-                detail = "取件码：3-2-104",
-                category = TaskCategory.DELIVERY,
-                sourceType = SourceType.NOTIFICATION,
-                sourceApp = "短信 · 菜鸟驿站",
-                sourceQuote = "【菜鸟驿站】您的包裹已到东区菜鸟驿站，凭取件码 3-2-104 领取",
-                sourceTimestampMillis = now - 3600_000L * 2,
-                placeId = savedPlaces["东区菜鸟驿站"]?.id,
-                placeKeyword = "东区菜鸟驿站"
-            )
-        )
-        val t3Id = taskDao.insert(
-            TaskEntity(
-                title = "打印实验预习报告",
-                detail = "双面打印 4 页",
-                category = TaskCategory.STUDY,
-                sourceType = SourceType.MANUAL,
-                placeId = savedPlaces["打印店"]?.id,
-                placeKeyword = "打印店"
-            )
-        )
-        val t4Id = taskDao.insert(
-            TaskEntity(
-                title = "归还图书馆《算法导论》",
-                detail = "明晚前到期，避免产生逾期费",
+                title = "归还借阅图书",
+                detail = "演示待办",
                 category = TaskCategory.LIFE,
-                sourceType = SourceType.NOTIFICATION,
-                sourceApp = "图书馆服务通知",
-                deadlineMillis = now + 26L * 3600_000L,
-                placeId = savedPlaces["图书馆"]?.id,
-                placeKeyword = "图书馆"
+                placeId = libraryId,
+                placeKeyword = library.name
             )
         )
-
-        return setOf(t2Id, t3Id, t4Id) to savedPlaces["南区宿舍"]?.id
+        val collectMaterialsId = taskDao.insert(
+            TaskEntity(
+                title = "取课程资料",
+                detail = "演示待办",
+                category = TaskCategory.STUDY,
+                placeId = imagingId,
+                placeKeyword = imaging.name
+            )
+        )
+        return setOf(returnBookId, collectMaterialsId) to kunluanId
     }
 
     /**
@@ -1266,7 +1239,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         operationId: String,
         onConflict: (TaskEntity) -> Unit,
         onSaved: () -> Unit,
-        onFinished: () -> Unit
+        onFinished: () -> Unit,
+        selectAsDestination: Boolean = false
     ) {
         val trimmed = placeName.trim()
         if (trimmed.isEmpty() || latitude !in -90.0..90.0 || longitude !in -180.0..180.0) {
@@ -1277,7 +1251,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             taskWrites.withLock {
                 try {
                     var conflict: TaskEntity? = null
-                    val updated = db.withTransaction {
+                    val saved = db.withTransaction {
                         if (receiptDao.get(operationId) != null) return@withTransaction null
                         val current = if (targetTask != null) {
                             val task = taskDao.getById(targetTask.id)
@@ -1295,10 +1269,10 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                             longitude = longitude,
                             radiusMeters = 100f,
                             closeHour = closeHour,
-                            isCommonDestination = isCommonDestination
+                            isCommonDestination = isCommonDestination || selectAsDestination
                         )
                         val savedPlace = place.copy(id = placeDao.insert(place))
-                        if (current == null) {
+                        val updated = if (current == null) {
                             receiptDao.insert(TaskWriteReceipt(operationId, null, null))
                             null
                         } else {
@@ -1311,6 +1285,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                             writeTaskRevision(current, update, "地图选点：$trimmed", "手动修改", operationId)
                             update
                         }
+                        savedPlace.id to updated
                     }
                     if (receiptDao.get(operationId) == null) {
                         conflict?.let(onConflict)
@@ -1318,8 +1293,11 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                             else "事项已更新，已保留选点，请核对后再次保存"
                         return@withLock
                     }
+                    if (selectAsDestination && saved != null) {
+                        _selectedDestinationId.value = saved.first
+                    }
                     onSaved()
-                    updated?.let {
+                    saved?.second?.let {
                         syncTaskReminder(it)
                         _selectedTaskIds.value = _selectedTaskIds.value + it.updatedTask.id
                     }
@@ -1331,6 +1309,46 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     _toastMessage.value = "保存选点时出错，请核对地点和提醒状态"
                 } finally {
                     onFinished()
+                }
+            }
+        }
+    }
+
+    fun deleteSavedPlace(place: PlaceEntity) {
+        viewModelScope.launch {
+            taskWrites.withLock {
+                try {
+                    val unboundIds = db.withTransaction {
+                        val boundTasks = taskDao.getTasksAtPlace(place.id)
+                        val now = System.currentTimeMillis()
+                        for (task in boundTasks) {
+                            val change = TaskUpdateEngine.applyManualEdit(
+                                old = task,
+                                newPlaceKeyword = null,
+                                knownPlaces = emptyList(),
+                                nowMillis = now
+                            )
+                            val unbound = change.copy(
+                                updatedTask = change.updatedTask.copy(
+                                    detail = task.detail,
+                                    placeKeyword = task.placeKeyword?.takeIf { it.isNotBlank() } ?: place.name
+                                ),
+                                changeSummary = "删除地点，解除地点绑定"
+                            )
+                            writeTaskRevision(task, unbound, unbound.changeSummary, "管理地点")
+                        }
+                        placeDao.delete(place)
+                        boundTasks.map { it.id }.toSet()
+                    }
+                    if (_selectedDestinationId.value == place.id) _selectedDestinationId.value = null
+                    _selectedTaskIds.value -= unboundIds
+                    refreshWalkingRoadNetwork(silent = true)
+                    _toastMessage.value = "已删除「${place.name}」"
+                    if (unboundIds.isNotEmpty()) reconcileTaskReminders()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    _toastMessage.value = "管理地点时出错，请核对地点和提醒状态"
                 }
             }
         }
