@@ -92,6 +92,53 @@ jobs:
             "$fingerprint" "$signing" >> "$GITHUB_STEP_SUMMARY"
           printf 'sha1=%s\n' "$fingerprint" >> "$GITHUB_OUTPUT"
 
+      - name: Allow hardware acceleration for the Android emulator
+        if: github.event_name == 'pull_request'
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+
+      - name: Run Room regression tests on Android
+        id: room_tests
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 15
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: gradle connectedDebugAndroidTest -Pgeomind.emulatorTests=true --stacktrace
+
+      - name: Verify that the Android regression suite ran
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as XML
+
+          reports = Path("app/build/outputs/androidTest-results/connected").rglob("TEST-*.xml")
+          tests = [
+              test
+              for report in reports
+              for test in XML.parse(report).iter("testcase")
+              if test.get("classname", "").endswith(".TaskRevisionTransactionTest")
+              and test.find("skipped") is None
+          ]
+          if not tests:
+              raise SystemExit("No Room regression tests ran on Android.")
+          print(f"Executed {len(tests)} Room regression tests on Android.")
+          PY
+
+      - name: Upload Android test reports
+        if: ${{ !cancelled() && (steps.room_tests.outcome == 'success' || steps.room_tests.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: geomind-android-test-results
+          path: |
+            app/build/outputs/androidTest-results/connected/
+            app/build/reports/androidTests/connected/
+
       - name: Package APK with build information
         if: github.event_name != 'pull_request'
         id: package
