@@ -5,6 +5,7 @@ import com.geomind.app.data.entity.TaskEntity
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -71,18 +72,26 @@ class DeepSeekL2Parser(
 
         currentCoroutineContext().ensureActive()
         if (!allowRequest()) throw IOException("云解析授权已关闭")
-        val token = accessToken()
-        if (token.isBlank()) throw IOException("云解析访问令牌未配置")
-        val request = Request.Builder()
-            .url(config.endpointUrl)
-            .header("Authorization", "Bearer $token")
-            .header("Content-Type", "application/json")
-            .post(requestJson.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
+        val requestBytes = requestJson.toString().toByteArray(Charsets.UTF_8)
+        if (requestBytes.size > MAX_REQUEST_BYTES) throw IOException("云解析请求过大")
+        if (!cloudCalls.tryAcquire()) throw IOException("已有云解析正在进行")
 
-        currentCoroutineContext().ensureActive()
-        if (!allowRequest()) throw IOException("云解析授权已关闭")
-        val responseBodyText = client.newCall(request).awaitBody()
+        val responseBodyText = try {
+            val token = accessToken()
+            if (token.isBlank()) throw IOException("云解析访问令牌未配置")
+            val request = Request.Builder()
+                .url(config.endpointUrl)
+                .header("Authorization", "Bearer $token")
+                .header("Content-Type", "application/json")
+                .post(requestBytes.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            currentCoroutineContext().ensureActive()
+            if (!allowRequest()) throw IOException("云解析授权已关闭")
+            client.newCall(request).awaitBody()
+        } finally {
+            cloudCalls.release()
+        }
         currentCoroutineContext().ensureActive()
         if (!allowRequest()) throw IOException("云解析授权已关闭")
 
@@ -355,6 +364,8 @@ class DeepSeekL2Parser(
 
     companion object {
         const val ROUTE_LAYER_L2 = "L2_DEEPSEEK"
+        private val cloudCalls = Semaphore(1)
+        private const val MAX_REQUEST_BYTES = 32 * 1024
         private const val MAX_RESPONSE_BYTES = 128L * 1024
         private const val MAX_ITEMS = 12
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
