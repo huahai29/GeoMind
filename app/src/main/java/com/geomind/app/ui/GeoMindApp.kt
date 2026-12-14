@@ -89,6 +89,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -162,6 +164,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     val notificationRelay by viewModel.notificationRelay.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
     val isParsing by viewModel.isParsing.collectAsState()
+    val isOcrImportActive by viewModel.isOcrImportActive.collectAsState()
     val parsingStatusText by viewModel.parsingStatusText.collectAsState()
     val isRefreshingRoute by viewModel.isRefreshingRoute.collectAsState()
     val routeNotice by viewModel.routeNotice.collectAsState()
@@ -174,6 +177,26 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     var openPasteTab by rememberSaveable { mutableStateOf(false) }
     val savingManual by viewModel.savingManual.collectAsState()
     var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
+    var editingTaskId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val editStateHolder = rememberSaveableStateHolder()
+    val closeEdit = {
+        editingTaskId?.let(editStateHolder::removeState)
+        editingTaskId = null
+        editingTask = null
+    }
+    LaunchedEffect(editingTaskId) {
+        val id = editingTaskId ?: return@LaunchedEffect
+        viewModel.observeEditTarget(id).collect { latest ->
+            if (editingTaskId == id) {
+                if (latest == null) {
+                    closeEdit()
+                    viewModel.shareEditTargetDeleted()
+                } else {
+                    editingTask = latest
+                }
+            }
+        }
+    }
     var confirmCompleteTask by remember { mutableStateOf<TaskEntity?>(null) }
     var confirmDeleteTask by remember { mutableStateOf<TaskEntity?>(null) }
     var showPlacePickerDialog by remember { mutableStateOf(false) }
@@ -299,6 +322,11 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                         )
                     }
                 },
+                actions = {
+                    if (isOcrImportActive) {
+                        TextButton(onClick = viewModel::cancelScreenshotImport) { Text("取消识字") }
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White)
             )
         },
@@ -359,7 +387,10 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                             viewModel.toggleTaskCompleted(task)
                         }
                     },
-                    onEdit = { editingTask = it },
+                    onEdit = { task ->
+                        editingTaskId = task.id
+                        editingTask = task
+                    },
                     onDelete = { confirmDeleteTask = it },
                     onOpenImport = {
                         openPasteTab = true
@@ -532,15 +563,16 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     }
 
     // 弹窗 1.5：手动编辑事项（默认保留原状态，支持月历+滚轮自由设置/编辑/关闭闹钟）
-    editingTask?.let { target ->
-        val operationId = remember(target.id) { UUID.randomUUID().toString() }
+    editingTask?.takeIf { it.id == editingTaskId }?.let { target ->
+        editStateHolder.SaveableStateProvider(target.id) {
+        val operationId = rememberSaveable { UUID.randomUUID().toString() }
         var savingEdit by remember(target.id) { mutableStateOf(false) }
         EditTaskDialog(
             task = target,
             saving = savingEdit,
             places = places,
             formatTime = viewModel::formatTime,
-            onDismiss = { editingTask = null },
+            onDismiss = closeEdit,
             onSave = { title, detail, placeKw, explicitPlaceId, newRemindAtMillis ->
                 savingEdit = true
                 viewModel.editTask(
@@ -555,11 +587,12 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                     onConflict = { latest -> if (editingTask?.id == latest.id) editingTask = latest },
                     onSaved = {
                         requestReminderPermission(newRemindAtMillis)
-                        editingTask = null
+                        if (editingTaskId == target.id) closeEdit()
                     }
                 )
             }
         )
+        }
     }
 
     // 弹窗 2：变更 Diff 并排确认弹窗（默认不擅自设闹钟，支持按需点选闹钟时间）
@@ -1786,27 +1819,12 @@ private fun EditTaskDialog(
     onDismiss: () -> Unit,
     onSave: (String, String, String?, Long?, Long?) -> Unit
 ) {
-    var title by remember(task.id) { mutableStateOf(task.title) }
-    var detail by remember(task.id) { mutableStateOf(task.detail) }
-    var placeKeyword by remember(task.id) { mutableStateOf(task.placeKeyword.orEmpty()) }
-    var selectedPlaceId by remember(task.id) { mutableStateOf(task.placeId) }
-    var selectedRemindAtMillis by remember(task.id) { mutableStateOf(task.remindAtMillis) }
-    var showAlarmPicker by remember { mutableStateOf(false) }
-    var base by remember(task.id) { mutableStateOf(task) }
-    var conflict by remember(task.id) { mutableStateOf(false) }
-    LaunchedEffect(task) {
-        if (base != task) {
-            if (title == base.title) title = task.title
-            if (detail == base.detail) detail = task.detail
-            if (placeKeyword == base.placeKeyword.orEmpty() && selectedPlaceId == base.placeId) {
-                placeKeyword = task.placeKeyword.orEmpty()
-                selectedPlaceId = task.placeId
-            }
-            if (selectedRemindAtMillis == base.remindAtMillis) selectedRemindAtMillis = task.remindAtMillis
-            base = task
-            conflict = true
-        }
-    }
+    var draft by rememberSaveable(stateSaver = Saver(
+        save = { it.pack() }, restore = EditTaskDraft::unpack
+    )) { mutableStateOf(EditTaskDraft(task)) }
+    val (title, detail, placeKeyword, selectedPlaceId, selectedRemindAtMillis) = draft.current
+    var showAlarmPicker by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(task) { draft = draft.rebase(task) }
     val ambiguousPlace = placeKeyword != task.placeKeyword.orEmpty() && selectedPlaceId == null &&
         TaskUpdateEngine.placeCandidates(placeKeyword, places).size > 1
 
@@ -1815,20 +1833,21 @@ private fun EditTaskDialog(
         title = { Text("编辑事项（当前 v${task.version}）", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (conflict) {
+                if (draft.conflict) {
                     Text("已保留你的修改。请对照 v${task.version} 后再保存。", color = BrandAmber)
                     Text("当前版本 · ${task.title}\n地点 ${task.placeKeyword ?: "未指定"} · 闹钟 ${formatTime(task.remindAtMillis)}\n备注 ${task.detail.ifBlank { "无" }}",
                         fontSize = 12.sp)
                 }
-                OutlinedTextField(value = title, enabled = !saving, onValueChange = { title = it }, label = { Text("事项标题") }, singleLine = true,
+                OutlinedTextField(value = title, enabled = !saving,
+                        onValueChange = { draft = draft.copy(current = draft.current.copy(title = it)) }, label = { Text("事项标题") }, singleLine = true,
                         isError = title.isBlank(), supportingText = { if (title.isBlank()) Text("请填写事项标题") })
-                OutlinedTextField(value = detail, enabled = !saving, onValueChange = { detail = it }, label = { Text("备注/必带物品") })
+                OutlinedTextField(value = detail, enabled = !saving,
+                    onValueChange = { draft = draft.copy(current = draft.current.copy(detail = it)) }, label = { Text("备注/必带物品") })
                 OutlinedTextField(
                     value = placeKeyword,
                     enabled = !saving,
                     onValueChange = {
-                        placeKeyword = it
-                        selectedPlaceId = null
+                        draft = draft.copy(current = draft.current.copy(place = it, placeId = null))
                     },
                     label = { Text("地点/教室（改未建档楼会清旧绑定）") },
                     singleLine = true
@@ -1839,8 +1858,7 @@ private fun EditTaskDialog(
                             selected = selectedPlaceId == p.id,
                             enabled = !saving,
                             onClick = {
-                                selectedPlaceId = p.id
-                                placeKeyword = p.name
+                                draft = draft.copy(current = draft.current.copy(place = p.name, placeId = p.id))
                             },
                             label = { Text(placeChoiceLabel(p, places), fontSize = 11.sp) }
                         )
@@ -1852,12 +1870,12 @@ private fun EditTaskDialog(
                     remindAtMillis = selectedRemindAtMillis,
                     formatTime = formatTime,
                     onOpenPicker = { showAlarmPicker = true },
-                    onClear = { selectedRemindAtMillis = null }
+                    onClear = { draft = draft.copy(current = draft.current.copy(reminder = null)) }
                 )
             }
         },
         confirmButton = {
-            Button(enabled = !saving && title.isNotBlank() && !ambiguousPlace && base == task, onClick = {
+            Button(enabled = !saving && title.isNotBlank() && !ambiguousPlace && !draft.needsRebase(task), onClick = {
                 onSave(
                     title,
                     detail,
@@ -1887,7 +1905,7 @@ private fun EditTaskDialog(
             initialMillis = selectedRemindAtMillis,
             onDismiss = { showAlarmPicker = false },
             onConfirm = { millis ->
-                selectedRemindAtMillis = millis
+                draft = draft.copy(current = draft.current.copy(reminder = millis))
                 showAlarmPicker = false
             }
         )

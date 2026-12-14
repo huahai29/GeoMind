@@ -28,6 +28,7 @@ class HybridTaskParseRouter(
         activeTasks: List<TaskEntity>,
         knownPlaces: List<PlaceEntity>,
         cloudBody: String = rawText,
+        referenceTimestampMillis: Long? = messageTimestampMillis,
         allowCloud: () -> Boolean = { true }
     ): HybridParseResult {
         val trimmed = rawText.trim()
@@ -40,7 +41,8 @@ class HybridTaskParseRouter(
             sourceApp = sourceApp,
             messageTimestampMillis = messageTimestampMillis,
             activeTasks = activeTasks,
-            knownPlaces = knownPlaces
+            knownPlaces = knownPlaces,
+            referenceTimestampMillis = referenceTimestampMillis
         )
 
         // 简单固定格式且无多事项/无变更消歧时，直接 0ms L1 离线直出，绝不滥用大模型

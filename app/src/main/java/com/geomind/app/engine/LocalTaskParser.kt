@@ -47,6 +47,7 @@ data class ParsedProposalItem(
     val notificationTitle: String = "",
     val referenceTimestampMillis: Long? = sourceTimestampMillis,
     val operationId: String = UUID.randomUUID().toString(),
+    val importSessionId: String? = null,
     val notificationBody: String? = null
 )
 
@@ -120,12 +121,18 @@ class LocalTaskParser(
         rawText: String, sourceApp: String, messageTimestampMillis: Long?,
         activeTasks: List<TaskEntity>, knownPlaces: List<PlaceEntity>
     ): List<ParsedProposalItem> = CampusNotice.pastedGroups(rawText, messageTimestampMillis).flatMap { group ->
-        val segments = OcrChatTextProcessor.cleanAndExtract(group.text.lines())
+        val zone = java.time.ZoneId.systemDefault()
+        val date = (group.dayAnchor ?: messageTimestampMillis)?.let {
+            java.time.Instant.ofEpochMilli(it).atZone(zone).toLocalDate()
+        } ?: java.time.LocalDate.now(zone)
+        val segments = OcrChatTextProcessor.cleanAndExtract(group.text.lines(), date, zone)
         segments.flatMap { segment ->
             val exact = segment.extractedMessageTimestampMillis ?: messageTimestampMillis.takeIf {
                 group.dayAnchor == null && segment.detectedHeaderText == null
             }
-            parse(segment.cleanedText, sourceApp, exact, activeTasks, knownPlaces, exact ?: group.dayAnchor)
+            val reference = exact ?: segment.referenceTimestampMillis ?: group.dayAnchor
+            parse(segment.cleanedText, sourceApp, exact, activeTasks, knownPlaces, reference)
+                .map { it.copy(sourceType = SourceType.SHARE_TEXT) }
         }
     }.distinctProposals()
 
@@ -574,7 +581,8 @@ class LocalTaskParser(
             notificationTitle = item.notificationTitle,
             notificationBody = item.notificationBody,
             referenceTimestampMillis = item.referenceTimestampMillis,
-            operationId = item.operationId
+            operationId = item.operationId,
+            importSessionId = item.importSessionId
         )
     }
 
