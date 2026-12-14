@@ -14,6 +14,7 @@ import com.geomind.app.data.dao.TaskDao
 import com.geomind.app.data.dao.TaskRevisionDao
 import com.geomind.app.data.dao.TaskWriteReceiptDao
 import com.geomind.app.data.dao.ReminderChangeDao
+import com.geomind.app.data.dao.NotificationInboxDao
 import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.data.entity.GeoMindConverters
 import com.geomind.app.data.entity.PlaceEntity
@@ -22,6 +23,7 @@ import com.geomind.app.data.entity.TaskRevisionEntity
 import com.geomind.app.data.entity.LegacyTaskRevision
 import com.geomind.app.data.entity.TaskWriteReceipt
 import com.geomind.app.data.entity.ReminderChange
+import com.geomind.app.data.entity.NotificationInboxEntry
 
 internal data class TaskWrite(val taskId: Long, val expectedVersion: Int, val operationId: String)
 internal class TaskWriteConflict : IllegalStateException("Task version changed")
@@ -33,10 +35,11 @@ internal class TaskWriteConflict : IllegalStateException("Task version changed")
         LegacyTaskRevision::class,
         TaskWriteReceipt::class,
         ReminderChange::class,
+        NotificationInboxEntry::class,
         PlaceEntity::class,
         CaptureLogEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(GeoMindConverters::class)
@@ -47,6 +50,7 @@ abstract class GeoMindDatabase : RoomDatabase() {
     abstract fun captureLogDao(): CaptureLogDao
     abstract fun taskWriteReceiptDao(): TaskWriteReceiptDao
     abstract fun reminderChangeDao(): ReminderChangeDao
+    abstract fun notificationInboxDao(): NotificationInboxDao
 
     internal suspend fun insertTaskWithReminder(task: TaskEntity): Long = withTransaction {
         val id = taskDao().insert(task)
@@ -101,6 +105,16 @@ abstract class GeoMindDatabase : RoomDatabase() {
     }
 
     companion object {
+        internal val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE notification_inbox (
+                    id TEXT NOT NULL PRIMARY KEY, packageName TEXT NOT NULL, notificationTitle TEXT NOT NULL,
+                    receivedAt INTEGER NOT NULL, payload TEXT
+                )""")
+                db.execSQL("UPDATE capture_logs SET maskedSnippet = '', sourcePkg = '旧记录'")
+            }
+        }
+
         internal val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("""CREATE TABLE pending_reminder_changes (
@@ -148,7 +162,7 @@ abstract class GeoMindDatabase : RoomDatabase() {
                     context.applicationContext,
                     GeoMindDatabase::class.java,
                     "geomind_local.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
             }
         }
     }

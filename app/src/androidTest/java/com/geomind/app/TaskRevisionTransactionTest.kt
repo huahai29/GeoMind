@@ -2,6 +2,7 @@ package com.geomind.app
 
 import android.database.sqlite.SQLiteConstraintException
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.geomind.app.data.GeoMindDatabase
@@ -14,6 +15,11 @@ import com.geomind.app.engine.ReminderDeliveryGuard
 import com.geomind.app.engine.ScheduledReminderPayload
 import com.geomind.app.engine.TaskUpdateEngine
 import com.geomind.app.service.TaskReminderScheduler
+import com.geomind.app.service.NotificationCaptureStore
+import com.geomind.app.service.NotificationInbox
+import com.geomind.app.engine.ParsedProposalItem
+import com.geomind.app.engine.ProposalAction
+import com.geomind.app.engine.TaskPatch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -126,6 +132,7 @@ class TaskRevisionTransactionTest {
                 sql.execSQL("DROP TABLE legacy_task_revisions")
                 sql.execSQL("DROP TABLE task_write_receipts")
                 sql.execSQL("DROP TABLE pending_reminder_changes")
+                sql.execSQL("DROP TABLE notification_inbox")
                 sql.execSQL("DROP INDEX index_task_revisions_taskId_version")
                 sql.execSQL("""INSERT INTO task_revisions (
                         taskId, version, changeSummary, oldSnapshotJson, newSnapshotJson, evidenceQuote, sourceApp, confirmedAtMillis
@@ -134,7 +141,7 @@ class TaskRevisionTransactionTest {
                 taskId
             }
             val migrated = Room.databaseBuilder(context, GeoMindDatabase::class.java, fixture)
-                .addMigrations(GeoMindDatabase.MIGRATION_1_2, GeoMindDatabase.MIGRATION_2_3).build()
+                .addMigrations(GeoMindDatabase.MIGRATION_1_2, GeoMindDatabase.MIGRATION_2_3, GeoMindDatabase.MIGRATION_3_4).build()
             withDatabase(migrated) { db ->
                 assertEquals(task.copy(id = id), db.taskDao().getById(id))
                 val history = db.taskRevisionDao().observeRevisionsForTask(id).first()
@@ -225,6 +232,82 @@ class TaskRevisionTransactionTest {
         assertEquals("知途闹钟", extras.getCharSequence(android.app.Notification.EXTRA_TITLE))
         assertEquals("有事项提醒", extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
         assertNull(extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT))
+    }
+
+    @Test
+    fun inboxSurvivesReopenDeduplicatesAndKeepsFailedConfirmations() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "notification-inbox-${UUID.randomUUID()}.db"
+        val item = ParsedProposalItem(
+            ProposalAction.CREATE, patch = TaskPatch(title = "实验", placeKeyword = "图书馆", deadlineMillis = 8000),
+            evidenceQuote = "raw message", maskedPreview = "masked", sourceApp = "通知",
+            sourceTimestampMillis = 5000
+        )
+        val time = 5500L
+        val key = NotificationInbox.fingerprint("com.example", item.evidenceQuote, time)
+        val entry = NotificationInbox.entry(key, "com.example", "测试来源", time, item)
+        try {
+            withDatabase(Room.databaseBuilder(context, GeoMindDatabase::class.java, name).build()) {
+                NotificationInbox.publish(it, listOf(entry), time) { true }
+            }
+            withDatabase(Room.databaseBuilder(context, GeoMindDatabase::class.java, name).build()) { db ->
+                val inbox = db.notificationInboxDao()
+                NotificationInbox.publish(db, listOf(entry), time + 1) { true }
+                val restored = requireNotNull(NotificationInbox.restore(db, inbox.pending().single()))
+                assertEquals(item.patch, restored.patch)
+                assertEquals("masked", restored.evidenceQuote)
+                assertEquals(key, restored.operationId)
+                NotificationCaptureStore.clearMetrics()
+                assertTrue(inbox.containsPending(key))
+                val attempt = runCatching {
+                    db.withTransaction {
+                        db.taskDao().insert(TaskEntity(title = "实验"))
+                        inbox.consume(key)
+                        error("transaction failure")
+                    }
+                }
+                assertTrue(attempt.isFailure)
+                assertTrue(inbox.containsPending(key))
+                assertTrue(db.taskDao().getActiveTasks().isEmpty())
+                db.withTransaction {
+                    db.taskDao().insert(TaskEntity(title = "实验"))
+                    inbox.consume(key)
+                }
+                NotificationInbox.publish(db, listOf(entry), time + 2) { true }
+                assertEquals(1, db.taskDao().getActiveTasks().size)
+                assertFalse(inbox.containsPending(key))
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+        Unit
+    }
+
+    @Test
+    fun inboxRejectsLateResultsAndKeepsOnlyNewestBoundedRows() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        withDatabase(Room.inMemoryDatabaseBuilder(context, GeoMindDatabase::class.java).build()) { db ->
+            val now = System.currentTimeMillis()
+            val item = ParsedProposalItem(
+                ProposalAction.CREATE, patch = TaskPatch(title = "测试"), evidenceQuote = "fixture",
+                sourceApp = "测试", sourceTimestampMillis = null
+            )
+            val entries = (0..200).map { index ->
+                NotificationInbox.entry("burst-$index", "com.example", "", now + index, item)
+            }
+            NotificationInbox.publish(db, entries, now + 201) { true }
+            val inbox = db.notificationInboxDao()
+            assertEquals(200, inbox.pending().size)
+            assertFalse(inbox.containsPending("burst-0"))
+            inbox.clear()
+
+            // 权限在写入中途撤回。落库后复验必须清理这批内容。
+            var checks = 0
+            NotificationInbox.publish(db, entries.take(1), now + 201) { checks++ == 0 }
+            assertTrue(inbox.pending().isEmpty())
+            NotificationInbox.publish(db, entries.takeLast(1), now + 201) { false }
+            assertTrue(inbox.pending().isEmpty())
+        }
     }
 
     @Test
