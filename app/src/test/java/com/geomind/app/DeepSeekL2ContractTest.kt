@@ -351,10 +351,27 @@ class DeepSeekL2ContractTest {
             published = true
         }
         val request = withContext(Dispatchers.IO) { server.takeRequest(5, TimeUnit.SECONDS) }
+        val concurrentResult = router.parse(
+            "Another notice to parse", "QQ", null, emptyList(), emptyList()
+        )
+        assertTrue(concurrentResult.fallbackReason != null)
+        assertEquals(1, server.requestCount)
         parsing.cancelAndJoin()
         assertTrue(request != null)
         assertTrue(observedCall.get().isCanceled())
         assertFalse(published)
+    }
+
+    @Test
+    fun oversizedCloudRequestDoesNotReachTheNetwork() = runBlocking {
+        val parser = DeepSeekL2Parser(
+            DeepSeekConfig("test-only-key", endpointUrl = server.url("/").toString())
+        )
+        val failure = runCatching {
+            parser.parse("x".repeat(32 * 1024), "QQ", null, emptyList())
+        }.exceptionOrNull()
+        assertTrue(failure is java.io.IOException)
+        assertEquals(0, server.requestCount)
     }
 
     @Test
