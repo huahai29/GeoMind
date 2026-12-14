@@ -70,7 +70,7 @@ data class TaskEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("taskId")]
+    indices = [Index("taskId"), Index(value = ["taskId", "version"], unique = true)]
 )
 data class TaskRevisionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -82,6 +82,28 @@ data class TaskRevisionEntity(
     val evidenceQuote: String,
     val sourceApp: String,
     val confirmedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "legacy_task_revisions", foreignKeys = [
+    ForeignKey(entity = TaskEntity::class, parentColumns = ["id"], childColumns = ["taskId"], onDelete = ForeignKey.CASCADE)
+], indices = [Index("taskId")])
+data class LegacyTaskRevision(
+    @PrimaryKey val id: Long,
+    val taskId: Long,
+    val version: Int,
+    val changeSummary: String,
+    val oldSnapshotJson: String,
+    val newSnapshotJson: String,
+    val evidenceQuote: String,
+    val sourceApp: String,
+    val confirmedAtMillis: Long
+)
+
+@Entity(tableName = "task_write_receipts")
+data class TaskWriteReceipt(
+    @PrimaryKey val operationId: String,
+    val taskId: Long?,
+    val taskVersion: Int?
 )
 
 /**
