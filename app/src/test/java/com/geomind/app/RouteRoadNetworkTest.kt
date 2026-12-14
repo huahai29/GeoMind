@@ -8,9 +8,12 @@ import com.geomind.app.engine.RouteDetourEngine
 import com.geomind.app.engine.RouteDistanceSource
 import com.geomind.app.engine.WalkLegMetrics
 import com.geomind.app.engine.classifyLocationUpdate
+import com.geomind.app.service.AmapStatus
 import com.geomind.app.service.WalkMatrixResult
 import com.geomind.app.ui.routeRoadLabel
+import com.geomind.app.ui.unavailableRouteMapMessage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -145,11 +148,41 @@ class RouteRoadNetworkTest {
     }
 
     @Test
-    fun unavailableRoadNetworkLeavesAnHonestEstimate() {
+    fun networkErrorWithReadyBasemapFallsBackToEstimateWithoutHidingMap() {
         val start = GeoPoint("起点", 34.245, 108.912)
         val destination = PlaceEntity(id = 1, name = "终点", latitude = 34.246, longitude = 108.912)
-        val plan = RouteDetourEngine().planRoute(start, emptyList(), mapOf(1L to destination), destination)
-        assertEquals("⚠ 离线直线估算", routeRoadLabel(plan, refreshing = false))
-        assertTrue(WalkMatrixResult(emptyMap(), 1, setOf(1802)).failureHint().orEmpty().contains("网络异常"))
+        val failed = WalkMatrixResult(emptyMap(), 1, setOf(1802))
+        val plan = RouteDetourEngine().planRouteWithWalkMatrix(
+            start, emptyList(), mapOf(1L to destination), destination, failed.legs
+        )
+
+        val roadLabel = routeRoadLabel(plan, refreshing = false)
+        assertEquals("⚠ 离线直线估算", roadLabel)
+        assertTrue(failed.failureHint().orEmpty().contains("网络异常"))
+        assertTrue(plan.totalDistanceMeters > 0)
+        assertNull(unavailableRouteMapMessage(AmapStatus.READY, roadLabel))
+    }
+
+    @Test
+    fun readyBasemapStaysAvailableWhenNoWalkingRoadExists() {
+        val start = GeoPoint("起点", 34.245, 108.912)
+        val destination = PlaceEntity(id = 1, name = "终点", latitude = 34.246, longitude = 108.912)
+        val noRoad = WalkMatrixResult(emptyMap(), 1, setOf(3001))
+        val plan = RouteDetourEngine().planRouteWithWalkMatrix(
+            start, emptyList(), mapOf(1L to destination), destination, noRoad.legs
+        )
+
+        val roadLabel = routeRoadLabel(plan, refreshing = false)
+        assertEquals("⚠ 离线直线估算", roadLabel)
+        assertTrue(noRoad.failureHint().orEmpty().contains("无可用步行道路"))
+        assertNull(unavailableRouteMapMessage(AmapStatus.READY, roadLabel))
+    }
+
+    @Test
+    fun missingConfigurationAndFailedInitializationShowBasemapAndRoadStatuses() {
+        val roadLabel = "⚠ 离线直线估算"
+        for (status in listOf(AmapStatus.UNCONFIGURED, AmapStatus.FAILED)) {
+            assertEquals("${status.message}\n路网 · $roadLabel", unavailableRouteMapMessage(status, roadLabel))
+        }
     }
 }

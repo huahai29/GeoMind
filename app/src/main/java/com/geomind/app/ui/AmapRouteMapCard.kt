@@ -220,11 +220,9 @@ internal fun AmapRouteMapCard(
 ) {
 
     val roadLabel = routeRoadLabel(routePlan, isRefreshingRoadNet)
-    if (amapStatus != AmapStatus.READY) {
-        RouteMapStatus(
-            message = "${amapStatus.message}\n路网 · $roadLabel",
-            modifier = modifier
-        )
+    val unavailableMessage = unavailableRouteMapMessage(amapStatus, roadLabel)
+    if (unavailableMessage != null) {
+        RouteMapStatus(message = unavailableMessage, modifier = modifier)
         return
     }
 
@@ -333,6 +331,9 @@ internal fun AmapRouteMapCard(
     }
 }
 
+internal fun unavailableRouteMapMessage(status: AmapStatus, roadLabel: String): String? =
+    if (status == AmapStatus.READY) null else "${status.message}\n路网 · $roadLabel"
+
 internal fun routeRoadLabel(plan: RoutePlanResult, refreshing: Boolean): String = when {
     refreshing -> "高德步行路网计算中..."
     plan.distanceSource == RouteDistanceSource.AMAP_WALK_ROADNET -> "✓ 高德步行路网"
@@ -373,9 +374,7 @@ internal class RouteMapOverlays {
     private val markers = mutableMapOf<MarkerKey, Pair<Marker, MarkerSpec>>()
     private val lines = mutableMapOf<LegKey, Pair<Polyline, LineSpec>>()
     private var configured = false
-    private var fittedWaypoints: Map<MarkerKey, LatLng>? = null
-    private var fittedSize: Pair<Int, Int>? = null
-    private var fittedOverview = 0
+    private val cameraFit = RouteCameraFit()
 
     fun configure(map: AMap) {
         if (configured) return
@@ -424,13 +423,8 @@ internal class RouteMapOverlays {
             }
         }
         syncLines(map, wantedLines)
-        if (width > 0 && height > 0 &&
-            (waypoints != fittedWaypoints || fittedSize != (width to height) || overview != fittedOverview)
-        ) {
+        cameraFit.update(waypoints, width, height, overview) {
             fitCamera(map, waypoints.values, wantedLines.values, width, height)
-            fittedWaypoints = waypoints
-            fittedSize = width to height
-            fittedOverview = overview
         }
     }
 
