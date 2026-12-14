@@ -146,6 +146,8 @@ data class FourFieldNotificationInput(
 )
 
 private val qqMessageCount = Regex("""\d+\s*条新消息""")
+private val sensitiveVerification = Regex("""验证码|动态密码|校验码|动态口令|登录密码|支付密码""")
+private val bareCode = Regex("""^[\s\d零一二三四五六七八九]{4,12}$""")
 
 internal fun FourFieldNotificationInput.splitMessages(messagesWithTimes: List<Pair<String, Long>>): List<FourFieldNotificationInput> {
     if (messagesWithTimes.isNotEmpty()) {
@@ -156,20 +158,36 @@ internal fun FourFieldNotificationInput.splitMessages(messagesWithTimes: List<Pa
             )
         }
     }
-    val lines = textLines.map(String::trim).filter(String::isNotEmpty).distinct()
+    val lines = textLines.map(String::trim).filter(String::isNotEmpty)
     if (packageName !in MonitoredAppCatalog.QQ_PACKAGES || lines.size < 2 ||
         !qqMessageCount.containsMatchIn(listOfNotNull(title, text, bigText).joinToString(" "))
     ) return listOf(this)
-    return lines.mapIndexed { index, line ->
-        val latest = index == lines.lastIndex
-        val expandedLatest = bigText?.takeIf { latest && it.contains(line) && it.lineSequence().count() == 1 }
+    // 折叠行没有逐条消息边界，验证码与相邻数字可能属于同一条消息。
+    if (lines.any(sensitiveVerification::containsMatchIn)) {
+        return listOf(copy(text = null, bigText = null))
+    }
+    val grouped = buildList<String> {
+        for (line in lines) {
+            if (isNotEmpty() && CampusNotice.isSupplement(line)) {
+                set(lastIndex, last() + "\n" + line)
+            } else {
+                add(line)
+            }
+        }
+    }
+    return grouped.mapIndexed { index, line ->
+        val latest = index == grouped.lastIndex
+        val expandedLatest = bigText?.takeIf { latest && "\n" !in line && it.contains(line) && it.lineSequence().count() == 1 }
         copy(text = if (latest) text else null, bigText = expandedLatest, textLines = listOf(line),
-            visibleMessageCount = lines.size, isLatest = latest)
+            visibleMessageCount = grouped.size, isLatest = latest)
     }
 }
 
-internal fun FourFieldNotificationInput.parsingTimestamp(result: NotificationExtractionResult): Long? =
-    messageTimestampMillis ?: postTimeMillis.takeIf {
+internal fun FourFieldNotificationInput.trustedSendTime(): Long? =
+    messageTimestampMillis?.takeIf { it in 1..postTimeMillis }
+
+internal fun FourFieldNotificationInput.referenceTime(result: NotificationExtractionResult): Long? =
+    trustedSendTime() ?: postTimeMillis.takeIf {
         isLatest && it > 0L && packageName in MonitoredAppCatalog.QQ_PACKAGES && result.extractedFieldUsed != "EXTRA_MESSAGES"
     }
 
@@ -207,7 +225,6 @@ data class NotificationExtractionResult(
  */
 object NotificationFourFieldExtractor {
 
-    private val SENSITIVE_OTP_REGEX = Regex("""验证码|动态密码|校验码|动态口令|登录密码|支付密码""")
     private val EMPTY_SHELL_REGEX = Regex(
         """^(?:\[\d+条\]\s*)?(?:你?有?[一\d]+条新消息|收到[一\d]+条新消息|新消息提醒|\[图片\]|\[语音\]|\[视频\]|\[表情\]|\[动画表情\]|发来一条消息|请求添加你为好友)$"""
     )
@@ -274,7 +291,7 @@ object NotificationFourFieldExtractor {
         val sourceLabel = buildSourceLabel(appName, cleanTitle)
 
         // 安全护栏：天然隔离登录/支付验证码
-        if (SENSITIVE_OTP_REGEX.containsMatchIn(withTitle)) {
+        if (sensitiveVerification.containsMatchIn(withTitle) || bareCode.matches(body)) {
             return NotificationExtractionResult(
                 outcome = ExtractionOutcome.DROPPED_SENSITIVE_OTP,
                 sourceLabel = sourceLabel,

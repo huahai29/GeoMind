@@ -161,6 +161,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     val notificationRelay by viewModel.notificationRelay.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
     val isParsing by viewModel.isParsing.collectAsState()
+    val isOcrImportActive by viewModel.isOcrImportActive.collectAsState()
     val parsingStatusText by viewModel.parsingStatusText.collectAsState()
     val isRefreshingRoute by viewModel.isRefreshingRoute.collectAsState()
     val routeNotice by viewModel.routeNotice.collectAsState()
@@ -296,6 +297,11 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                             fontSize = 11.sp,
                             color = if (isParsing) BrandBlue else MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                },
+                actions = {
+                    if (isOcrImportActive) {
+                        TextButton(onClick = viewModel::cancelScreenshotImport) { Text("取消识字") }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White)
