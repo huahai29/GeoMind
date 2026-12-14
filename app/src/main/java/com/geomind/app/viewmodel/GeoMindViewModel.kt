@@ -949,7 +949,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 val selectedIds = _selectedTaskIds.value
                 val tasksToVisit = taskDao.getActiveTasks()
                     .filter { it.id in selectedIds && it.placeId in placeMap }
-                val dest = _selectedDestinationId.value?.let { placeMap[it] }
+                val destId = _selectedDestinationId.value
+                val dest = destId?.let { placeMap[it] }
                 val start = routeStart.value
 
                 if (tasksToVisit.isEmpty() && dest == null) {
@@ -972,8 +973,14 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     forceRefresh = !silent
                 )
                 if (!isActive || !amapAccess.acceptsRouteResult(requestRevision)) return@launch
+                if (selectedIds != _selectedTaskIds.value || destId != _selectedDestinationId.value ||
+                    start != routeStart.value
+                ) return@launch
                 _walkMatrix.value = fetched.legs
                 val reason = fetched.failureHint()
+                if (reason != null) {
+                    android.util.Log.w("GeoMindRoute", "route_query codes=${fetched.errorCodes.sorted()}")
+                }
                 _routeNotice.value = when {
                     fetched.requestedLegs == 0 -> "路线点坐标相同，无需步行"
                     reason != null && fetched.legs.isEmpty() -> "$reason，已显示直线估算"
@@ -986,6 +993,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
                 if (amapAccess.acceptsRouteResult(requestRevision)) {
+                    android.util.Log.w("GeoMindRoute", "route_query error=${t.javaClass.simpleName}")
                     _routeNotice.value = "路线查询异常，请重试。地图会保留可用路线并估算缺失路段"
                 }
             } finally {
@@ -1025,11 +1033,13 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 val res = amapRouteService.fetchCurrentLocation(getApplication())
                 if (!isActive || consentRevision != amapAccess.revision) return@launch
                 res.onSuccess(::applyGpsFix).onFailure { err ->
+                    android.util.Log.w("GeoMindLocation", "location_callback error=${err.javaClass.simpleName}")
                     _toastMessage.value = err.message ?: "定位失败，可先使用下方模拟位置"
                 }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
                 if (consentRevision == amapAccess.revision) {
+                    android.util.Log.w("GeoMindLocation", "location_request error=${t.javaClass.simpleName}")
                     _toastMessage.value = "定位异常(${t.javaClass.simpleName})：${t.message ?: "已保留当前位置"}"
                 }
             } finally {
