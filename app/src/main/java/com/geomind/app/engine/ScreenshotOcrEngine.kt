@@ -3,6 +3,11 @@ package com.geomind.app.engine
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.os.Build
+import java.io.FileNotFoundException
+import kotlin.math.abs
+import kotlin.math.min
 import android.net.Uri
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
@@ -94,7 +99,8 @@ object OcrChatTextProcessor {
     fun cleanAndExtract(
         rawLines: List<String>,
         referenceDate: LocalDate = LocalDate.now(),
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId = ZoneId.systemDefault(),
+        located: Boolean = false
     ): List<OcrMessageSegment> {
         val segments = mutableListOf<OcrMessageSegment>()
         val cleaned = mutableListOf<String>()
@@ -121,6 +127,11 @@ object OcrChatTextProcessor {
         rawLines.forEachIndexed { index, raw ->
             val line = raw.trim()
             if (line.isEmpty()) return@forEachIndexed
+            if (located && Regex("""\d{1,2}[:：]\d{2}""").matches(line)) {
+                // 有几何信息时，状态栏已在合并时过滤。正文中的单独时刻可能是活动时间。
+                if (cleaned.isNotEmpty()) cleaned[cleaned.lastIndex] += " " + line else cleaned.add(line)
+                return@forEachIndexed
+            }
             // 正文之间的独立时钟也可能是聊天时间条。
             if (index < 5 && header == null && cleaned.isEmpty() && STATUS_BAR_NOISE_REGEX.matches(line)) {
                 return@forEachIndexed
@@ -196,6 +207,33 @@ data class BatchOcrSummary(
  * - 100% 本地识字，原始图片绝不上传任何服务器；
  * - 支持单次最多 9 张截屏顺序识别并回调进度。
  */
+internal data class OcrRow(val text: String, val y: Int, val x: Int, val height: Int, val tile: Int)
+
+internal object OcrTiles {
+    fun slices(height: Int): List<IntRange> = buildList {
+        var start = 0
+        while (start < height) {
+            val end = min(height, start + 1920)
+            add(start until end)
+            if (end == height) break
+            start = end - 192
+        }
+    }
+
+    fun merged(rows: List<OcrRow>, width: Int): List<String> {
+        val result = mutableListOf<OcrRow>()
+        for (row in rows.sortedWith(compareBy<OcrRow> { it.y }.thenBy { it.x })) {
+            if (row.y < width * 0.066 && Regex("""\d{1,2}[:：]\d{2}""").matches(row.text.trim())) continue
+            val duplicate = result.asReversed().asSequence().takeWhile { row.y - it.y <= 120 }.any {
+                it.tile != row.tile && it.text.trim() == row.text.trim() && abs(it.x - row.x) <= 32 &&
+                    row.y - it.y < maxOf(it.height, row.height, 10)
+            }
+            if (!duplicate) result.add(row)
+        }
+        return result.map { it.text }
+    }
+}
+
 class ScreenshotOcrEngine {
 
     suspend fun recognizeBatch(
@@ -245,12 +283,26 @@ class ScreenshotOcrEngine {
                 val startNs = System.nanoTime()
                 var bitmap: Bitmap? = null
                 try {
-                    bitmap = decodeSampledBitmap(context, uri, maxSidePx = 1920)
-                    val image = InputImage.fromBitmap(bitmap ?: error("无法读取图片"), 0)
-                    val visionText = recognizer.recognizeSuspend(image)
+                    bitmap = decodeBitmap(context, uri)
+                    val rows = mutableListOf<OcrRow>()
+                    val width = if (bitmap == null) {
+                        val image = InputImage.fromFilePath(context, uri)
+                        rows.addAll(lines(recognizer.recognizeSuspend(image), 0))
+                        image.width
+                    } else {
+                        for (slice in OcrTiles.slices(bitmap.height)) {
+                            coroutineContext.ensureActive()
+                            val part = Bitmap.createBitmap(bitmap, 0, slice.first, bitmap.width, slice.last - slice.first + 1)
+                            try {
+                                rows.addAll(lines(recognizer.recognizeSuspend(InputImage.fromBitmap(part, 0)), slice.first))
+                            } finally {
+                                if (part !== bitmap) part.recycle()
+                            }
+                        }
+                        bitmap.width
+                    }
                     coroutineContext.ensureActive()
-                    val orderedLines = extractOrderedLines(visionText)
-                    val segments = OcrChatTextProcessor.cleanAndExtract(orderedLines)
+                    val segments = OcrChatTextProcessor.cleanAndExtract(OcrTiles.merged(rows, width), located = true)
                     val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
                     if (segments.isEmpty()) {
                         emptyCount++
@@ -276,7 +328,12 @@ class ScreenshotOcrEngine {
                             totalInBatch = total,
                             uriString = uri.toString(),
                             elapsedMs = elapsedMs,
-                            errorMessage = "${t.javaClass.simpleName}: ${t.message ?: "图片读取或离线识字失败"}"
+                            errorMessage = when (t) {
+                                is SecurityException -> "图片访问授权已失效，请重新分享"
+                                is FileNotFoundException -> "无法打开图片地址，请重新选择或先下载云相册原图"
+                                is java.io.IOException -> "原图暂不可读，请确认云相册图片已下载"
+                                else -> "图片解码或离线识字失败，请改用清晰的本机图片"
+                            }
                         )
                     )
                 } finally {
@@ -297,37 +354,39 @@ class ScreenshotOcrEngine {
         )
     }
 
-    /**
-     * 安全降采样解码，避免批量导入多张高清长截屏时在模拟器/中低端机触发 OOM 闪退
-     */
-    private fun decodeSampledBitmap(context: Context, uri: Uri, maxSidePx: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-        } ?: return null
-
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        var sampleSize = 1
-        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-        while (maxDim / sampleSize > maxSidePx) {
-            sampleSize *= 2
+    private fun decodeBitmap(context: Context, uri: Uri): Bitmap? {
+        val resolver = context.contentResolver
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val scale = minOf(1.0, 1440.0 / w, kotlin.math.sqrt(14_000_000.0 / w / h))
+                    decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException || error is SecurityException) throw error
+                // 内容提供方可能只支持流式读取。
+            }
         }
-
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        return context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (bounds.outWidth / sample > 1600 ||
+                bounds.outWidth.toLong() / sample * (bounds.outHeight / sample) > 14_000_000L) sample *= 2
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        } catch (_: java.io.IOException) {
+            null
         }
     }
 
-    private fun extractOrderedLines(visionText: Text): List<String> {
-        return visionText.textBlocks.flatMap { it.lines }.sortedWith(
-            compareBy<Text.Line> { it.boundingBox?.top ?: Int.MAX_VALUE }
-                .thenBy { it.boundingBox?.left ?: Int.MAX_VALUE }
-        ).map { it.text }
+    private fun lines(text: Text, offset: Int) = text.textBlocks.flatMap { it.lines }.map {
+        val box = it.boundingBox
+        OcrRow(it.text, offset + (box?.top ?: 0), box?.left ?: 0, box?.height() ?: 0, offset)
     }
 
     // ML Kit 可能在协程取消后继续读取图片，等识别完成再回收 Bitmap。
