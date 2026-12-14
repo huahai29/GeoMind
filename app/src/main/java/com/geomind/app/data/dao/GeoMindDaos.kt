@@ -13,10 +13,14 @@ import com.geomind.app.data.entity.TaskRevisionEntity
 import com.geomind.app.data.entity.TaskWriteReceipt
 import com.geomind.app.data.entity.ReminderChange
 import com.geomind.app.data.entity.NotificationInboxEntry
+import com.geomind.app.data.entity.ShareImportSession
+import com.geomind.app.data.entity.ShareImportDraft
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TaskDao {
+    @Query("SELECT * FROM tasks WHERE id = :id")
+    fun observeTask(id: Long): Flow<TaskEntity?>
     @Query("SELECT * FROM tasks ORDER BY isCompleted ASC, COALESCE(deadlineMillis, 9223372036854775807) ASC, updatedAtMillis DESC")
     fun observeAllTasks(): Flow<List<TaskEntity>>
 
@@ -106,6 +110,38 @@ interface PlaceDao {
 
     @Delete
     suspend fun delete(place: PlaceEntity)
+}
+
+@Dao
+interface ShareImportDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(session: ShareImportSession): Long
+
+    @Query("SELECT * FROM share_import_sessions WHERE processed = 0 ORDER BY createdAt, id LIMIT 1")
+    suspend fun next(): ShareImportSession?
+
+    @Query("UPDATE share_import_sessions SET processed = 1, sharedText = NULL, imageUris = NULL WHERE id = :id AND processed = 0")
+    suspend fun complete(id: String): Int
+
+    @Insert
+    suspend fun insertDrafts(drafts: List<ShareImportDraft>)
+
+    @Query("SELECT * FROM share_import_drafts ORDER BY rowid")
+    fun observeDrafts(): Flow<List<ShareImportDraft>>
+
+    @Query("SELECT * FROM share_import_drafts ORDER BY rowid")
+    suspend fun drafts(): List<ShareImportDraft>
+
+    @Query("DELETE FROM share_import_drafts WHERE id = :id")
+    suspend fun consume(id: String): Int
+
+    @Query("DELETE FROM share_import_sessions")
+    suspend fun clear()
+
+    @Query("""DELETE FROM share_import_sessions WHERE processed = 1
+        AND id NOT IN (SELECT sessionId FROM share_import_drafts)
+        AND id NOT IN (SELECT id FROM share_import_sessions WHERE processed = 1 ORDER BY createdAt DESC, id DESC LIMIT 200)""")
+    suspend fun trimCompleted()
 }
 
 @Dao

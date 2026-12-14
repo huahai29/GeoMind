@@ -15,6 +15,7 @@ import com.geomind.app.data.dao.TaskRevisionDao
 import com.geomind.app.data.dao.TaskWriteReceiptDao
 import com.geomind.app.data.dao.ReminderChangeDao
 import com.geomind.app.data.dao.NotificationInboxDao
+import com.geomind.app.data.dao.ShareImportDao
 import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.data.entity.GeoMindConverters
 import com.geomind.app.data.entity.PlaceEntity
@@ -24,6 +25,8 @@ import com.geomind.app.data.entity.LegacyTaskRevision
 import com.geomind.app.data.entity.TaskWriteReceipt
 import com.geomind.app.data.entity.ReminderChange
 import com.geomind.app.data.entity.NotificationInboxEntry
+import com.geomind.app.data.entity.ShareImportSession
+import com.geomind.app.data.entity.ShareImportDraft
 
 internal data class TaskWrite(val taskId: Long, val expectedVersion: Int, val operationId: String)
 internal class TaskWriteConflict : IllegalStateException("Task version changed")
@@ -36,10 +39,12 @@ internal class TaskWriteConflict : IllegalStateException("Task version changed")
         TaskWriteReceipt::class,
         ReminderChange::class,
         NotificationInboxEntry::class,
+        ShareImportSession::class,
+        ShareImportDraft::class,
         PlaceEntity::class,
         CaptureLogEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(GeoMindConverters::class)
@@ -51,6 +56,7 @@ abstract class GeoMindDatabase : RoomDatabase() {
     abstract fun taskWriteReceiptDao(): TaskWriteReceiptDao
     abstract fun reminderChangeDao(): ReminderChangeDao
     abstract fun notificationInboxDao(): NotificationInboxDao
+    abstract fun shareImportDao(): ShareImportDao
 
     internal suspend fun insertTaskWithReminder(task: TaskEntity): Long = withTransaction {
         val id = taskDao().insert(task)
@@ -105,6 +111,20 @@ abstract class GeoMindDatabase : RoomDatabase() {
     }
 
     companion object {
+        internal val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE share_import_sessions (
+                    id TEXT NOT NULL PRIMARY KEY, source TEXT NOT NULL, sharedText TEXT, imageUris TEXT,
+                    createdAt INTEGER NOT NULL, processed INTEGER NOT NULL
+                )""")
+                db.execSQL("""CREATE TABLE share_import_drafts (
+                    id TEXT NOT NULL PRIMARY KEY, sessionId TEXT NOT NULL, payload TEXT NOT NULL,
+                    FOREIGN KEY(sessionId) REFERENCES share_import_sessions(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                )""")
+                db.execSQL("CREATE INDEX index_share_import_drafts_sessionId ON share_import_drafts(sessionId)")
+            }
+        }
+
         internal val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("""CREATE TABLE notification_inbox (
@@ -162,7 +182,7 @@ abstract class GeoMindDatabase : RoomDatabase() {
                     context.applicationContext,
                     GeoMindDatabase::class.java,
                     "geomind_local.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { INSTANCE = it }
             }
         }
     }

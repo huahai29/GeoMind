@@ -27,6 +27,7 @@ import androidx.core.content.IntentCompat
 import com.geomind.app.ui.GeoMindApp
 import com.geomind.app.ui.theme.GeoMindTheme
 import com.geomind.app.viewmodel.GeoMindViewModel
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
 
@@ -35,7 +36,7 @@ class MainActivity : ComponentActivity() {
     private var needsUnlock by mutableStateOf(false)
     private var authSignal: CancellationSignal? = null
     private var afterAuth: (() -> Unit)? = null
-    private var waitingShare: Intent? = null
+    private var lastShareId: String? = null
     private val verifyPin = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         finishAuth(it.resultCode == RESULT_OK)
     }
@@ -45,7 +46,9 @@ class MainActivity : ComponentActivity() {
         lockEnabled = PrivacySettings.locked(this)
         needsUnlock = lockEnabled
         if (lockEnabled) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        if (savedInstanceState == null || savedInstanceState.getBoolean("waitingShare")) receiveShare(intent)
+        lastShareId = savedInstanceState?.getString("lastShareId")
+        if (savedInstanceState == null || lastShareId != null) receiveShare(intent, lastShareId)
+        if (!needsUnlock) viewModel.resumeShares() else viewModel.pauseShares()
 
         setContent {
             GeoMindTheme {
@@ -64,9 +67,7 @@ class MainActivity : ComponentActivity() {
                             Button(onClick = {
                                 authenticate {
                                     needsUnlock = false
-                                    val pending = waitingShare
-                                    waitingShare = null
-                                    handleIncomingShare(pending)
+                                    viewModel.resumeShares()
                                 }
                             }) { Text("解锁知途") }
                         }
@@ -86,13 +87,15 @@ class MainActivity : ComponentActivity() {
         receiveShare(intent)
     }
 
-    private fun receiveShare(incoming: Intent?) {
+    private fun receiveShare(incoming: Intent?, previousId: String? = null) {
         if (incoming?.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) return
-        if (needsUnlock) waitingShare = incoming else handleIncomingShare(incoming)
+        val sessionId = previousId ?: UUID.randomUUID().toString()
+        lastShareId = sessionId
+        handleIncomingShare(incoming, sessionId)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putBoolean("waitingShare", waitingShare != null)
+        outState.putString("lastShareId", lastShareId)
         super.onSaveInstanceState(outState)
     }
 
@@ -104,13 +107,21 @@ class MainActivity : ComponentActivity() {
         if (enabled != lockEnabled) {
             lockEnabled = enabled
             needsUnlock = enabled
-            if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (enabled) {
+                viewModel.pauseShares()
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                viewModel.resumeShares()
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
         }
     }
 
     override fun onStop() {
-        if (lockEnabled && !isChangingConfigurations) needsUnlock = true
+        if (lockEnabled && !isChangingConfigurations) {
+            needsUnlock = true
+            viewModel.pauseShares()
+        }
         super.onStop()
     }
 
@@ -125,6 +136,7 @@ class MainActivity : ComponentActivity() {
             PrivacySettings.setLock(this, enabled)
             lockEnabled = enabled
             needsUnlock = false
+            viewModel.resumeShares()
             if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
@@ -179,16 +191,16 @@ class MainActivity : ComponentActivity() {
     /**
      * 支持从 QQ / 微信 / 短信 / 系统相册直接「分享文本或最多 9 张截屏图片到知途」
      */
-    private fun handleIncomingShare(intent: Intent?) {
+    private fun handleIncomingShare(intent: Intent?, sessionId: String) {
         if (intent == null) return
         try {
-            handleShareIntent(intent)
+            handleShareIntent(intent, sessionId)
         } catch (_: BadParcelableException) {
             Toast.makeText(this, "无法读取分享内容，请从来源应用重新分享。", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun handleShareIntent(intent: Intent) {
+    private fun handleShareIntent(intent: Intent, sessionId: String) {
         val action = intent.action ?: return
         val mime = intent.type.orEmpty()
 
@@ -196,20 +208,14 @@ class MainActivity : ComponentActivity() {
             action == Intent.ACTION_SEND && mime == "text/plain" -> {
                 val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
                 if (!sharedText.isNullOrBlank()) {
-                    viewModel.analyzeIncomingText(
-                        rawText = sharedText,
-                        sourceApp = "系统分享文本"
-                    )
+                    viewModel.acceptShare(sessionId, sharedText, emptyList(), authorized = !needsUnlock)
                 }
             }
 
             action == Intent.ACTION_SEND && mime.startsWith("image/") -> {
                 val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                 if (uri != null) {
-                    viewModel.analyzeScreenshotUris(
-                        uris = listOf(uri),
-                        sourcePrefix = "系统分享截屏"
-                    )
+                    viewModel.acceptShare(sessionId, null, listOf(uri), authorized = !needsUnlock)
                 }
             }
 
@@ -217,10 +223,7 @@ class MainActivity : ComponentActivity() {
                 val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Parcelable::class.java)
                     ?.filterIsInstance<Uri>()
                 if (!uris.isNullOrEmpty()) {
-                    viewModel.analyzeScreenshotUris(
-                        uris = uris,
-                        sourcePrefix = "系统批量分享截屏"
-                    )
+                    viewModel.acceptShare(sessionId, null, uris, authorized = !needsUnlock)
                 }
             }
         }

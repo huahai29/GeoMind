@@ -35,7 +35,9 @@ internal object NotificationInbox {
 
     fun entry(
         id: String, packageName: String, title: String, receivedAt: Long, proposal: ParsedProposalItem
-    ): NotificationInboxEntry {
+    ): NotificationInboxEntry = NotificationInboxEntry(id, packageName, title, receivedAt, encode(proposal))
+
+    internal fun encode(proposal: ParsedProposalItem, keepEvidence: Boolean = false): String {
         val patch = proposal.patch
         val payload = JSONObject().apply {
             put("action", proposal.action.name)
@@ -52,14 +54,25 @@ internal object NotificationInbox {
             put("sentAt", proposal.sourceTimestampMillis)
             put("referenceAt", proposal.referenceTimestampMillis)
             put("masked", proposal.maskedPreview)
+            if (keepEvidence) put("evidence", proposal.evidenceQuote)
+            if (keepEvidence) put("summary", proposal.changeSummary)
+            put("type", proposal.sourceType.name)
             put("layer", proposal.routeLayer)
             put("timeUncertain", proposal.timeUncertain)
         }
-        return NotificationInboxEntry(id, packageName, title, receivedAt, payload.toString())
+        return payload.toString()
     }
 
     suspend fun restore(db: GeoMindDatabase, entry: NotificationInboxEntry): ParsedProposalItem? {
         val raw = entry.payload ?: return null
+        return decode(db, entry.id, raw).copy(
+            sourceType = SourceType.NOTIFICATION,
+            notificationPackage = entry.packageName,
+            notificationTitle = entry.notificationTitle
+        )
+    }
+
+    internal suspend fun decode(db: GeoMindDatabase, id: String, raw: String): ParsedProposalItem {
         val item = JSONObject(raw)
         val target = item.longOrNull("targetId")?.let { db.taskDao().getById(it) }
         val expectedVersion = item.optInt("targetVersion", target?.version ?: 1)
@@ -76,17 +89,16 @@ internal object NotificationInbox {
                 placeKeyword = item.stringOrNull("place")
             ),
             timeUncertain = item.optBoolean("timeUncertain"),
-            evidenceQuote = item.getString("masked"),
+            changeSummary = item.stringOrNull("summary"),
+            evidenceQuote = item.stringOrNull("evidence") ?: item.getString("masked"),
             maskedPreview = item.getString("masked"),
             sourceApp = item.getString("source"),
             sourceTimestampMillis = item.longOrNull("sentAt"),
             referenceTimestampMillis = item.longOrNull("referenceAt"),
             routeLayer = item.getString("layer"),
-            sourceType = SourceType.NOTIFICATION,
+            sourceType = item.stringOrNull("type")?.let(SourceType::valueOf) ?: SourceType.SHARE_OCR,
             candidates = (0 until candidates.length()).mapNotNull { db.taskDao().getById(candidates.getLong(it)) },
-            notificationPackage = entry.packageName,
-            notificationTitle = entry.notificationTitle,
-            operationId = entry.id
+            operationId = id
         )
     }
 
