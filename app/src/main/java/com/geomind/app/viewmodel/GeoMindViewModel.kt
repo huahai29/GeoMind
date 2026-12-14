@@ -6,6 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.geomind.app.GeoMindApplication
+import com.geomind.app.data.TaskWrite
+import com.geomind.app.data.entity.TaskWriteReceipt
 import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.SourceType
@@ -60,6 +62,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 data class PrivacyToggleState(
     val masterListenEnabled: Boolean = true,
@@ -76,6 +79,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     private val revisionDao = db.taskRevisionDao()
     private val placeDao = db.placeDao()
     private val logDao = db.captureLogDao()
+    private val receiptDao = db.taskWriteReceiptDao()
 
     private val masker = PrivacyMasker()
     private val localParser = LocalTaskParser(masker)
@@ -463,18 +467,37 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         newPlaceKeyword: String?,
         explicitPlaceId: Long?,
         newRemindAtMillis: Long?,
+        operationId: String,
+        onConflict: (TaskEntity) -> Unit,
+        onFinished: () -> Unit,
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
             taskWrites.withLock {
                 try {
-                    if (newRemindAtMillis != null && newRemindAtMillis <= System.currentTimeMillis()) {
+                    if (newRemindAtMillis != task.remindAtMillis &&
+                        newRemindAtMillis != null && newRemindAtMillis <= System.currentTimeMillis()) {
                         _toastMessage.value = "闹钟已过期，请重新选择或关闭闹钟"
                         return@withLock
                     }
+                    var conflict: TaskEntity? = null
                     val result = db.withTransaction {
+                        if (receiptDao.get(operationId) != null) return@withTransaction null
                         val latest = taskDao.getById(task.id) ?: return@withTransaction null
-                        if (latest != task) return@withTransaction null
+                        if (latest != task) {
+                            conflict = latest
+                            return@withTransaction null
+                        }
+                        val allPlaces = placeDao.getAllPlaces()
+                        if (explicitPlaceId != null && allPlaces.none { it.id == explicitPlaceId }) {
+                            _toastMessage.value = "所选地点已删除，请重新选择"
+                            return@withTransaction null
+                        }
+                        if (newPlaceKeyword != latest.placeKeyword && explicitPlaceId == null &&
+                            TaskUpdateEngine.placeCandidates(newPlaceKeyword, allPlaces).size > 1) {
+                            _toastMessage.value = "有多个同名地点，请选择具体地点"
+                            return@withTransaction null
+                        }
                         val update = TaskUpdateEngine.applyManualEdit(
                             old = latest,
                             newTitle = newTitle,
@@ -482,14 +505,20 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                             newPlaceKeyword = newPlaceKeyword,
                             explicitPlaceId = explicitPlaceId,
                             newRemindAtMillis = newRemindAtMillis,
-                            knownPlaces = placeDao.getAllPlaces(),
+                            knownPlaces = allPlaces,
                             nowMillis = System.currentTimeMillis()
                         )
-                        writeTaskRevision(latest, update, "手动编辑：${update.changeSummary}", "手动修改")
+                        writeTaskRevision(latest, update, "手动编辑：${update.changeSummary}", "手动修改", operationId)
                         update
                     }
                     if (result == null) {
-                        _toastMessage.value = "事项已变更或删除，请核对最新事项后再保存"
+                        if (receiptDao.get(operationId) != null) onSaved()
+                        else if (conflict != null) {
+                            onConflict(requireNotNull(conflict))
+                            _toastMessage.value = "已保留草稿，请核对最新版本后再保存"
+                        } else if (taskDao.getById(task.id) == null) {
+                            _toastMessage.value = "事项已删除，草稿尚未写入"
+                        }
                         return@withLock
                     }
                     onSaved()
@@ -500,6 +529,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     throw e
                 } catch (e: Exception) {
                     _toastMessage.value = "编辑事项时出错，请核对事项与提醒状态"
+                } finally {
+                    onFinished()
                 }
             }
         }
@@ -694,13 +725,17 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         proposal: ParsedProposalItem,
         chosenRemindAtMillis: Long? = null,
         hasExplicitRemindChoice: Boolean = false,
+        selectedPlaceId: Long? = null,
         onSaved: (Long?) -> Unit
     ) {
         viewModelScope.launch {
             if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== proposal) return@launch
             _isConfirming.value = true
             try {
-                val saved = taskWrites.withLock { saveProposal(proposal, chosenRemindAtMillis, hasExplicitRemindChoice) }
+                val saved = taskWrites.withLock {
+                    if (_pendingProposals.value.firstOrNull() !== proposal) return@withLock null
+                    saveProposal(proposal, chosenRemindAtMillis, hasExplicitRemindChoice, selectedPlaceId)
+                }
                 if (saved != null) onSaved(saved.remindAtMillis)
             } catch (e: CancellationException) {
                 throw e
@@ -715,16 +750,26 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun saveProposal(
         proposal: ParsedProposalItem,
         chosenRemindAtMillis: Long?,
-        hasExplicitRemindChoice: Boolean
+        hasExplicitRemindChoice: Boolean,
+        selectedPlaceId: Long?
     ): TaskEntity? {
         var newTask: TaskEntity? = null
         var update: TaskUpdateResult? = null
         var replacement: ParsedProposalItem? = null
+        var needsPlaceSelection = false
         if (chosenRemindAtMillis != null && chosenRemindAtMillis <= System.currentTimeMillis()) {
             _toastMessage.value = "闹钟已过期，请重新选择或关闭闹钟"
             return null
         }
         val message = db.withTransaction {
+            if (receiptDao.get(proposal.operationId) != null) return@withTransaction "该提议已经确认"
+            val allPlaces = placeDao.getAllPlaces()
+            val candidates = TaskUpdateEngine.placeCandidates(proposal.patch.placeKeyword, allPlaces)
+            val selectedPlace = candidates.firstOrNull { it.id == selectedPlaceId }
+            if ((candidates.size > 1 || selectedPlaceId != null) && selectedPlace == null) {
+                needsPlaceSelection = true
+                return@withTransaction "地点已变化或有多个同名地点，请重新选择"
+            }
             val now = System.currentTimeMillis()
             val text = when (proposal.action) {
                 ProposalAction.CREATE -> {
@@ -737,7 +782,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                             replacement = checked
                             return@withTransaction "清单中已有对应事项，请核对提议"
                         }
-                        newTask = insertProposedTask(proposal, chosenRemindAtMillis, now)
+                        newTask = insertProposedTask(proposal, chosenRemindAtMillis, now, selectedPlace ?: candidates.singleOrNull())
                         "已确认新建：${newTask?.title}"
                     }
                 }
@@ -759,12 +804,13 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                             val result = TaskUpdateEngine.applyProposalUpdate(
                                 old = latest,
                                 proposal = proposal,
-                                knownPlaces = placeDao.getAllPlaces(),
+                                knownPlaces = allPlaces,
                                 nowMillis = now,
                                 overrideRemindAtMillis = chosenRemindAtMillis,
-                                useOverrideRemindAt = hasExplicitRemindChoice
+                                useOverrideRemindAt = hasExplicitRemindChoice,
+                                selectedPlace = selectedPlace
                             )
-                            writeTaskRevision(latest, result, proposal.evidenceQuote, proposal.sourceApp)
+                            writeTaskRevision(latest, result, proposal.evidenceQuote, proposal.sourceApp, proposal.operationId)
                             update = result
                             if (proposal.action == ProposalAction.CANCEL) "已取消事项和提醒" else "已更新至 v${result.updatedTask.version}"
                         }
@@ -782,9 +828,16 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     userAction = UserFeedbackAction.ACCEPTED
                 )
             )
+            if (update == null) {
+                receiptDao.insert(TaskWriteReceipt(proposal.operationId, newTask?.id, newTask?.version))
+            }
             text
         }
 
+        if (needsPlaceSelection) {
+            _toastMessage.value = message
+            return null
+        }
         // 先消费已提交的提议，避免调度出错后重试时重复写入。
         _pendingProposals.value = _pendingProposals.value.flatMap {
             if (it === proposal) listOfNotNull(replacement) else listOf(it)
@@ -797,8 +850,9 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         return update?.updatedTask ?: newTask
     }
 
-    private suspend fun insertProposedTask(proposal: ParsedProposalItem, chosenRemindAtMillis: Long?, now: Long): TaskEntity {
-        val place = TaskUpdateEngine.matchKnownPlace(proposal.patch.placeKeyword, placeDao.getAllPlaces())
+    private suspend fun insertProposedTask(
+        proposal: ParsedProposalItem, chosenRemindAtMillis: Long?, now: Long, place: PlaceEntity?
+    ): TaskEntity {
         val task = TaskEntity(
             title = proposal.patch.title ?: "未命名事务",
             detail = TaskUpdateEngine.mergeDetail("", proposal.patch.detailReplace, proposal.patch.detailAppend),
@@ -816,9 +870,13 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         return task.copy(id = taskDao.insert(task))
     }
 
-    private suspend fun writeTaskRevision(old: TaskEntity, result: TaskUpdateResult, evidence: String, source: String) {
+    private suspend fun writeTaskRevision(
+        old: TaskEntity, result: TaskUpdateResult, evidence: String, source: String,
+        operationId: String = UUID.randomUUID().toString()
+    ) {
         val updated = result.updatedTask
         db.saveTaskWithRevision(
+            TaskWrite(old.id, old.version, operationId),
             updated,
             TaskRevisionEntity(
                 taskId = updated.id,
@@ -879,6 +937,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             if (!silent) _toastMessage.value = amapStatus.value.message
             return
         }
+        val requestRevision = amapAccess.beginRouteRequest() ?: return
         if (!silent) routeStart.value = _currentLocation.value
         roadNetworkRefresh?.cancel()
         roadNetworkRefresh = viewModelScope.launch {
@@ -905,6 +964,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     routeEngine.planRouteWithWalkMatrix(start, tasksToVisit, placeMap, dest, previousLegs)
                 }
 
+                if (!amapAccess.acceptsRouteResult(requestRevision)) return@launch
                 val fetched = amapRouteService.fetchWalkMatrixForPlan(
                     context = getApplication(),
                     start = start,
@@ -912,7 +972,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     destination = dest,
                     forceRefresh = !silent
                 )
-                if (!isActive || amapStatus.value != AmapStatus.READY) return@launch
+                if (!isActive || !amapAccess.acceptsRouteResult(requestRevision)) return@launch
                 if (selectedIds != _selectedTaskIds.value || destId != _selectedDestinationId.value ||
                     start != routeStart.value
                 ) return@launch
@@ -932,8 +992,10 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
-                android.util.Log.w("GeoMindRoute", "route_query error=${t.javaClass.simpleName}")
-                _routeNotice.value = "路线查询异常，请重试。地图会保留可用路线并估算缺失路段"
+                if (amapAccess.acceptsRouteResult(requestRevision)) {
+                    android.util.Log.w("GeoMindRoute", "route_query error=${t.javaClass.simpleName}")
+                    _routeNotice.value = "路线查询异常，请重试。地图会保留可用路线并估算缺失路段"
+                }
             } finally {
                 if (isActive) _isRefreshingRoute.value = false
             }
@@ -964,19 +1026,22 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
      */
     fun refreshCurrentGpsLocation() {
         locationRefresh?.cancel()
+        val consentRevision = amapAccess.revision
         locationRefresh = viewModelScope.launch {
             _isLocating.value = true
             try {
                 val res = amapRouteService.fetchCurrentLocation(getApplication())
-                if (!isActive) return@launch
+                if (!isActive || consentRevision != amapAccess.revision) return@launch
                 res.onSuccess(::applyGpsFix).onFailure { err ->
                     android.util.Log.w("GeoMindLocation", "location_callback error=${err.javaClass.simpleName}")
                     _toastMessage.value = err.message ?: "定位失败，可先使用下方模拟位置"
                 }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
-                android.util.Log.w("GeoMindLocation", "location_request error=${t.javaClass.simpleName}")
-                _toastMessage.value = "定位异常(${t.javaClass.simpleName})：${t.message ?: "已保留当前位置"}"
+                if (consentRevision == amapAccess.revision) {
+                    android.util.Log.w("GeoMindLocation", "location_request error=${t.javaClass.simpleName}")
+                    _toastMessage.value = "定位异常(${t.javaClass.simpleName})：${t.message ?: "已保留当前位置"}"
+                }
             } finally {
                 if (isActive) _isLocating.value = false
             }
@@ -1008,54 +1073,76 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         latitude: Double,
         longitude: Double,
         closeHour: Int?,
-        isCommonDestination: Boolean
+        isCommonDestination: Boolean,
+        operationId: String,
+        onConflict: (TaskEntity) -> Unit,
+        onSaved: () -> Unit,
+        onFinished: () -> Unit
     ) {
         val trimmed = placeName.trim()
-        if (trimmed.isEmpty() || latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return
+        if (trimmed.isEmpty() || latitude !in -90.0..90.0 || longitude !in -180.0..180.0) {
+            onFinished()
+            return
+        }
         viewModelScope.launch {
             taskWrites.withLock {
-                val updates = db.withTransaction {
-                    val current = if (targetTask != null) {
-                        val task = taskDao.getById(targetTask.id)
-                        if (task == null || task != targetTask || task.isCompleted) return@withTransaction null
-                        task
-                    } else null
-                    val place = PlaceEntity(
-                        name = trimmed,
-                        aliases = trimmed,
-                        latitude = latitude,
-                        longitude = longitude,
-                        radiusMeters = 100f,
-                        closeHour = closeHour,
-                        isCommonDestination = isCommonDestination
-                    )
-                    val savedPlace = place.copy(id = placeDao.insert(place))
-                    if (current == null) return@withTransaction emptyList()
-                    val related = taskDao.getActiveTasks().filter {
-                        it.id != current.id && it.placeId == null && current.placeKeyword != null &&
-                            it.placeKeyword == current.placeKeyword
-                    }
-                    (listOf(current) + related).map { task ->
-                        val update = TaskUpdateEngine.applyManualEdit(
-                            old = task,
-                            explicitPlaceId = savedPlace.id,
-                            knownPlaces = listOf(savedPlace),
-                            nowMillis = System.currentTimeMillis()
+                try {
+                    var conflict: TaskEntity? = null
+                    val updated = db.withTransaction {
+                        if (receiptDao.get(operationId) != null) return@withTransaction null
+                        val current = if (targetTask != null) {
+                            val task = taskDao.getById(targetTask.id)
+                            if (task == null || task.isCompleted) return@withTransaction null
+                            if (task != targetTask) {
+                                conflict = task
+                                return@withTransaction null
+                            }
+                            task
+                        } else null
+                        val place = PlaceEntity(
+                            name = trimmed,
+                            aliases = trimmed,
+                            latitude = latitude,
+                            longitude = longitude,
+                            radiusMeters = 100f,
+                            closeHour = closeHour,
+                            isCommonDestination = isCommonDestination
                         )
-                        writeTaskRevision(task, update, "地图选点：$trimmed", "手动修改")
-                        update
+                        val savedPlace = place.copy(id = placeDao.insert(place))
+                        if (current == null) {
+                            receiptDao.insert(TaskWriteReceipt(operationId, null, null))
+                            null
+                        } else {
+                            val update = TaskUpdateEngine.applyManualEdit(
+                                old = current,
+                                explicitPlaceId = savedPlace.id,
+                                knownPlaces = listOf(savedPlace),
+                                nowMillis = System.currentTimeMillis()
+                            )
+                            writeTaskRevision(current, update, "地图选点：$trimmed", "手动修改", operationId)
+                            update
+                        }
                     }
+                    if (receiptDao.get(operationId) == null) {
+                        conflict?.let(onConflict)
+                        _toastMessage.value = if (conflict == null) "目标事项已删除或完成"
+                            else "事项已更新，已保留选点，请核对后再次保存"
+                        return@withLock
+                    }
+                    onSaved()
+                    updated?.let {
+                        syncTaskReminder(it)
+                        _selectedTaskIds.value = _selectedTaskIds.value + it.updatedTask.id
+                    }
+                    _toastMessage.value = "已保存校园地点：$trimmed"
+                    refreshWalkingRoadNetwork(silent = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    _toastMessage.value = "保存选点时出错，请核对地点和提醒状态"
+                } finally {
+                    onFinished()
                 }
-                if (updates == null) {
-                    _toastMessage.value = "目标事项已变更或完成，请重新选择"
-                    return@withLock
-                }
-                updates.forEach(::syncTaskReminder)
-                if (targetTask != null) {
-                    _selectedTaskIds.value = _selectedTaskIds.value + targetTask.id
-                }
-                _toastMessage.value = "已保存校园地点：$trimmed"
-                refreshWalkingRoadNetwork(silent = true)
             }
         }
     }
@@ -1124,6 +1211,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                         taskDao.clearAll()
                         revisionDao.clearAll()
                         logDao.clearAll()
+                        receiptDao.clearAll()
                         active
                     }
                     NotificationCaptureStore.clearMetricsAndPending()

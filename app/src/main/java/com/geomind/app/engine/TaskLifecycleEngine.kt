@@ -208,7 +208,8 @@ object TaskUpdateEngine {
         knownPlaces: List<PlaceEntity>,
         nowMillis: Long,
         overrideRemindAtMillis: Long? = null,
-        useOverrideRemindAt: Boolean = false
+        useOverrideRemindAt: Boolean = false,
+        selectedPlace: PlaceEntity? = null
     ): TaskUpdateResult {
         val patch = proposal.patch
         val deadlineChanged = patch.deadlineMillis != null && patch.deadlineMillis != old.deadlineMillis
@@ -224,7 +225,7 @@ object TaskUpdateEngine {
             else -> previewReminder(old, patch, nowMillis)
         }
 
-        val (newPlaceId, newPlaceKeyword, bindingCleared) = resolveUpdatedPlace(
+        val (newPlaceId, newPlaceKeyword, bindingCleared) = selectedPlace?.let { Triple(it.id, it.name, false) } ?: resolveUpdatedPlace(
             oldPlaceId = old.placeId,
             oldPlaceKeyword = old.placeKeyword,
             incomingPlaceKeyword = patch.placeKeyword,
@@ -334,11 +335,14 @@ object TaskUpdateEngine {
         )
     }
 
-    fun matchKnownPlace(keyword: String?, knownPlaces: List<PlaceEntity>): PlaceEntity? {
-        val kw = keyword?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    fun matchKnownPlace(keyword: String?, knownPlaces: List<PlaceEntity>): PlaceEntity? =
+        placeCandidates(keyword, knownPlaces).singleOrNull()
+
+    fun placeCandidates(keyword: String?, knownPlaces: List<PlaceEntity>): List<PlaceEntity> {
+        val kw = keyword?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
         val exact = knownPlaces.filter { it.name.equals(kw, ignoreCase = true) }
-        if (exact.isNotEmpty()) return exact.singleOrNull()
-        return knownPlaces.singleOrNull { place ->
+        if (exact.isNotEmpty()) return exact
+        return knownPlaces.filter { place ->
             place.aliases.split(",", "，").any { alias -> alias.trim().equals(kw, ignoreCase = true) }
         }
     }

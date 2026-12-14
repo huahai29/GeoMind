@@ -6,24 +6,34 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import androidx.room.withTransaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.geomind.app.data.dao.CaptureLogDao
 import com.geomind.app.data.dao.PlaceDao
 import com.geomind.app.data.dao.TaskDao
 import com.geomind.app.data.dao.TaskRevisionDao
+import com.geomind.app.data.dao.TaskWriteReceiptDao
 import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.data.entity.GeoMindConverters
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskRevisionEntity
+import com.geomind.app.data.entity.LegacyTaskRevision
+import com.geomind.app.data.entity.TaskWriteReceipt
+
+internal data class TaskWrite(val taskId: Long, val expectedVersion: Int, val operationId: String)
+internal class TaskWriteConflict : IllegalStateException("Task version changed")
 
 @Database(
     entities = [
         TaskEntity::class,
         TaskRevisionEntity::class,
+        LegacyTaskRevision::class,
+        TaskWriteReceipt::class,
         PlaceEntity::class,
         CaptureLogEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(GeoMindConverters::class)
@@ -32,13 +42,53 @@ abstract class GeoMindDatabase : RoomDatabase() {
     abstract fun taskRevisionDao(): TaskRevisionDao
     abstract fun placeDao(): PlaceDao
     abstract fun captureLogDao(): CaptureLogDao
+    abstract fun taskWriteReceiptDao(): TaskWriteReceiptDao
 
-    suspend fun saveTaskWithRevision(task: TaskEntity, revision: TaskRevisionEntity) = withTransaction {
-        taskDao().update(task)
+    internal suspend fun saveTaskWithRevision(write: TaskWrite, task: TaskEntity, revision: TaskRevisionEntity): Boolean = withTransaction {
+        require(write.taskId == task.id && revision.taskId == task.id &&
+            task.version == write.expectedVersion + 1 && revision.version == task.version && write.operationId.isNotBlank())
+        taskWriteReceiptDao().get(write.operationId)?.let {
+            require(it.taskId == task.id && it.taskVersion == task.version)
+            return@withTransaction false
+        }
+        if (taskDao().getById(write.taskId)?.version != write.expectedVersion) throw TaskWriteConflict()
+        if (taskDao().update(task) != 1) throw TaskWriteConflict()
         taskRevisionDao().insert(revision)
+        taskWriteReceiptDao().insert(TaskWriteReceipt(write.operationId, task.id, task.version))
+        true
     }
 
     companion object {
+        internal val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE legacy_task_revisions (
+                    id INTEGER NOT NULL PRIMARY KEY, taskId INTEGER NOT NULL, version INTEGER NOT NULL,
+                    changeSummary TEXT NOT NULL, oldSnapshotJson TEXT NOT NULL, newSnapshotJson TEXT NOT NULL,
+                    evidenceQuote TEXT NOT NULL, sourceApp TEXT NOT NULL, confirmedAtMillis INTEGER NOT NULL,
+                    FOREIGN KEY(taskId) REFERENCES tasks(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                )""")
+                db.execSQL("CREATE INDEX index_legacy_task_revisions_taskId ON legacy_task_revisions(taskId)")
+                // 保留所有旧行，只在主表留下每个版本最新的记录，以便建立唯一约束。
+                db.execSQL("""INSERT INTO legacy_task_revisions (
+                        id, taskId, version, changeSummary, oldSnapshotJson, newSnapshotJson,
+                        evidenceQuote, sourceApp, confirmedAtMillis
+                    )
+                    SELECT old.id, old.taskId, old.version, old.changeSummary, old.oldSnapshotJson, old.newSnapshotJson,
+                        old.evidenceQuote, old.sourceApp, old.confirmedAtMillis FROM task_revisions old
+                    WHERE EXISTS (
+                        SELECT 1 FROM task_revisions newer
+                        WHERE newer.taskId = old.taskId AND newer.version = old.version
+                        AND (newer.confirmedAtMillis > old.confirmedAtMillis
+                            OR (newer.confirmedAtMillis = old.confirmedAtMillis AND newer.id > old.id))
+                    )""")
+                db.execSQL("DELETE FROM task_revisions WHERE id IN (SELECT id FROM legacy_task_revisions)")
+                db.execSQL("CREATE UNIQUE INDEX index_task_revisions_taskId_version ON task_revisions(taskId, version)")
+                db.execSQL("""CREATE TABLE task_write_receipts (
+                    operationId TEXT NOT NULL PRIMARY KEY, taskId INTEGER, taskVersion INTEGER
+                )""")
+            }
+        }
+
         @Volatile
         private var INSTANCE: GeoMindDatabase? = null
 
@@ -48,7 +98,7 @@ abstract class GeoMindDatabase : RoomDatabase() {
                     context.applicationContext,
                     GeoMindDatabase::class.java,
                     "geomind_local.db"
-                ).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
             }
         }
     }

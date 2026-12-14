@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -549,7 +550,9 @@ fun AmapPlacePickerDialog(
     editCoordinatesOnly: Boolean,
     amapStatus: AmapStatus,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, lat: Double, lng: Double, closeHour: Int?, isCommonDestination: Boolean) -> Unit
+    onConfirm: (name: String, lat: Double, lng: Double, closeHour: Int?, isCommonDestination: Boolean) -> Unit,
+    saveNotice: String? = null,
+    saving: Boolean = false
 ) {
     val context = LocalContext.current
 
@@ -582,7 +585,7 @@ fun AmapPlacePickerDialog(
     var marker by remember(mapView) { mutableStateOf<Marker?>(null) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = {
             Text(
                 text = if (editCoordinatesOnly) "校正「$initialPlaceName」的位置" else "地图选点建档",
@@ -592,6 +595,7 @@ fun AmapPlacePickerDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                saveNotice?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
                 if (mapView != null) {
                     Text("点地图或地点图标选点，也可以拖动后使用地图中心。", fontSize = 12.sp)
                     Box(
@@ -756,7 +760,7 @@ fun AmapPlacePickerDialog(
         },
         confirmButton = {
             Button(
-                enabled = placeName.isNotBlank() && latitude != null && longitude != null &&
+                enabled = !saving && placeName.isNotBlank() && latitude != null && longitude != null &&
                     hasPickedPoint && !tapPending && selectionError == null &&
                     (!editCoordinatesOnly || coordinatesChanged),
                 onClick = {
@@ -770,11 +774,11 @@ fun AmapPlacePickerDialog(
                     )
                 }
             ) {
-                Text(if (editCoordinatesOnly) "保存校正" else "保存坐标并重算路线")
+                Text(if (saving) "正在保存…" else if (editCoordinatesOnly) "保存校正" else "保存坐标并重算路线")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(enabled = !saving, onClick = onDismiss) { Text("取消") }
         }
     )
 }

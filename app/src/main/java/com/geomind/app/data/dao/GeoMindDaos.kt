@@ -10,6 +10,7 @@ import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskRevisionEntity
+import com.geomind.app.data.entity.TaskWriteReceipt
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -30,7 +31,7 @@ interface TaskDao {
     suspend fun insert(task: TaskEntity): Long
 
     @Update
-    suspend fun update(task: TaskEntity)
+    suspend fun update(task: TaskEntity): Int
 
     @Delete
     suspend fun delete(task: TaskEntity)
@@ -41,16 +42,31 @@ interface TaskDao {
 
 @Dao
 interface TaskRevisionDao {
-    @Query("SELECT * FROM task_revisions WHERE taskId = :taskId ORDER BY version DESC")
+    @Query("""SELECT * FROM task_revisions WHERE taskId = :taskId
+        UNION ALL SELECT * FROM legacy_task_revisions WHERE taskId = :taskId
+        ORDER BY version DESC, confirmedAtMillis DESC, id DESC""")
     fun observeRevisionsForTask(taskId: Long): Flow<List<TaskRevisionEntity>>
 
-    @Query("SELECT * FROM task_revisions ORDER BY confirmedAtMillis DESC LIMIT 30")
+    @Query("""SELECT * FROM task_revisions UNION ALL SELECT * FROM legacy_task_revisions
+        ORDER BY confirmedAtMillis DESC, id DESC LIMIT 30""")
     fun observeRecentRevisions(): Flow<List<TaskRevisionEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert
     suspend fun insert(revision: TaskRevisionEntity): Long
 
     @Query("DELETE FROM task_revisions")
+    suspend fun clearAll()
+}
+
+@Dao
+interface TaskWriteReceiptDao {
+    @Query("SELECT * FROM task_write_receipts WHERE operationId = :operationId")
+    suspend fun get(operationId: String): TaskWriteReceipt?
+
+    @Insert
+    suspend fun insert(receipt: TaskWriteReceipt)
+
+    @Query("DELETE FROM task_write_receipts")
     suspend fun clearAll()
 }
 
