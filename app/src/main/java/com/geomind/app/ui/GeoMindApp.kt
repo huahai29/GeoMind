@@ -106,6 +106,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.data.entity.PlaceEntity
+import com.geomind.app.data.entity.SourceType
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskRevisionEntity
