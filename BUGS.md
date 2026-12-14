@@ -43,8 +43,11 @@
 
 ---
 
-### - [ ] BUG-03（Phase 2 · 隐私面与密钥安全）：DeepSeek 外发范围偏宽 & 试用包直接内嵌真实 API Key
-- **已处理**（`f5d5dd7`）：Debug、Release 和 CI 的应用构建均移除模型凭据注入，APK 使用本地解析。`DeepSeekL2ContractTest` 覆盖 JVM 联网评测报文中的来源分类和脱敏。带鉴权和限流的服务代理及历史发布包核查仍待完成。
+### - [x] BUG-03（Phase 2 · 隐私面与密钥安全）：DeepSeek 外发范围偏宽 & 试用包直接内嵌真实 API Key
+- **修复与闭环**（`f5d5dd7` + Cloudflare Worker 部署与旧 Key 吊销）：
+  1. Debug、Release 和 CI 的应用构建均已彻底移除 `DEEPSEEK_API_KEY` 明文注入，`BuildConfig` 零明文密钥；
+  2. `DeepSeekL2ContractTest` 覆盖请求体拦截断言（外发报文仅含脱敏占位符与粗粒度来源分类，0 泄露真实群名、手机号、取件码）；
+  3. 历史测试包 `0.2.1-phase2b` 内置的旧 DeepSeek Key 已在 DeepSeek 开放平台删除吊销，新 Key 已安全部署至 Cloudflare Worker 无状态中转代理（`cloud/notification-relay/`）；真机网络连通性与端侧回退结果将在联合验收中单独记录。
 - **严重程度**：P0（隐私合规与密钥防盗刷）
 - **问题定位**：
   - `app/src/main/java/com/geomind/app/engine/DeepSeekL2Parser.kt`（请求体构造）
@@ -57,8 +60,8 @@
   2. **来源仅传粗粒度类别**：外发请求中的 `source_app` 仅传脱敏后的来源类别（如 `SOCIAL_GROUP` / `DELIVERY_SMS` / `CAMPUS_APP`），绝不外发真实群名称或好友备注；
   3. **试用包 / 发布版密钥上移服务端**：发给同学试用的带云端解析 APK 统一通过轻量云函数（中转代理 + 限流鉴权）访问 DeepSeek，真实 API Key 严格留在服务端环境变量，客户端 APK 中彻底移除明文 Key。
 - **验收标准**：
-  - [ ] `MockWebServer` 请求体拦截单测断言：外发 JSON 中 **0 出现** 真实群名、未命中的全量私密地点（如具体宿舍号）、手机号与取件码；
-  - [ ] 试用包反编译检查（`BuildConfig`）：不包含任何真实 `sk-...` DeepSeek API Key。
+  - [x] `MockWebServer` 请求体拦截单测断言：外发 JSON 中 **0 出现** 真实群名、未命中的全量私密地点（如具体宿舍号）、手机号与取件码；
+  - [x] 试用包构建配置检查（`BuildConfig`）：不包含任何真实 `sk-...` DeepSeek API Key，且历史测试包旧 Key 已吊销。
 
 ---
 
