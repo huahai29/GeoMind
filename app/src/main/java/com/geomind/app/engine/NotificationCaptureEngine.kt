@@ -81,15 +81,85 @@ object MonitoredAppCatalog {
         allApps.filter { it.defaultEnabled }.map { it.id }.toSet()
 }
 
-/** 精细化 App 粒度隐私白名单配置 */
+/** 精细化 App 粒度与对话框级隐私白名单配置 */
 data class NotificationWhitelistConfig(
     val masterListenEnabled: Boolean = true,
     val enabledAppIds: Set<String> = MonitoredAppCatalog.defaultEnabledAppIds(),
     val followedConversations: Map<FollowedChatApp, Set<FollowedConversation>> = emptyMap(),
+    val appConversations: Map<String, Set<FollowedConversation>> = emptyMap(),
+    val customApps: List<CustomMonitoredApp> = emptyList(),
     val dynamicDefaultSmsPackage: String? = null
 ) {
+    fun allApps(): List<MonitoredAppDescriptor> =
+        MonitoredAppCatalog.allApps + customApps.map { it.toDescriptor() }
+
+    fun appsInGroup(group: AppGroup): List<MonitoredAppDescriptor> =
+        allApps().filter { it.group == group }
+
+    fun findAppByPackage(packageName: String): MonitoredAppDescriptor? {
+        MonitoredAppCatalog.findByPackage(packageName, dynamicDefaultSmsPackage)?.let { return it }
+        return customApps.firstOrNull { it.packageName == packageName }?.toDescriptor()
+    }
+
     fun conversationsFor(app: FollowedChatApp): Set<FollowedConversation> =
-        followedConversations[app].orEmpty()
+        conversationsForApp(app.appId)
+
+    fun conversationsForApp(appId: String): Set<FollowedConversation> {
+        val chatApp = FollowedChatApp.entries.firstOrNull { it.appId == appId }
+        val legacy = chatApp?.let { followedConversations[it] }.orEmpty()
+        val perApp = appConversations[appId].orEmpty()
+        return legacy + perApp
+    }
+
+    fun withAppConversations(
+        appId: String,
+        next: Set<FollowedConversation>
+    ): NotificationWhitelistConfig {
+        val chatApp = FollowedChatApp.entries.firstOrNull { it.appId == appId }
+        val nextFollowed = if (chatApp != null) {
+            followedConversations + (chatApp to next)
+        } else {
+            followedConversations
+        }
+        return copy(
+            followedConversations = nextFollowed,
+            appConversations = appConversations + (appId to next)
+        )
+    }
+
+    fun withCustomAppAdded(app: CustomMonitoredApp, autoEnable: Boolean = true): NotificationWhitelistConfig {
+        if (findAppByPackage(app.packageName) != null) return this
+        val nextEnabled = if (autoEnable) enabledAppIds + app.id else enabledAppIds
+        return copy(
+            customApps = customApps + app,
+            enabledAppIds = nextEnabled
+        )
+    }
+
+    fun withCustomAppRemoved(packageName: String): NotificationWhitelistConfig {
+        val appId = CustomMonitoredApp.customAppId(packageName)
+        return copy(
+            customApps = customApps.filterNot { it.packageName == packageName },
+            enabledAppIds = enabledAppIds - appId,
+            appConversations = appConversations - appId
+        )
+    }
+
+    fun isGroupEnabled(group: AppGroup): Boolean {
+        val groupIds = appsInGroup(group).map { it.id }
+        return groupIds.any { it in enabledAppIds }
+    }
+
+    fun withGroupToggled(group: AppGroup, enable: Boolean): NotificationWhitelistConfig {
+        val groupApps = appsInGroup(group)
+        val groupIds = groupApps.map { it.id }.toSet()
+        if (!enable) {
+            return copy(enabledAppIds = enabledAppIds - groupIds)
+        }
+        val preferred = groupApps.filter { it.defaultEnabled }.map { it.id }.toSet()
+            .ifEmpty { groupApps.firstOrNull()?.let { setOf(it.id) }.orEmpty() }
+        return copy(enabledAppIds = enabledAppIds + preferred)
+    }
 
     fun allowsProposal(item: ParsedProposalItem): Boolean {
         if (item.sourceType != SourceType.NOTIFICATION) return true
@@ -99,7 +169,7 @@ data class NotificationWhitelistConfig(
 
     fun isPackageAllowed(packageName: String): Boolean {
         if (!masterListenEnabled) return false
-        val desc = MonitoredAppCatalog.findByPackage(packageName, dynamicDefaultSmsPackage) ?: return false
+        val desc = findAppByPackage(packageName) ?: return false
         return desc.id in enabledAppIds
     }
 
@@ -107,10 +177,16 @@ data class NotificationWhitelistConfig(
         isPackageAllowed(packageName) && matchesConversation(packageName, title)
 
     private fun matchesConversation(packageName: String, title: String?): Boolean {
-        val app = FollowedChatApp.forPackage(packageName) ?: return true
+        val desc = findAppByPackage(packageName) ?: return false
+        val conversations = conversationsForApp(desc.id)
+        val isStrictChatApp = FollowedChatApp.forPackage(packageName) != null
+        if (conversations.isEmpty()) {
+            // QQ/微信默认严格白名单（必须显式加入至少一个对话框才放行）；其他 App 未配置对话框白名单时默认整 App 放行
+            return !isStrictChatApp
+        }
         val cleanTitle = cleanConversationTitle(title)
         if (cleanTitle.isEmpty()) return false
-        return conversationsFor(app).any { followed ->
+        return conversations.any { followed ->
             followed.name.isNotBlank() && when (followed.match) {
                 ConversationMatch.EXACT -> cleanTitle == followed.name
                 ConversationMatch.KEYWORD -> cleanTitle.contains(followed.name, ignoreCase = true)
@@ -230,7 +306,7 @@ object NotificationFourFieldExtractor {
         // 第 1 行硬守卫：未在白名单的 App 直接返回 null（零读取、零日志、零入库）
         if (!config.allowsNotification(input.packageName, input.title)) return null
 
-        val desc = MonitoredAppCatalog.findByPackage(input.packageName, config.dynamicDefaultSmsPackage) ?: return null
+        val desc = config.findAppByPackage(input.packageName) ?: return null
         val chatApp = FollowedChatApp.forPackage(input.packageName)
         val cleanTitle = if (chatApp == null) input.title?.trim().orEmpty() else cleanConversationTitle(input.title)
         val isQq = chatApp == FollowedChatApp.QQ

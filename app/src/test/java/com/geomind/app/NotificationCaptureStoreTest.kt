@@ -30,4 +30,24 @@ class NotificationCaptureStoreTest {
             store.clearMetricsAndPending()
         }
     }
+
+    @Test
+    fun observedDialogTitlesCleanCountSuffixesDeduplicateAndIgnoreShells() {
+        val store = NotificationCaptureStore
+        store.clearMetricsAndPending()
+        try {
+            store.recordObservedDialogTitle(null, "qq", "你收到了一条新消息")
+            store.recordObservedDialogTitle(null, "qq", "QQ(3条新消息)")
+            store.recordObservedDialogTitle(null, "qq", "软件2301通知群(3条新消息)")
+            store.recordObservedDialogTitle(null, "qq", "软件2301通知群[2条]")
+            store.recordObservedDialogTitle(null, "qq", "[1条] 实验室值日群")
+
+            assertEquals(
+                listOf("实验室值日群", "软件2301通知群"),
+                store.observedDialogTitles.value["qq"]
+            )
+        } finally {
+            store.clearMetricsAndPending()
+        }
+    }
 }

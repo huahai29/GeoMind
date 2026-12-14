@@ -14,22 +14,51 @@ enum class ConversationMatch { EXACT, KEYWORD }
 
 data class FollowedConversation(val name: String, val match: ConversationMatch)
 
+data class CustomMonitoredApp(
+    val packageName: String,
+    val displayName: String,
+    val group: AppGroup
+) {
+    val id: String get() = customAppId(packageName)
+
+    fun toDescriptor(): MonitoredAppDescriptor = MonitoredAppDescriptor(
+        id = id,
+        displayName = displayName,
+        group = group,
+        packages = setOf(packageName),
+        defaultEnabled = false
+    )
+
+    companion object {
+        fun customAppId(packageName: String): String = "custom:$packageName"
+    }
+}
+
 private val messageCountSuffix = Regex(
     """\s*(?:\(\s*\d+\s*条(?:新消息)?\s*\)|（\s*\d+\s*条(?:新消息)?\s*）|\[\s*\d+\s*条(?:新消息)?\s*]|［\s*\d+\s*条(?:新消息)?\s*］)$"""
 )
+private val leadingCountPrefix = Regex(
+    """^\s*(?:\[\s*\d+\s*条(?:新消息)?\s*]|［\s*\d+\s*条(?:新消息)?\s*］|\(\s*\d+\s*条(?:新消息)?\s*\)|（\s*\d+\s*条(?:新消息)?\s*）)\s*"""
+)
 private val genericTitle = Regex(
-    """(?:腾讯)?QQ|手机QQ|TIM|微信|WeChat|新消息(?:提醒)?|(?:[你您]\s*)?(?:有|收到)\s*(?:[一二两三四五六七八九十百\d]+\s*条)?新消息|\d+\s*条新消息""",
+    """(?:腾讯)?QQ|手机QQ|TIM|微信|WeChat|钉钉|企业微信|飞书|新消息(?:提醒)?|(?:[你您]\s*)?(?:有|收到)了?\s*(?:[一二两三四五六七八九十百\d]+\s*条)?新消息|\d+\s*条新消息|\[(?:图片|语音|视频|表情|动画表情|文件)]""",
     RegexOption.IGNORE_CASE
 )
 private val bodySeparator = Regex("""\s*[:：|｜—]\s*|\s+-\s+""")
 private val countPrefix = Regex("""^\s*\[\s*\d+\s*条(?:新消息)?\s*]\s*""")
 
+/**
+ * 通用对话框标题清洗：
+ * 1. 剥离尾部/头部计数尾巴（如 (3条新消息)、（3条新消息）、[2条]、［2条］）；
+ * 2. 过滤“你收到了一条新消息”“你有一条新消息”“QQ”“微信”等空壳/泛化标题，避免污染待选列表。
+ */
 internal fun cleanConversationTitle(raw: String?): String {
     var title = raw.orEmpty().trim()
     while (true) {
-        val cleaned = messageCountSuffix.replace(title, "").trimEnd()
-        if (title == cleaned) return title.takeUnless(genericTitle::matches).orEmpty()
-        title = cleaned
+        val withoutSuffix = messageCountSuffix.replace(title, "").trimEnd()
+        val withoutPrefix = leadingCountPrefix.replace(withoutSuffix, "").trimStart()
+        if (title == withoutPrefix) return title.takeUnless(genericTitle::matches).orEmpty()
+        title = withoutPrefix
     }
 }
 
