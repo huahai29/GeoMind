@@ -71,7 +71,10 @@ jobs:
 
       - name: Verify PR lint and unsigned Release build
         if: github.event_name == 'pull_request'
-        run: gradle lintDebug assembleRelease assembleDebugAndroidTest --stacktrace
+        # D8 merging the release dex alongside lint exceeded the default 2 GiB heap.
+        run: >-
+          gradle lintDebug assembleRelease assembleDebugAndroidTest --stacktrace
+          --max-workers=2 "-Dorg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8"
 
       - name: Record APK signing fingerprint
         id: signing
