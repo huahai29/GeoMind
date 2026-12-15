@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -35,29 +34,64 @@ internal fun NotificationRelayCard(
     var editing by remember { mutableStateOf(false) }
     var enabling by remember { mutableStateOf(false) }
     var enableError by remember { mutableStateOf<String?>(null) }
-    Card(shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("通知云解析", fontWeight = FontWeight.Bold)
-            Text(if (endpoint == null) "当前使用本地解析。" else "云解析已开启，服务不可用时会使用本地解析。", fontSize = 12.sp)
-            Text("开启后，白名单通知中本地未识别的正文片段经过脱敏后可能发送到云端解析。", fontSize = 12.sp)
-            if (endpoint == null) {
-                enableError?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (endpoint == null) {
-                    TextButton(enabled = !enabling, onClick = {
-                        enabling = true
-                        enableError = null
-                        onEnable { failure ->
-                            enableError = failure
-                            enabling = false
-                        }
-                    }) { Text(if (enabling) "正在开启…" else "开启云解析") }
-                } else {
-                    TextButton(onClick = onDisable) { Text("关闭云解析") }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var confirm by remember { mutableStateOf(false) }
+    var includeImports by remember(endpoint) {
+        mutableStateOf(com.geomind.app.service.NotificationCloudSettings.importConsent(context) == true)
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Text("AI 云端语义增强（脱敏）", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        androidx.compose.material3.Switch(checked = endpoint != null, enabled = !enabling, onCheckedChange = {
+            if (it) confirm = true else onDisable()
+        })
+    }
+    Text(if (endpoint == null) "本机解析已启用" else "白名单通知已启用云端补充，离线时在本机核对", fontSize = 12.sp)
+    enableError?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+    if (endpoint != null) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("粘贴与截图识字结果也允许云解析", fontSize = 12.sp)
+            androidx.compose.material3.Switch(checked = includeImports, onCheckedChange = {
+                if (it) confirm = true else {
+                    includeImports = false
+                    com.geomind.app.service.NotificationCloudSettings.setImportConsent(context, false)
                 }
-                TextButton(enabled = !enabling, onClick = { editing = true }) { Text("自定义代理") }
-            }
+            })
+        }
+    }
+    if (confirm) {
+        var imports by remember { mutableStateOf(endpoint != null) }
+        AlertDialog(onDismissRequest = { confirm = false },
+            title = { Text("允许使用云端语义增强？") },
+            text = {
+                Column {
+                    Text("本机先解析。未识别的白名单通知片段经脱敏后，连同来源类别和可用的发送时间发给已配置的代理。默认通过团队中转调用 DeepSeek。不会发送已有待办或原图。脱敏可能不完整，可随时关闭。")
+                    if (endpoint == null) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(imports, { imports = it })
+                        Text("也允许粘贴与截图的脱敏文字片段")
+                    } else Text("这次授权将扩展至粘贴与截图的脱敏文字片段。")
+                }
+            },
+            confirmButton = { TextButton(onClick = {
+                confirm = false
+                includeImports = imports
+                com.geomind.app.service.NotificationCloudSettings.setImportConsent(context, imports)
+                if (endpoint == null) {
+                    enabling = true
+                    onEnable { failure -> enableError = failure; enabling = false }
+                }
+            }) { Text("同意开启") } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } })
+    }
+    if (endpoint != null && endpoint != com.geomind.app.BuildConfig.NOTIFICATION_RELAY_URL) {
+        Disclosure("代理诊断与管理") {
+            Text("已配置自定义代理", fontSize = 12.sp)
+            TextButton(onClick = { editing = true }) { Text("管理代理") }
+            TextButton(enabled = !enabling, onClick = {
+                enabling = true
+                onEnable { failure -> enableError = failure; enabling = false }
+            }) { Text("恢复团队中转") }
         }
     }
     if (editing) {

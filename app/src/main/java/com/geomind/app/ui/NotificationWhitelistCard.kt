@@ -108,7 +108,7 @@ private fun queryLaunchableInstalledApps(
 }
 
 @Composable
-private fun RotatingChevron(
+internal fun RotatingChevron(
     expanded: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -148,6 +148,7 @@ private fun CountBadge(
 @Composable
 internal fun NotificationWhitelistCard(
     config: NotificationWhitelistConfig,
+    onRemoved: (String, com.geomind.app.engine.FollowedConversation) -> Unit,
     update: ((NotificationWhitelistConfig) -> NotificationWhitelistConfig) -> Unit
 ) {
     val context = LocalContext.current
@@ -295,6 +296,7 @@ internal fun NotificationWhitelistCard(
                                             val nextSet = current.conversationsForApp(app.id) - entry
                                             current.withAppConversations(app.id, nextSet)
                                         }
+                                        onRemoved(app.id, entry)
                                     },
                                     onRemoveCustomApp = if (isCustomApp) {
                                         {
@@ -760,6 +762,6 @@ internal fun ExpandableNotificationBody(body: String) {
         onTextLayout = { if (!expanded) hasMore = it.didOverflowHeight }
     )
     if (hasMore || expanded) {
-        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起正文" else "展开正文") }
+        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起正文" else "展开正文"); RotatingChevron(expanded) }
     }
 }

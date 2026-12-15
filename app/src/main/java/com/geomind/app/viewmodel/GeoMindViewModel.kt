@@ -1299,7 +1299,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                             longitude = longitude,
                             radiusMeters = 100f,
                             closeHour = closeHour,
-                            isCommonDestination = isCommonDestination || selectAsDestination
+                            isCommonDestination = isCommonDestination
                         )
                         val savedPlace = place.copy(id = placeDao.insert(place))
                         val updated = if (current == null) {
@@ -1440,6 +1440,14 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         NotificationCaptureStore.dismissIncompleteCard(id)
     }
 
+    val reminderTraces = db.reminderTraceDao().observe()
+
+    fun clearReminderTraces() = com.geomind.app.service.AlarmJournal.clear(getApplication())
+
+    fun clearAudit() {
+        viewModelScope.launch { taskWrites.withLock { logDao.clearAll() } }
+    }
+
     fun clearNotificationMetrics() {
         NotificationCaptureStore.clearMetrics()
         _toastMessage.value = "已清空通知捕获实测统计"
@@ -1451,19 +1459,24 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             imports.withLock {
                 taskWrites.withLock {
                     db.withTransaction {
-                        NotificationCaptureStore.clearMetricsAndPending()
+                        NotificationCaptureStore.clearLocalSettings(getApplication())
                         inbox.clear()
                         shareImports.clear()
                         taskDao.getActiveTasks().forEach { db.recordReminderChange(it, null) }
                         taskDao.clearAll()
+                        placeDao.clearAll()
                         revisionDao.clearAll()
+                        db.openHelper.writableDatabase.execSQL("DELETE FROM legacy_task_revisions")
                         logDao.clearAll()
                         receiptDao.clearAll()
                     }
                     _pendingProposals.value = emptyList()
                     _selectedTaskIds.value = emptySet()
-                    _toastMessage.value = "已清空全部本地事项、待核对提议、历史记录与脱敏日志"
+                    _selectedDestinationId.value = null
                     reconcileTaskReminders()
+                    clearReminderTraces()
+                    withContext(Dispatchers.IO) { NotificationCloudSettings.disable(getApplication()) }
+                    _toastMessage.value = "已清空本机事项、地点、待核对提议、历史记录与诊断日志"
                 }
             }
         }
