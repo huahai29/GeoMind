@@ -274,17 +274,24 @@ class DeepSeekL2Parser(
             var timeUncertain = obj.optBoolean("time_uncertain", false)
 
             // 防错守卫 3：消息发送时间未知时，若原文仅含相对日期（不含明确年月日/月日），禁止采信模型臆测的日期
-            if (messageTimestampMillis == null && deadlineMillis != null && !EXPLICIT_DATE_REGEX.containsMatchIn(restoredQuote)) {
-                deadlineMillis = null
-                timeUncertain = true
-            }
-            if (messageTimestampMillis == null && RELATIVE_DATE_HINT_REGEX.containsMatchIn(restoredQuote)) {
-                timeUncertain = true
+            if (messageTimestampMillis == null) {
+                // 模型不决定缺失年份，也不能把非法月日修正为另一天。
+                val timeText = CampusNotice.timeText(restoredQuote)
+                if (MessageTime.yearless(timeText)) {
+                    deadlineMillis = MessageTime.schedule(timeText, null)?.start
+                    timeUncertain = true
+                } else if (MessageTime.hinted(timeText) || deadlineMillis != null) {
+                    deadlineMillis = MessageTime.schedule(timeText, null)?.start
+                    timeUncertain = timeUncertain || deadlineMillis == null
+                }
             }
 
             val changeSummary = session.restoreNullable(obj.boundedString("reason", 280) ?: obj.boundedString("change_summary", 280))
             val keepPlace = "地点" in preserve || "地点不变" in restoredQuote
-            if ("时间" in preserve || "时间不变" in restoredQuote) deadlineMillis = null
+            if ("时间" in preserve || "时间不变" in restoredQuote) {
+                deadlineMillis = null
+                timeUncertain = false
+            }
 
             val finalAction = if (parsedAction == ProposalAction.UPDATE &&
                 title == null &&
@@ -357,8 +364,6 @@ class DeepSeekL2Parser(
         private const val MAX_RESPONSE_BYTES = 128L * 1024
         private const val MAX_ITEMS = 12
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private val EXPLICIT_DATE_REGEX = Regex("""(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}|\d{1,2}月\d{1,2}[日号])""")
-        private val RELATIVE_DATE_HINT_REGEX = Regex("""今天|明天|明早|明晚|后天|本周|这周|下周|今晚|明上午""")
 
         fun defaultHttpClient(timeoutSeconds: Long = 20L): OkHttpClient =
             OkHttpClient.Builder()

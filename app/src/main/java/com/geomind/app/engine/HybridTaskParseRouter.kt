@@ -73,7 +73,7 @@ class HybridTaskParseRouter(
                     val local = pending.getOrNull(index)
                     if (local != null && ChangeIntent.decision(local) != RouteDecision.NEED_CLOUD) continue
                     if (ChangeIntent.question(cloudBody) && cloud.action == ProposalAction.CANCEL) continue
-                    val linked = linkCloud(cloud, source, local, activeTasks)
+                    val linked = ChangeIntent.protectUnknownChange(linkCloud(cloud, source, local, activeTasks))
                     if (index < 0) pending.add(linked) else pending[index] = linked
                 }
                 val combined = pending.distinctProposals()
@@ -102,12 +102,17 @@ class HybridTaskParseRouter(
     ): ParsedProposalItem {
         if (cloud.action == ProposalAction.CREATE && !ChangeIntent.matches(source) && local?.pendingAction == null &&
             !cloud.patch.title.isNullOrBlank() && cloud.patch.title != "校园通知") {
-            return ChangeIntent.reconcile(cloud, active)
+            val guarded = if (cloud.timeUncertain && MessageTime.hinted(source)) cloud.copy(
+                action = ProposalAction.NEEDS_REVIEW,
+                changeSummary = MessageTime.reviewHint(cloud.patch.deadlineMillis)
+            ) else cloud
+            return ChangeIntent.reconcile(guarded, active)
         }
         val cancel = cloud.action == ProposalAction.CANCEL
         // 用完整片段检查否定/条件语气，避免模型只引用“取消”二字。
         if (cloud.action == ProposalAction.NEEDS_REVIEW || cloud.action == ProposalAction.DUPLICATE ||
-            (cancel && (ChangeIntent.uncertainCancel(source) || ChangeIntent.reschedule(source) ||
+            (cancel && (local?.pendingAction == ProposalAction.UPDATE || cloud.subject.isNullOrBlank() ||
+                ChangeIntent.uncertainCancel(source) || ChangeIntent.reschedule(source) ||
                 !Regex("""(?:取消|停课)(?:了|通知)?$""").containsMatchIn(source))) ||
             ("取消" in source && ChangeIntent.uncertainCancel(source))) {
             return local ?: cloud.copy(action = ProposalAction.NEEDS_REVIEW, patch = TaskPatch(),
@@ -125,9 +130,10 @@ class HybridTaskParseRouter(
             ChangeIntent.topic(it.title) == ChangeIntent.topic(cloud.subject) }
         val choices = matches.ifEmpty { local?.candidates.orEmpty() }
         val item = cloud.copy(action = ProposalAction.NEEDS_REVIEW, patch = patch, candidates = choices,
-            timeUncertain = !cancel && patch.deadlineMillis == null && (cloud.timeUncertain || local?.timeUncertain == true),
+            timeUncertain = !cancel && (cloud.timeUncertain || local?.timeUncertain == true),
             pendingAction = if (cancel) ProposalAction.CANCEL else ProposalAction.UPDATE,
-            changeSummary = "请在本机选择要变更的原事项")
+            changeSummary = if (cloud.timeUncertain && !cancel) MessageTime.reviewHint(patch.deadlineMillis)
+                else "请在本机选择要变更的原事项")
         return (local?.targetTask ?: matches.singleOrNull())?.let { localParser.selectCandidate(item, it, emptyList()) } ?: item
     }
 

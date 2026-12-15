@@ -198,6 +198,7 @@ object TaskUpdateEngine {
                 action = ProposalAction.STALE_SOURCE,
                 targetTask = latest,
                 patch = TaskPatch(),
+                pendingAction = null, candidates = emptyList(), timeUncertain = false,
                 changeSummary = "消息早于当前已确认的来源时间，已拦截更新"
             )
         }
@@ -216,13 +217,18 @@ object TaskUpdateEngine {
         useOverrideRemindAt: Boolean = false,
         selectedPlace: PlaceEntity? = null
     ): TaskUpdateResult {
-        val patch = proposal.patch
+        require(proposal.action == ProposalAction.UPDATE || proposal.action == ProposalAction.CANCEL)
+        require(!old.isCompleted && proposal.targetTask?.id == old.id && proposal.targetTask.version == old.version) {
+            "目标事项已变化，需重新核对"
+        }
+        // 确认取消仅改变完成状态与提醒；不采信附带的位置或备注等字段。
+        val cancelled = proposal.action == ProposalAction.CANCEL
+        val patch = if (cancelled) TaskPatch() else proposal.patch
         val newDeadline = patch.change(PatchField.DEADLINE, patch.deadlineMillis).applyTo(old.deadlineMillis)
 
         // 闹钟默认可选：
         // - 若用户在确认弹窗中显式设置了/关闭了闹钟（useOverrideRemindAt == true），以用户选择为准；
         // - 否则仅在原事项原本已开启闹钟时保留或跟随新截止时间重算，未开闹钟的事项绝不擅自打开。
-        val cancelled = proposal.action == ProposalAction.CANCEL
         val newRemindAt = when {
             cancelled -> null
             useOverrideRemindAt -> overrideRemindAtMillis?.takeIf { it > nowMillis }
@@ -230,10 +236,11 @@ object TaskUpdateEngine {
         }
 
         val incoming = patch.change(PatchField.PLACE, patch.placeKeyword)
-        val binding = patch.change(PatchField.PLACE_ID, selectedPlace?.id ?: patch.placeId)
+        val chosen = selectedPlace.takeUnless { cancelled }
+        val binding = patch.change(PatchField.PLACE_ID, chosen?.id ?: patch.placeId)
         val (resolvedId, newPlaceKeyword, _) = when {
             incoming == FieldChange.Clear -> Triple(null, null, old.placeId != null)
-            selectedPlace != null -> Triple(selectedPlace.id, selectedPlace.name, false)
+            chosen != null -> Triple(chosen.id, chosen.name, false)
             else -> resolveUpdatedPlace(old.placeId, old.placeKeyword, incoming.applyTo(null), knownPlaces)
         }
         val newPlaceId = if (incoming == FieldChange.Clear) null else binding.applyTo(resolvedId)

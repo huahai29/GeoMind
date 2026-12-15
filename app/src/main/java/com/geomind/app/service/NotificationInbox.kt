@@ -116,7 +116,9 @@ internal object NotificationInbox {
             referenceTimestampMillis = item.longOrNull("referenceAt"),
             routeLayer = item.getString("layer"),
             sourceType = item.stringOrNull("type")?.let(SourceType::valueOf) ?: SourceType.SHARE_OCR,
-            candidates = (0 until candidates.length()).mapNotNull { db.taskDao().getById(candidates.getLong(it)) },
+            candidates = (0 until candidates.length()).mapNotNull {
+                db.taskDao().getById(candidates.getLong(it))?.takeUnless { task -> task.isCompleted }
+            },
             operationId = id
         )
     }

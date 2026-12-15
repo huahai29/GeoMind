@@ -8,7 +8,7 @@ import java.time.MonthDay
 import java.time.ZoneId
 
 internal object MessageTime {
-    val change = Regex("""统一改为|更改为|改到|调到|改为|调整[为到至]|变更为|变为|改期[至到为]|延期[至到]|推迟[到至]|提前[到至]|移至|改至|换到|顺延至""")
+    val change = Regex("""统一改为|更改为|改到|调到|改为|调整[为到至]|变更为|变为|改期[至到为]|延期[至到]|推迟[到至]|提前[到至]|移至|改至|改在|改成|换成|换到|换至|顺延[到至]|延后[到至]""")
     private val absolute = Regex("""(?<!\d)(?:(\d{4})[年/-])?(\d{1,2})[月/-](\d{1,2})[日号]?(?!\d)""")
     private val week = Regex("""(下下|下|本|这)?(?:周|星期|礼拜)([一二三四五六日天])""")
     private val relative = Regex("""大后天|后天|明天|明早|明晚|今天|今晚|今早|昨天""")
@@ -88,6 +88,19 @@ internal object MessageTime {
     }
 
     data class Schedule(val start: Long, val rangeText: String? = null)
+
+    /** 只调整时刻时沿用已确认的活动日期，而不是消息到达日。 */
+    fun onOriginalDay(clause: String, reference: Long?, original: Long?): Long? {
+        if (reference == null || original == null || !change.containsMatchIn(clause) || hasDateHint(clause)) return null
+        return schedule(clause, original)?.start
+    }
+
+    fun reviewHint(deadline: Long?): String {
+        if (deadline == null) return "请核对新的日期和时间"
+        val year = Instant.ofEpochMilli(deadline).atZone(ZoneId.systemDefault()).year
+        val note = if (deadline <= System.currentTimeMillis()) "已过期，跨年请手动改年份" else "请确认年份"
+        return "无发送时间，暂按 $year 年推断，$note"
+    }
 
     fun parse(clause: String, base: Long?): Long? = schedule(clause, base)?.takeIf { it.rangeText == null }?.start
 
