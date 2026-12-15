@@ -56,6 +56,13 @@ data class ParsedProposalItem(
     val subject: String? = null
 )
 
+internal val ParsedProposalItem.reviewSummary: String
+    get() = changeSummary?.takeIf { it.isNotBlank() } ?: when (action) {
+        ProposalAction.NEEDS_REVIEW -> "信息不完整，请对照原文核对时间、地点和对应事项。"
+        ProposalAction.CANCEL -> "确认取消原事项并撤销提醒？"
+        else -> "请核对原文与识别结果"
+    }
+
 internal val ParsedProposalItem.canChooseDeadline: Boolean
     get() = action == ProposalAction.NEEDS_REVIEW && timeUncertain && (targetTask != null || patch.title != null && pendingAction == null)
 

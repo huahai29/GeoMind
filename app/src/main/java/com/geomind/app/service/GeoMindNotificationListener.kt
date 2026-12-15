@@ -186,7 +186,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
 
             ExtractionOutcome.COMPLETE_BODY -> {
                 if (replayFilter.duplicate(fingerprint, extracted.parsingText, input.messageTimestampMillis, android.os.SystemClock.elapsedRealtime())) return
-                if (extracted.hasHiddenMessages) addCompletionCard(input, extracted, notification.contentIntent, generation)
+                if (extracted.hasHiddenMessages || extracted.possiblePreview) addCompletionCard(input, extracted, notification.contentIntent, generation)
                 val capture = QueuedCapture(
                     input, extracted, generation, metricsGeneration, sourceMetricName, startNs, notification.contentIntent
                 )

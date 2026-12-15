@@ -121,6 +121,7 @@ import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.canChooseDeadline
+import com.geomind.app.engine.reviewSummary
 import com.geomind.app.service.NotificationCloudSettings
 import com.geomind.app.engine.canCreateDelivery
 import com.geomind.app.engine.TaskUpdateEngine
@@ -2137,7 +2138,7 @@ private fun ProposalDiffConfirmDialog(
                         }
                     )
                 } else {
-                    Text(proposal.changeSummary ?: "", fontSize = 13.sp, color = Color(0xFF334155))
+                    Text(proposal.reviewSummary, fontSize = 13.sp, color = Color(0xFF334155))
                     var manualLink by remember(proposal) { mutableStateOf(false) }
                     if (proposal.pendingAction != null) {
                         TextButton(onClick = { manualLink = !manualLink }) {
