@@ -23,6 +23,13 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+internal class CloudPermission(
+    private val allowed: () -> Boolean,
+    val onSend: () -> Unit
+) : () -> Boolean {
+    override fun invoke() = allowed()
+}
+
 data class DeepSeekConfig(
     val apiKey: String,
     val model: String = "deepseek-chat",
@@ -88,7 +95,13 @@ class DeepSeekL2Parser(
 
             currentCoroutineContext().ensureActive()
             if (!allowRequest()) throw IOException("云解析授权已关闭")
-            client.newCall(request).awaitBody()
+            // OkHttp 排队和建连期间可能撤权，在真正发送每次网络请求前再核对。
+            val guarded = client.newBuilder().addNetworkInterceptor { chain ->
+                if (!allowRequest()) throw IOException("云解析授权已撤销")
+                (allowRequest as? CloudPermission)?.onSend?.invoke()
+                chain.proceed(chain.request())
+            }.build()
+            guarded.newCall(request).awaitBody()
         } finally {
             cloudCalls.release()
         }

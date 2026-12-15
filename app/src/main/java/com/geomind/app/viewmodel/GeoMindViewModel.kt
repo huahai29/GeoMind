@@ -270,6 +270,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshNotificationAccess() {
+        NotificationCaptureStore.requestConnection(getApplication())
         val granted = NotificationCaptureStore.refreshSystemAccess(getApplication())
         viewModelScope.launch {
             taskWrites.withLock { NotificationCaptureStore.pruneInbox(getApplication(), granted) }

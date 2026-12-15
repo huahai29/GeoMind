@@ -416,6 +416,7 @@ private fun AppDialogRowBlock(
                             )
                         }
                     }
+                    if (app.id == "wechat") Text("请确认微信已开启「通知显示消息详情」并允许微信后台运行", fontSize = 11.sp)
                     Text(
                         text = if (enabled) {
                             "已监听 ${activeDialogs.size} 个对话框 · 待选 ${pendingDialogs.size} 个"
