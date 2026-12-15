@@ -424,11 +424,11 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     fun disableNotificationRelay() {
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { NotificationCloudSettings.disable(getApplication()) }
+                withContext(Dispatchers.IO) { NotificationCloudSettings.disable(getApplication(), retainCustom = true) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _toastMessage.value = "无法清除已保存的代理配置"
+                _toastMessage.value = "本次已关闭云解析，但无法保存关闭状态，请重试"
             }
         }
     }

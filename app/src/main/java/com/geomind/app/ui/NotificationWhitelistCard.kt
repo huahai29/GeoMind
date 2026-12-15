@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -62,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import com.geomind.app.engine.AppGroup
 import com.geomind.app.engine.ConversationMatch
 import com.geomind.app.engine.CustomMonitoredApp
+import com.geomind.app.engine.FollowedChatApp
 import com.geomind.app.engine.FollowedConversation
 import com.geomind.app.engine.MonitoredAppDescriptor
 import com.geomind.app.engine.NotificationWhitelistConfig
@@ -158,6 +158,7 @@ internal fun NotificationWhitelistCard(
     var activePickerGroup by remember { mutableStateOf<AppGroup?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("通知感知与 App 白名单", color = Color(0xFF475569), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         // 全局总开关卡片
         Card(
             colors = CardDefaults.cardColors(containerColor = Color.White),
@@ -169,7 +170,7 @@ internal fun NotificationWhitelistCard(
                     Column(Modifier.weight(1f)) {
                         Text("允许通知栏事务感知", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Text(
-                            "按单个 App 精细管理「仅监听的对话框」（本地仅记录会话标题，不存正文）",
+                            "未获准的对话不读取正文。仅在内存中暂存候选标题，不存正文。",
                             fontSize = 11.sp,
                             color = Color(0xFF64748B)
                         )
@@ -256,6 +257,8 @@ internal fun NotificationWhitelistCard(
                                     enabled = isEnabled,
                                     expanded = isAppExpanded,
                                     isCustomApp = isCustomApp,
+                                    wholeApp = app.id !in config.appConversations &&
+                                        FollowedChatApp.entries.none { it.appId == app.id } && activeDialogs.isEmpty(),
                                     activeDialogs = activeDialogs,
                                     pendingDialogs = pendingDialogs,
                                     onToggleApp = {
@@ -291,10 +294,12 @@ internal fun NotificationWhitelistCard(
                                         }
                                     },
                                     onRemoveDialog = { entry ->
-                                        NotificationCaptureStore.recordObservedDialogTitle(context, app.id, entry.name)
                                         update { current ->
                                             val nextSet = current.conversationsForApp(app.id) - entry
                                             current.withAppConversations(app.id, nextSet)
+                                        }
+                                        if (entry.match == ConversationMatch.EXACT) {
+                                            NotificationCaptureStore.recordObservedDialogTitle(context, app.id, entry.name)
                                         }
                                         onRemoved(app.id, entry)
                                     },
@@ -330,7 +335,7 @@ internal fun NotificationWhitelistCard(
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            RotatingChevron(showPicker)
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 text = if (showPicker) "收起添加 App" else "添加其他已安装 App",
@@ -368,6 +373,7 @@ private fun AppDialogRowBlock(
     enabled: Boolean,
     expanded: Boolean,
     isCustomApp: Boolean,
+    wholeApp: Boolean,
     activeDialogs: Set<FollowedConversation>,
     pendingDialogs: List<String>,
     onToggleApp: () -> Unit,
@@ -420,10 +426,11 @@ private fun AppDialogRowBlock(
                     }
                     if (app.id == "wechat") Text("请确认微信已开启「通知显示消息详情」并允许微信后台运行", fontSize = 11.sp)
                     Text(
-                        text = if (enabled) {
-                            "已监听 ${activeDialogs.size} 个对话框 · 待选 ${pendingDialogs.size} 个"
-                        } else {
-                            "默认关闭 · 待选 ${pendingDialogs.size} 个对话框"
+                        text = when {
+                            !enabled -> "已关闭 · 待选 ${pendingDialogs.size} 个"
+                            wholeApp -> "整 App 监听 · 加入对话后仅监听所选"
+                            activeDialogs.isEmpty() -> "未加入对话，不读取正文"
+                            else -> "已设 ${activeDialogs.size} 条规则 · 待选 ${pendingDialogs.size} 个"
                         },
                         fontSize = 11.sp,
                         color = Color(0xFF64748B)
@@ -559,6 +566,9 @@ private fun AppDialogRowBlock(
                                         onClick = { matchMode = ConversationMatch.KEYWORD },
                                         label = { Text("关键词", fontSize = 11.sp) }
                                     )
+                                }
+                                if (matchMode == ConversationMatch.KEYWORD) {
+                                    Text("允许标题包含此词的对话；已移出的对话需按完整名称重新加入。", fontSize = 11.sp)
                                 }
                                 val cleanedManual = if (matchMode == ConversationMatch.EXACT) {
                                     cleanConversationTitle(manualInput)

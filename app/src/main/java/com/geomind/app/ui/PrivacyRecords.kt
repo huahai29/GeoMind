@@ -15,18 +15,15 @@ import androidx.compose.ui.unit.sp
 import com.geomind.app.data.ReminderTrace
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.service.NotificationCaptureStore
+import com.geomind.app.engine.MonitoredAppCatalog
+import com.geomind.app.ui.theme.BrandBlue
+import kotlinx.coroutines.delay
 import com.geomind.app.service.missingBroadcast
 import com.geomind.app.ui.theme.BrandAmber
 import com.geomind.app.ui.theme.BrandGreen
 import com.geomind.app.ui.theme.BrandGreenSoft
 import java.text.SimpleDateFormat
 import java.util.*
-
-internal fun suggestPlaceName(current: String, edited: Boolean, poi: String?): String =
-    if (edited && current.isNotBlank()) current else poi?.trim()?.takeIf(String::isNotEmpty) ?: current
-
-internal fun permissionsReady(grants: List<Boolean>, connected: Boolean) =
-    grants.size == 4 && grants.all { it } && connected
 
 @Composable
 internal fun Disclosure(title: String, initiallyOpen: Boolean = false, ready: Boolean = false, content: @Composable () -> Unit) {
@@ -47,23 +44,52 @@ internal fun Disclosure(title: String, initiallyOpen: Boolean = false, ready: Bo
 @Composable
 internal fun PrivacyRecords(onClear: () -> Unit) {
     val guard = NotificationCaptureStore.guard
-    val counts by guard.counts.collectAsState()
     val clock = remember { SimpleDateFormat("HH:mm:ss", Locale.CHINA) }
     Disclosure("隐私保护记录") {
-        Text("已授权解析 " + counts.authorized + "  ·  未授权拦截 " + counts.blocked + "  ·  汇总跳过 " + counts.summaries, fontSize = 13.sp)
-        Text("未授权正文读取 " + counts.unauthorizedReads + " 次   未授权云端请求 " + counts.unauthorizedSends + " 次",
-            color = if (counts.unauthorizedReads + counts.unauthorizedSends == 0) BrandGreen else BrandAmber, fontSize = 13.sp)
+        val counts by guard.counts.collectAsState()
+        Row(Modifier.fillMaxWidth()) {
+            listOf("已授权解析" to counts.authorized, "未授权拦截" to counts.blocked,
+                "汇总跳过" to counts.summaries).forEach { (label, value) ->
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(value.toString(), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = BrandBlue)
+                    Text(label, fontSize = 12.sp)
+                }
+            }
+        }
+        HorizontalDivider()
+        listOf("未授权正文读取" to counts.unauthorizedReads, "未授权云端请求" to counts.unauthorizedSends)
+            .forEach { (label, value) ->
+                Row(Modifier.fillMaxWidth()) {
+                    Text(label, Modifier.weight(1f), fontSize = 13.sp)
+                    Text("$value 次", color = if (value == 0) BrandGreen else BrandAmber,
+                        fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("诊断模式", Modifier.weight(1f))
             Switch(counts.diagnostic, guard::diagnostics)
         }
-        if (counts.diagnostic) counts.records.forEach { row ->
-            val m = row.fields
-            Text(clock.format(Date(row.time)) + " · " + m.pkg + " · " + row.result, fontSize = 12.sp)
-            if (m.pkg in setOf("com.tencent.mm","com.alibaba.android.rimet")) {
-                val flags = listOf("汇总" to m.summary, "会话标题" to m.conversation, "标题" to m.title,
-                    "大标题" to m.bigTitle, "会话样式标题" to m.styleConversation, "副标题" to m.subText)
-                Text(flags.joinToString("  ") { it.first + if (it.second) "✓" else "–" }, fontSize = 11.sp)
+        if (counts.diagnostic) {
+            Text("只保留开启后最近 30 条处理结果，关闭后清除明细。", fontSize = 12.sp)
+            if (counts.records.isEmpty()) Text("等待新通知…", fontSize = 12.sp)
+            counts.records.forEach { row ->
+                val pkg = row.fields.pkg
+                val app = MonitoredAppCatalog.findByPackage(pkg)?.displayName ?: pkg
+                Text("${clock.format(Date(row.time))} · $app · ${row.result}", fontSize = 12.sp)
+            }
+            val metadata = counts.records.filter {
+                it.fields.pkg == "com.tencent.mm" || it.fields.pkg == "com.alibaba.android.rimet"
+            }
+            if (metadata.isNotEmpty()) {
+                Disclosure("微信与钉钉 · 通知字段是否存在") {
+                    metadata.forEach { row ->
+                        val m = row.fields
+                        val flags = listOf("汇总" to m.summary, "会话标题" to m.conversation, "标题" to m.title,
+                            "大标题" to m.bigTitle, "会话样式标题" to m.styleConversation, "副标题" to m.subText)
+                        Text("${clock.format(Date(row.time))} · ${m.pkg}", fontSize = 12.sp)
+                        Text(flags.joinToString("  ") { it.first + if (it.second) "✓" else "–" }, fontSize = 11.sp)
+                    }
+                }
             }
         }
         Text("仅统计处理结果，不保存消息内容。当前进程内有效。", fontSize = 12.sp)
@@ -80,25 +106,39 @@ internal fun ReminderRecords(
         Text("最近 30 次提醒。提交给系统不代表手机已实际响铃。", fontSize = 12.sp)
         if (events.isEmpty()) Text("暂无提醒记录")
         val groups = remember(events) { events.groupBy { it.instance } }
+        // 页面停留期间也要在下一次到点后刷新；不用定时轮询 Room。
+        val now by produceState(System.currentTimeMillis(), groups) {
+            value = System.currentTimeMillis()
+            for (planned in groups.values.map { it.first().planned }.distinct().sorted()) {
+                val wait = planned - System.currentTimeMillis()
+                if (wait >= 0) delay(wait + 1_000)
+                value = System.currentTimeMillis()
+            }
+        }
         for (rows in groups.values) {
             val last = rows.first()
-            val name = if (hidden) null else tasks.firstOrNull { it.id == last.taskId }?.title
-            val missing = rows.missingBroadcast(System.currentTimeMillis())
-            val title = (name ?: "事项提醒") + " · " + clock.format(Date(last.planned)) + " · v" + last.version
+            val name = last.displayTitle(hidden, tasks)
+            val missing = rows.missingBroadcast(now)
+            val title = "$name · ${clock.format(Date(last.planned))} · v${last.version}"
             key(last.instance) {
+                HorizontalDivider()
                 if (missing) {
-                    Text("⚠ 提醒异常 · 暂未收到系统广播", color = BrandAmber)
-                    TextButton(onClick = onCheck) { Text("前往检查") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("⚠ 提醒异常 · 暂未收到系统广播", Modifier.weight(1f), color = BrandAmber, fontSize = 13.sp)
+                        TextButton(onClick = onCheck) { Text("前往检查") }
+                    }
                 }
-                Disclosure(title) {
-                    for (step in listOf("创建","调度","广播","校验","通知","操作")) {
+                Disclosure(title, initiallyOpen = missing) {
+                    for (step in reminderSteps) {
                         val matches = rows.filter { it.stage == step }.asReversed()
-                        if (matches.isEmpty()) Text("○ " + step + " · 暂无记录", fontSize = 12.sp)
+                        if (matches.isEmpty()) Text("○ $step · 暂无记录", fontSize = 12.sp)
                         matches.forEach { event ->
-                            val bad = event.result.contains("失败") || event.result.startsWith("未调度") ||
-                                event.result.startsWith("无法") || (step == "校验" && event.result != "有效")
-                            Text((if (bad) "⚠ " else "✓ ") + step + " · " + clock.format(Date(event.happened)) +
-                                " · " + event.result, fontSize = 12.sp)
+                            val bad = event.isProblem()
+                            Row {
+                                Text(if (bad) "⚠ " else "✓ ", color = if (bad) BrandAmber else BrandGreen)
+                                Text("$step · ${clock.format(Date(event.happened))} · ${event.result}",
+                                    fontSize = 12.sp)
+                            }
                         }
                     }
                 }

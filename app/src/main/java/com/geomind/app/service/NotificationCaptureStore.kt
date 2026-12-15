@@ -96,6 +96,7 @@ object NotificationCaptureStore {
     private const val KEY_QQ_KEYWORDS = "qq_group_keywords"
     private const val KEY_CUSTOM_APPS = "custom_monitored_apps_json"
     private const val KEY_APP_CONVERSATIONS = "app_conversations_json"
+    private const val KEY_EXCLUDED_TITLES = "excluded_dialog_titles_json"
     private const val KEY_OBSERVED_TITLES = "observed_dialog_titles_json"
     private const val MAX_OBSERVED_TITLES_PER_APP = 30
 
@@ -272,6 +273,8 @@ object NotificationCaptureStore {
                 followedConversations = followed,
                 appConversations = perAppConversations,
                 customApps = customApps,
+                excludedTitles = parseAppConversations(prefs.getString(KEY_EXCLUDED_TITLES, null))
+                    .mapValues { (_, rules) -> rules.map { it.name }.toSet() },
                 dynamicDefaultSmsPackage = defaultSmsPkg
             )
             initialized = true
@@ -295,6 +298,9 @@ object NotificationCaptureStore {
             .putStringSet(KEY_APPS, updated.enabledAppIds)
             .putString(KEY_CUSTOM_APPS, serializeCustomApps(updated.customApps))
             .putString(KEY_APP_CONVERSATIONS, serializeAppConversations(updated.appConversations))
+            .putString(KEY_EXCLUDED_TITLES, serializeAppConversations(updated.excludedTitles.mapValues { (_, names) ->
+                names.map { FollowedConversation(it, ConversationMatch.EXACT) }.toSet()
+            }))
             .remove(KEY_GROUPS)
             .remove(KEY_QQ_KEYWORDS)
             .also { editor ->

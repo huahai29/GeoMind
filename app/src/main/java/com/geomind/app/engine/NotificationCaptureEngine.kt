@@ -88,7 +88,9 @@ data class NotificationWhitelistConfig(
     val followedConversations: Map<FollowedChatApp, Set<FollowedConversation>> = emptyMap(),
     val appConversations: Map<String, Set<FollowedConversation>> = emptyMap(),
     val customApps: List<CustomMonitoredApp> = emptyList(),
-    val dynamicDefaultSmsPackage: String? = null
+    val dynamicDefaultSmsPackage: String? = null,
+    // 用户明确移出的精确对话优先于任何关键词；重新精确加入时才移除这条例外。
+    val excludedTitles: Map<String, Set<String>> = emptyMap()
 ) {
     fun allApps(): List<MonitoredAppDescriptor> =
         MonitoredAppCatalog.allApps + customApps.map { it.toDescriptor() }
@@ -121,9 +123,14 @@ data class NotificationWhitelistConfig(
         } else {
             followedConversations
         }
+        val exact = next.filter { it.match == ConversationMatch.EXACT }.map { it.name }.toSet()
+        val removed = conversationsForApp(appId).filter { it.match == ConversationMatch.EXACT }.map { it.name }
+        val exclusions = (excludedTitles[appId].orEmpty() + removed) - exact
         return copy(
             followedConversations = nextFollowed,
-            appConversations = appConversations + (appId to next)
+            appConversations = appConversations + (appId to next),
+            excludedTitles = if (exclusions.isEmpty()) excludedTitles - appId
+                else excludedTitles + (appId to exclusions)
         )
     }
 
@@ -141,7 +148,8 @@ data class NotificationWhitelistConfig(
         return copy(
             customApps = customApps.filterNot { it.packageName == packageName },
             enabledAppIds = enabledAppIds - appId,
-            appConversations = appConversations - appId
+            appConversations = appConversations - appId,
+            excludedTitles = excludedTitles - appId
         )
     }
 
@@ -181,11 +189,11 @@ data class NotificationWhitelistConfig(
         val conversations = conversationsForApp(desc.id)
         val isStrictChatApp = FollowedChatApp.forPackage(packageName) != null
         if (conversations.isEmpty()) {
-            // QQ/微信/钉钉默认严格白名单（必须显式加入至少一个对话框才放行）；其他 App 未配置对话框白名单时默认整 App 放行
-            return !isStrictChatApp
+            // 未设置过范围的普通应用允许整 App；移出最后一条规则不能反向扩大授权。
+            return !isStrictChatApp && desc.id !in appConversations
         }
         val cleanTitle = cleanConversationTitle(title)
-        if (cleanTitle.isEmpty()) return false
+        if (cleanTitle.isEmpty() || cleanTitle in excludedTitles[desc.id].orEmpty()) return false
         return conversations.any { followed ->
             followed.name.isNotBlank() && when (followed.match) {
                 ConversationMatch.EXACT -> cleanTitle == followed.name

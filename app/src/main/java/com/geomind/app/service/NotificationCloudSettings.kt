@@ -27,6 +27,11 @@ internal object NotificationCloudSettings {
     private const val TOKEN = "encrypted_token"
     private const val ENDPOINT = "endpoint"
     private const val IMPORT_CONSENT = "imports_consent_v2"
+    private const val PAUSED = "custom_paused"
+    private val _savedCustom = MutableStateFlow<String?>(null)
+    val savedCustom = _savedCustom.asStateFlow()
+    private val _imports = MutableStateFlow<Boolean?>(null)
+    val imports = _imports.asStateFlow()
 
     fun importConsent(context: Context): Boolean? {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -35,6 +40,7 @@ internal object NotificationCloudSettings {
 
     fun setImportConsent(context: Context, allowed: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(IMPORT_CONSENT, allowed).apply()
+        _imports.value = allowed
     }
 
     private const val MANAGED_ENABLED = "managed_enabled"
@@ -59,9 +65,12 @@ internal object NotificationCloudSettings {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val address = prefs.getString(ENDPOINT, null)
             val ciphertext = prefs.getString(TOKEN, null)
+            _savedCustom.value = address
+            _imports.value = importConsent(context)
             runCatching {
                 when {
                     prefs.getBoolean(MANAGED_ENABLED, false) -> managedConnection()
+                    prefs.getBoolean(PAUSED, false) -> null
                     address != null && ciphertext != null -> makeConnection(address, decrypt(address, ciphertext))
                     else -> null
                 }
@@ -77,11 +86,14 @@ internal object NotificationCloudSettings {
         val connection = managedConnection(verify = true)
         try {
             check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .remove(ENDPOINT).remove(TOKEN).putBoolean(MANAGED_ENABLED, true).commit()) { "无法保存云解析设置" }
+                .remove(ENDPOINT).remove(TOKEN).remove(PAUSED).putBoolean(MANAGED_ENABLED, true)
+                .putBoolean(IMPORT_CONSENT, false).commit()) { "无法保存云解析设置" }
         } catch (error: Exception) {
             connection.close()
             throw error
         }
+        _savedCustom.value = null
+        _imports.value = false
         activate(connection)
         initialized = true
     }
@@ -93,21 +105,34 @@ internal object NotificationCloudSettings {
             url.fragment == null && url.host != "deepseek.com" && !url.host.endsWith(".deepseek.com")) {
             "请使用团队的 HTTPS 代理地址"
         }
-        val token = userToken.trim()
-        require(token.length in 1..4096 && token.all { it.code in 33..126 }) { "请输入有效的代理访问令牌" }
         val endpoint = url.toString()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val token = if (userToken.isBlank() && canResumeRelay(prefs.getString(ENDPOINT, null), endpoint)) {
+            decrypt(endpoint, checkNotNull(prefs.getString(TOKEN, null)))
+        } else userToken.trim()
+        require(token.length in 1..4096 && token.all { it.code in 33..126 }) { "请输入有效的代理访问令牌" }
         val encrypted = encrypt(endpoint, token)
-        check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .remove(MANAGED_ENABLED).putString(ENDPOINT, endpoint).putString(TOKEN, encrypted).commit()) { "无法保存代理配置" }
+        check(prefs.edit().remove(MANAGED_ENABLED).remove(PAUSED).putBoolean(IMPORT_CONSENT, false)
+            .putString(ENDPOINT, endpoint).putString(TOKEN, encrypted).commit()) { "无法保存代理配置" }
+        _savedCustom.value = endpoint
+        _imports.value = false
         activate(makeConnection(endpoint, token))
         initialized = true
     }
 
     @Synchronized
-    fun disable(context: Context) {
+    fun disable(context: Context, retainCustom: Boolean = false) {
         activate(null)
         initialized = true
-        check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()) { "无法清除代理配置" }
+        _imports.value = false
+        val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        if (retainCustom && _savedCustom.value != null) {
+            edit.putBoolean(PAUSED, true).putBoolean(IMPORT_CONSENT, false)
+        } else {
+            _savedCustom.value = null
+            edit.clear()
+        }
+        check(edit.commit()) { "无法保存关闭状态" }
     }
 
     @Synchronized
@@ -121,6 +146,7 @@ internal object NotificationCloudSettings {
     }
 
     private fun activate(connection: Connection?) {
+        if (active != null) NotificationCaptureStore.invalidateCaptures()
         active?.close()
         active = connection
         _endpoint.value = connection?.endpoint
@@ -179,3 +205,7 @@ internal object NotificationCloudSettings {
         }.doFinal(payload).toString(Charsets.UTF_8)
     }
 }
+
+/** 只允许为完全相同的已保存地址恢复凭据；修改代理地址必须重新输入。 */
+internal fun canResumeRelay(savedEndpoint: String?, target: String) =
+    target.isNotBlank() && savedEndpoint == target
