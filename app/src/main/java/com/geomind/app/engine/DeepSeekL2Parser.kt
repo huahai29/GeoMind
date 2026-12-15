@@ -95,9 +95,15 @@ class DeepSeekL2Parser(
         if (!allowRequest()) throw IOException("云解析授权已关闭")
         val requestBytes = requestJson.toString().toByteArray(Charsets.UTF_8)
         if (requestBytes.size > MAX_REQUEST_BYTES) throw IOException("云解析请求过大")
-        if (!cloudCalls.tryAcquire()) throw IOException("已有云解析正在进行")
+        // Background notifications can wait within the existing total deadline.
+        // Foreground imports keep the immediate offline fallback when the relay is busy.
+        if (allowRequest is CloudPermission) {
+            cloudCalls.acquire()
+        } else if (!cloudCalls.tryAcquire()) throw IOException("已有云解析正在进行")
 
         val responseBodyText = try {
+            currentCoroutineContext().ensureActive()
+            if (!allowRequest()) throw IOException("云解析授权已撤销")
             val token = accessToken()
             if (token.isBlank()) throw IOException("云解析访问令牌未配置")
             val request = Request.Builder()

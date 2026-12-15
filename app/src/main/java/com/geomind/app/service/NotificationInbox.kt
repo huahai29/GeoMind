@@ -9,6 +9,8 @@ import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.TaskPatch
 import com.geomind.app.engine.PatchField
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -22,6 +24,8 @@ internal object NotificationInbox {
             .joinToString("") { "%02x".format(it) }
     }
 
+    private class CaptureRevoked : RuntimeException()
+
     suspend fun publish(
         db: GeoMindDatabase,
         entries: List<NotificationInboxEntry>,
@@ -29,16 +33,20 @@ internal object NotificationInbox {
         onInserted: (List<NotificationInboxEntry>) -> Unit = {},
         allowed: () -> Boolean
     ) {
-        db.withTransaction {
-            if (!allowed()) return@withTransaction
-            val inbox = db.notificationInboxDao()
-            val inserted = entries.filter { inbox.insert(it) != -1L }
-            if (allowed()) {
+        try {
+            db.withTransaction {
+                if (!allowed()) return@withTransaction
+                val inbox = db.notificationInboxDao()
+                val inserted = entries.filter { inbox.insert(it) != -1L }
+                inbox.prune(now - RETENTION_MS)
+                // Roll back the whole write (including pruning) when consent changes mid-transaction.
+                currentCoroutineContext().ensureActive()
+                if (!allowed()) throw CaptureRevoked()
                 onInserted(inserted)
-            } else {
-                inserted.forEach { inbox.delete(it.id) }
+                currentCoroutineContext().ensureActive()
             }
-            inbox.prune(now - RETENTION_MS)
+        } catch (_: CaptureRevoked) {
+            // This is an expected discard, not an offline retry.
         }
     }
 

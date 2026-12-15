@@ -1,6 +1,7 @@
 package com.geomind.app.service
 
 import com.geomind.app.engine.NotificationWhitelistConfig
+import com.geomind.app.engine.cleanConversationTitle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -9,6 +10,23 @@ internal data class CaptureMetadata(
     val pkg: String, val summary: Boolean, val conversation: Boolean = false, val title: Boolean = false,
     val bigTitle: Boolean = false, val styleConversation: Boolean = false, val subText: Boolean = false
 )
+
+/**
+ * A MessagingStyle heading can identify a sender rather than the conversation.
+ * Never downgrade conflicting or generic conversation keys to that heading.
+ * Preserve the raw count suffix: the extractor still needs it to identify previews.
+ */
+internal fun trustedConversationTitle(
+    conversation: String?, hiddenConversation: String?, title: String?, messagingStyle: Boolean
+): String? {
+    val explicit = listOfNotNull(conversation, hiddenConversation).filter { it.isNotBlank() }
+    if (explicit.isNotEmpty()) {
+        val identity = explicit.map(::cleanConversationTitle).distinct().singleOrNull()
+        return explicit.first().takeUnless { identity.isNullOrEmpty() }
+    }
+    if (messagingStyle) return null
+    return title?.takeIf { cleanConversationTitle(it).isNotEmpty() }
+}
 
 internal data class GuardRecord(val time: Long, val fields: CaptureMetadata, val result: String)
 internal data class PrivacyCounts(
@@ -37,7 +55,8 @@ internal class CaptureGuard {
             state.update { it.copy(summaries = it.summaries + 1).record(meta, "汇总跳过") }
             return null
         }
-        discover(title)
+        // Candidate discovery cannot update this capture's immutable authorization snapshot.
+        if (!title.isNullOrBlank()) discover(title)
         if (!config.allowsNotification(meta.pkg, title)) {
             state.update { it.copy(blocked = it.blocked + 1).record(meta, "未授权拦截") }
             return null
@@ -65,6 +84,11 @@ internal data class CaptureTicket(val generation: Long, val pkg: String, val tit
 
 internal class RebindThrottle {
     private var last: Long? = null
+    fun reset() { last = null }
+
+    fun stillWaiting(startedAt: Long, granted: Boolean, connected: Boolean) =
+        granted && !connected && last == startedAt
+
     fun request(now: Long, granted: Boolean, connected: Boolean): Boolean {
         if (!granted || connected || last?.let { now - it < 30_000 } == true) return false
         last = now

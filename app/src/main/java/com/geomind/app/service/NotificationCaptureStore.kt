@@ -70,12 +70,17 @@ object NotificationCaptureStore {
     fun requestConnection(context: Context) {
         val granted = refreshSystemAccess(context)
         if (!granted || isListenerConnected.value) disconnected.value = false
-        if (!rebindThrottle.request(android.os.SystemClock.elapsedRealtime(), granted, isListenerConnected.value)) return
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        if (!rebindThrottle.request(startedAt, granted, isListenerConnected.value)) return
         disconnected.value = false
         val component = android.content.ComponentName(context, GeoMindNotificationListener::class.java)
         runCatching { android.service.notification.NotificationListenerService.requestRebind(component) }
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            disconnected.value = hasSystemAccess.value && !isListenerConnected.value
+            synchronized(this) {
+                if (rebindThrottle.stillWaiting(startedAt, hasSystemAccess.value, isListenerConnected.value)) {
+                    disconnected.value = true
+                }
+            }
         }, 6_000)
     }
 
@@ -134,9 +139,14 @@ object NotificationCaptureStore {
     fun refreshSystemAccess(context: Context): Boolean {
         val granted = context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
         if (!granted && _hasSystemAccess.value) {
-            _generation.value++
+            invalidateCaptures()
             _incompleteCards.value = emptyList()
+            _observedDialogTitles.value = emptyMap()
             previews.clear()
+        }
+        if (!granted) {
+            rebindThrottle.reset()
+            disconnected.value = false
         }
         _hasSystemAccess.value = granted
         return granted
@@ -165,9 +175,14 @@ object NotificationCaptureStore {
 
     @Volatile private var activeTitleReader: ((Set<String>) -> List<String>)? = null
     @Volatile private var initialized = false
-    private val _generation = MutableStateFlow(0L)
-    val generationChanges = _generation.asStateFlow()
-    val generation: Long get() = _generation.value
+    private val captures = CaptureEpoch(this)
+    val generation: Long get() = captures.current
+
+    internal fun invalidateCaptures() = captures.invalidate()
+
+    internal suspend fun processCapture(expected: Long, parse: suspend () -> Unit) =
+        captures.process(expected, parse)
+
     @Volatile var metricsGeneration = 0L
         private set
 
@@ -180,9 +195,12 @@ object NotificationCaptureStore {
         titleReader: ((Set<String>) -> List<String>)? = null
     ) {
         activeTitleReader = if (connected) titleReader else null
-        if (!connected && _isListenerConnected.value) _generation.value++
+        if (!connected && _isListenerConnected.value) invalidateCaptures()
         _isListenerConnected.value = connected
-        if (connected) disconnected.value = false
+        if (connected) {
+            rebindThrottle.reset()
+            disconnected.value = false
+        }
     }
 
     fun currentConversationTitles(app: FollowedChatApp): List<String> =
@@ -198,18 +216,15 @@ object NotificationCaptureStore {
      */
     @Synchronized
     fun recordObservedDialogTitle(context: Context?, appId: String, rawTitle: String?) {
+        context?.let(::ensureLoaded)
         val cleaned = cleanConversationTitle(rawTitle)
         if (cleaned.isEmpty()) return
         val currentMap = _observedDialogTitles.value
         val existing = currentMap[appId].orEmpty()
         if (existing.firstOrNull() == cleaned) return
         val updatedList = (listOf(cleaned) + existing.filterNot { it == cleaned }).take(MAX_OBSERVED_TITLES_PER_APP)
-        val nextMap = currentMap + (appId to updatedList)
-        _observedDialogTitles.value = nextMap
-        context?.applicationContext?.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            ?.edit()
-            ?.putString(KEY_OBSERVED_TITLES, serializeObservedTitles(nextMap))
-            ?.apply()
+        // Discovery is ephemeral: only explicitly followed conversations belong on disk.
+        _observedDialogTitles.value = currentMap + (appId to updatedList)
     }
 
     @Synchronized
@@ -249,7 +264,7 @@ object NotificationCaptureStore {
                     perAppConversations[chatApp.appId] = set
                 }
             }
-            _observedDialogTitles.value = parseObservedTitles(prefs.getString(KEY_OBSERVED_TITLES, null))
+            if (prefs.contains(KEY_OBSERVED_TITLES)) prefs.edit().remove(KEY_OBSERVED_TITLES).apply()
             _config.value = NotificationWhitelistConfig(
                 masterListenEnabled = master,
                 enabledAppIds = migrateEnabledNotificationApps(apps, groupNames) +
@@ -268,7 +283,7 @@ object NotificationCaptureStore {
         ensureLoaded(context)
         val updated = transform(_config.value)
         if (updated == _config.value) return
-        _generation.value++
+        invalidateCaptures()
         _config.value = updated
         previews.entries.removeAll { (_, preview) -> !updated.allowsNotification(preview.packageName, preview.title) }
         _incompleteCards.update { cards ->
@@ -348,7 +363,7 @@ object NotificationCaptureStore {
 
     @Synchronized
     fun clearMetricsAndPending() {
-        _generation.value++
+        invalidateCaptures()
         clearMetrics()
         _incompleteCards.value = emptyList()
         _observedDialogTitles.value = emptyMap()
@@ -422,35 +437,6 @@ object NotificationCaptureStore {
                         if (name.isNotEmpty()) set.add(FollowedConversation(name, match))
                     }
                     put(appId, set)
-                }
-            }
-        }.getOrDefault(emptyMap())
-    }
-
-    private fun serializeObservedTitles(map: Map<String, List<String>>): String {
-        val root = JSONObject()
-        map.forEach { (appId, titles) ->
-            root.put(appId, JSONArray(titles))
-        }
-        return root.toString()
-    }
-
-    private fun parseObservedTitles(raw: String?): Map<String, List<String>> {
-        if (raw.isNullOrBlank()) return emptyMap()
-        return runCatching {
-            val root = JSONObject(raw)
-            buildMap {
-                val keys = root.keys()
-                while (keys.hasNext()) {
-                    val appId = keys.next()
-                    val arr = root.optJSONArray(appId) ?: continue
-                    val list = buildList {
-                        for (i in 0 until arr.length()) {
-                            val title = arr.optString(i).trim()
-                            if (title.isNotEmpty()) add(title)
-                        }
-                    }
-                    if (list.isNotEmpty()) put(appId, list)
                 }
             }
         }.getOrDefault(emptyMap())
