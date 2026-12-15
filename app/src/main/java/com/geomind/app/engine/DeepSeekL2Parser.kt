@@ -2,6 +2,7 @@ package com.geomind.app.engine
 
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -69,6 +70,19 @@ class DeepSeekL2Parser(
     ): List<ParsedProposalItem> {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return emptyList()
+        // 获取中转令牌和解析 HTTP 请求共用总时限，调用方主动取消仍向上传播。
+        return withTimeoutOrNull(TimeUnit.SECONDS.toMillis(config.timeoutSeconds)) {
+            parseWithinDeadline(trimmed, sourceApp, messageTimestampMillis, activeTasks, allowRequest)
+        } ?: throw IOException("云解析总时限已到")
+    }
+
+    private suspend fun parseWithinDeadline(
+        trimmed: String,
+        sourceApp: String,
+        messageTimestampMillis: Long?,
+        activeTasks: List<TaskEntity>,
+        allowRequest: () -> Boolean
+    ): List<ParsedProposalItem> {
 
         val bundle = masker.buildMaskedBundle(trimmed, activeTasks)
         val requestJson = buildChatCompletionsRequestBody(
@@ -117,31 +131,8 @@ class DeepSeekL2Parser(
         )
     }
 
-    private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { continuation ->
-        continuation.invokeOnCancellation { cancel() }
-        enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                continuation.resumeWithException(e)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                val body = try {
-                    response.use {
-                        if (!continuation.isActive) return
-                        if (!it.isSuccessful) throw IOException("DeepSeek HTTP ${it.code}")
-                        it.peekBody(MAX_RESPONSE_BYTES + 1).use { preview ->
-                            if (preview.contentLength() > MAX_RESPONSE_BYTES) throw IOException("DeepSeek 响应过大")
-                            preview.string()
-                        }
-                    }
-                } catch (e: IOException) {
-                    continuation.resumeWithException(e)
-                    return
-                }
-                continuation.resume(body)
-            }
-        })
-    }
+    private suspend fun Call.awaitBody(): String =
+        awaitBoundedBody(MAX_RESPONSE_BYTES) { IOException("DeepSeek HTTP $it") }
 
     internal fun buildChatCompletionsRequestBody(
         bundle: PrivacyMasker.MaskedRequestBundle,
@@ -413,4 +404,33 @@ class DeepSeekL2Parser(
 }
 """.trimIndent()
     }
+}
+
+internal suspend fun Call.awaitBoundedBody(
+    limit: Long,
+    httpError: (Int) -> IOException
+): String = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            continuation.resumeWithException(e)
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            val body = try {
+                response.use {
+                    if (!continuation.isActive) return
+                    if (!it.isSuccessful) throw httpError(it.code)
+                    it.peekBody(limit + 1).use { preview ->
+                        if (preview.contentLength() > limit) throw IOException("云解析响应过大")
+                        preview.string()
+                    }
+                }
+            } catch (e: IOException) {
+                continuation.resumeWithException(e)
+                return
+            }
+            continuation.resume(body)
+        }
+    })
 }

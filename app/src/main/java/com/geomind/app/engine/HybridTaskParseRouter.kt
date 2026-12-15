@@ -52,6 +52,9 @@ class HybridTaskParseRouter(
 
         // 复杂口语/多事项/疑似变更 -> 尝试走全请求脱敏 L2 DeepSeek
         val cloudInput = l2Parser?.let { selectCloudInput(cloudBody, localProposals) }
+        val review = if (l2Parser != null && PRIVATE_CONTEXT.containsMatchIn(cloudBody)) {
+            "含隐私信息的片段仅在本机核对"
+        } else null
         if (l2Parser != null && !cloudInput.isNullOrEmpty() && allowCloud()) {
             return try {
                 val l2Proposals = l2Parser.parse(
@@ -75,7 +78,7 @@ class HybridTaskParseRouter(
                 }
                 val combined = pending.distinctProposals()
                 HybridParseResult(combined, if (combined.any { it.routeLayer == DeepSeekL2Parser.ROUTE_LAYER_L2 })
-                    DeepSeekL2Parser.ROUTE_LAYER_L2 else ROUTE_LAYER_L1)
+                    DeepSeekL2Parser.ROUTE_LAYER_L2 else ROUTE_LAYER_L1, fallbackReason = review)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -89,7 +92,8 @@ class HybridTaskParseRouter(
 
         return HybridParseResult(
             proposals = localProposals,
-            routeLayer = ROUTE_LAYER_L1
+            routeLayer = ROUTE_LAYER_L1,
+            fallbackReason = review
         )
     }
 

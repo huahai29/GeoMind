@@ -9,10 +9,8 @@ import com.geomind.app.BuildConfig
 import com.geomind.app.engine.DeepSeekConfig
 import com.geomind.app.engine.DeepSeekL2Parser
 import com.geomind.app.engine.HybridTaskParseRouter
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.runInterruptible
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.IOException
@@ -148,7 +146,7 @@ internal object NotificationCloudSettings {
         }.build()
         val parser = DeepSeekL2Parser(config, client = client, accessToken = {
             if (!enabled.get()) throw IOException("云解析已关闭")
-            if (managedToken == null) token else runInterruptible(Dispatchers.IO) { managedToken.get() }
+            managedToken?.awaitToken() ?: token
         })
         return Connection(endpoint, HybridTaskParseRouter(l2Parser = parser), client, enabled, managedToken)
     }
