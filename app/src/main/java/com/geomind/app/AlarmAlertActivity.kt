@@ -96,6 +96,7 @@ class AlarmAlertActivity : ComponentActivity() {
             GeoMindTheme {
                 AlarmAlertScreen(
                     onDismissAlarm = {
+                        alarmPayload?.let { com.geomind.app.service.AlarmJournal.mark(this, it, "操作", "关闭") }
                         stopAlarmRingAndVibrate()
                         finish()
                     },

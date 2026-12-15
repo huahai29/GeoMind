@@ -236,7 +236,24 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
             }
         }
     }
+    val exactNeeded by TaskReminderScheduler.needsExactPermission.collectAsState()
+    var dismissedExact by remember(exactNeeded) { mutableStateOf(false) }
+    if (exactNeeded && !dismissedExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        AlertDialog(onDismissRequest = { dismissedExact = true },
+            title = { Text("请开启精确闹钟") },
+            text = { Text("此提醒尚未调度。请开启精确闹钟，或明确允许在未授权时使用可能延迟的普通提醒。") },
+            confirmButton = { TextButton(onClick = {
+                dismissedExact = true
+                appContext.openSystemSettings(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.fromParts("package", appContext.packageName, null)))
+            }) { Text("去开启") } },
+            dismissButton = { TextButton(onClick = {
+                TaskReminderScheduler.acceptOrdinary(appContext)
+                viewModel.rescheduleAllRemindersNow()
+            }) { Text("允许普通提醒") } })
+    }
     val requestReminderPermission: (Long?) -> Unit = { remindAt ->
+        if (remindAt != null) dismissedExact = false
         if (remindAt != null && remindAt > System.currentTimeMillis() &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -1541,6 +1558,22 @@ private fun PrivacyCenterScreen(
         }
 
         item {
+            var showGuide by remember { mutableStateOf(false) }
+            TextButton(onClick = { showGuide = !showGuide }) { Text("后台提醒设置与排查") }
+            if (showGuide) {
+                Text(backgroundGuide(Build.MANUFACTURER), fontSize = 13.sp)
+                Text("系统设置中强行停止应用后闹钟无法触发。各机型设置名称可能不同。", color = BrandAmber, fontSize = 12.sp)
+                Row {
+                    TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }) {
+                        Text("忽略电池优化")
+                    }
+                    TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null))) }) { Text("应用详情设置") }
+                }
+            }
+        }
+
+        item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = BrandGreenSoft),
                 shape = RoundedCornerShape(16.dp)
@@ -2277,6 +2310,15 @@ private fun PermissionRow(title: String, granted: Boolean, onAction: () -> Unit)
             Text(if (granted) "去管理" else "去开启")
         }
     }
+}
+
+internal fun backgroundGuide(manufacturer: String): String = when (manufacturer.lowercase()) {
+    "vivo", "iqoo" -> "① 电池中允许知途后台高耗电  ② 权限管理中允许自启动"
+    "xiaomi", "redmi" -> "① 应用省电策略设为无限制  ② 允许后台自启动"
+    "oppo", "oneplus", "realme" -> "① 应用耗电管理允许后台活动  ② 允许自启动"
+    "huawei", "honor" -> "① 在兼容 Android 的系统中打开应用启动管理  ② 改为手动并允许自启动、后台活动"
+    "samsung" -> "① 从深度休眠应用中移出知途  ② 应用电池设置选择不受限制"
+    else -> "① 打开知途应用详情中的电池设置  ② 允许后台使用并选择不受限制"
 }
 
 private fun Context.openSystemSettings(intent: Intent) {
