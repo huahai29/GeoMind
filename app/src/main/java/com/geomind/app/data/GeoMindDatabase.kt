@@ -74,19 +74,33 @@ abstract class GeoMindDatabase : RoomDatabase() {
         ))
     }
 
+    /** 启动、重启、升级、恢复授权共用同一持久化队列。已有的旧请求码不能被覆盖。 */
+    internal suspend fun enqueueActiveReminders(nowMillis: Long): List<Long> = withTransaction {
+        val queued = reminderChangeDao().pendingTaskIds().toSet()
+        val active = taskDao().getActiveTasks()
+        for (task in active) {
+            if (task.id !in queued && (task.remindAtMillis ?: 0L) > nowMillis)
+                recordReminderChange(null, task)
+        }
+        active.map { it.id }
+    }
+
     internal suspend fun applyPendingReminderChanges(
         cancel: (Int, Long) -> Unit,
         schedule: (TaskEntity) -> Unit,
         onFailure: (RuntimeException) -> Unit
     ) {
-        for (id in reminderChangeDao().pendingIds()) {
+        val pending = reminderChangeDao()
+        for (taskId in pending.pendingTaskIds()) {
             try {
                 withTransaction {
-                    val change = reminderChangeDao().get(id) ?: return@withTransaction
-                    val current = taskDao().getById(change.taskId)
-                    change.oldRequestCode?.let { cancel(it, change.taskId) }
-                    current?.let(schedule)
-                    reminderChangeDao().delete(id)
+                    // 多次编辑合并为一次调度；任一步失败时保留整组，按最新版本幂等重试。
+                    val changes = pending.forTask(taskId)
+                    if (changes.isEmpty()) return@withTransaction
+                    val current = taskDao().getById(taskId)
+                    changes.mapNotNull { it.oldRequestCode }.distinct().forEach { cancel(it, taskId) }
+                    if (current != null && !current.isCompleted && current.remindAtMillis != null) schedule(current)
+                    pending.deleteForTask(taskId)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e

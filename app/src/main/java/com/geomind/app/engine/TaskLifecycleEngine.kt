@@ -86,7 +86,7 @@ object ReminderDeliveryGuard {
 }
 
 /**
- * 闹钟底层调度抽象，便于在单元测试中验证重启恢复与精确闹钟权限关闭后的降级行为
+ * 闹钟底层调度抽象，便于在单元测试中验证重启恢复与精确闹钟权限关闭后的显式选择
  */
 interface AlarmGateway {
     fun canScheduleExactAlarms(): Boolean
@@ -102,6 +102,32 @@ data class RescheduleReport(
     val skippedTaskIds: List<Long>
 )
 
+internal enum class AlarmMode(val label: String) {
+    EXACT("精确 setAlarmClock"),
+    ORDINARY("普通提醒，可能延迟")
+}
+
+internal class ExactPermissionRequired : IllegalStateException("未调度，待授权精确闹钟")
+
+/** 全屏权限不参与调度；拒绝精确且未明确选择普通提醒时，调用方不得确认待办队列。 */
+internal fun scheduleCurrent(
+    task: TaskEntity, now: Long, gateway: AlarmGateway, ordinaryAccepted: Boolean
+): AlarmMode? {
+    if (task.isCompleted || (task.remindAtMillis ?: 0L) <= now) return null
+    if (gateway.canScheduleExactAlarms()) {
+        try {
+            gateway.scheduleExact(task)
+            return AlarmMode.EXACT
+        } catch (error: SecurityException) {
+            // 检查权限和申请闹钟之间可能撤权。其他平台错误仍按原错误记录、重试。
+            if (gateway.canScheduleExactAlarms()) throw error
+        }
+    }
+    if (!ordinaryAccepted) throw ExactPermissionRequired()
+    gateway.scheduleInexact(task)
+    return AlarmMode.ORDINARY
+}
+
 /**
  * 开机恢复（BOOT_COMPLETED / TIME_CHANGED / MY_PACKAGE_REPLACED）与
  * 精确闹钟权限恢复（ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED）共用重排协调器
@@ -111,7 +137,8 @@ object AlarmRescheduleCoordinator {
     fun rescheduleAllActiveReminders(
         tasks: List<TaskEntity>,
         nowMillis: Long,
-        gateway: AlarmGateway
+        gateway: AlarmGateway,
+        ordinaryAccepted: Boolean = false
     ): RescheduleReport {
         val exactAllowed = gateway.canScheduleExactAlarms()
         val exactIds = mutableListOf<Long>()
@@ -119,17 +146,15 @@ object AlarmRescheduleCoordinator {
         val skippedIds = mutableListOf<Long>()
 
         for (task in tasks) {
-            val triggerAt = task.remindAtMillis
-            if (task.isCompleted || triggerAt == null || triggerAt <= nowMillis) {
-                skippedIds.add(task.id)
-                continue
+            val mode = try {
+                scheduleCurrent(task, nowMillis, gateway, ordinaryAccepted)
+            } catch (_: ExactPermissionRequired) {
+                null
             }
-            if (exactAllowed) {
-                gateway.scheduleExact(task)
-                exactIds.add(task.id)
-            } else {
-                gateway.scheduleInexact(task)
-                inexactIds.add(task.id)
+            when (mode) {
+                AlarmMode.EXACT -> exactIds.add(task.id)
+                AlarmMode.ORDINARY -> inexactIds.add(task.id)
+                null -> skippedIds.add(task.id)
             }
         }
 

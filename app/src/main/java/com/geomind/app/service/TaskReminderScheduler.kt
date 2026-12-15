@@ -19,7 +19,9 @@ import com.geomind.app.MainActivity
 import com.geomind.app.data.GeoMindDatabase
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.engine.AlarmGateway
-import com.geomind.app.engine.AlarmRescheduleCoordinator
+import com.geomind.app.engine.AlarmMode
+import com.geomind.app.engine.ExactPermissionRequired
+import com.geomind.app.engine.scheduleCurrent
 import com.geomind.app.engine.ReminderDeliveryDecision
 import com.geomind.app.engine.ReminderDeliveryGuard
 import com.geomind.app.PrivacySettings
@@ -31,6 +33,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 定时防漏闹钟与顺路合并行动卡调度器
@@ -41,13 +45,18 @@ import kotlinx.coroutines.launch
  * 4. 升级为真正系统级闹钟体验：setAlarmClock 穿透休眠 + 独立闹钟声道（USAGE_ALARM）持续响铃 + 锁屏全屏唤醒 AlarmAlertActivity + 5分钟小睡。
  */
 object TaskReminderScheduler {
+    private val reconciliation = Mutex()
     val needsExactPermission = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     internal fun capabilities(context: Context): AlarmCapabilities {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = nm.getNotificationChannel(CHANNEL_REMINDER)
-        return AlarmCapabilities(canScheduleExactAlarms(context), Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent(),
-            nm.areNotificationsEnabled(), channel != null && channel.importance > NotificationManager.IMPORTANCE_NONE,
+        // 权限探测出错也不能阻止普通渠道通知。
+        val fullScreen = Build.VERSION.SDK_INT < 34 || runCatching { nm.canUseFullScreenIntent() }.getOrDefault(false)
+        val postGranted = Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(
+            android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        return AlarmCapabilities(runCatching { canScheduleExactAlarms(context) }.getOrDefault(false), fullScreen,
+            postGranted && nm.areNotificationsEnabled(), channel != null && channel.importance > NotificationManager.IMPORTANCE_NONE,
             channel != null && channel.importance >= NotificationManager.IMPORTANCE_DEFAULT && channel.sound != null)
     }
 
@@ -173,18 +182,6 @@ object TaskReminderScheduler {
         }
     }
 
-    private fun scheduleReminder(context: Context, task: TaskEntity) {
-        val triggerAt = task.remindAtMillis ?: return
-        if (triggerAt <= System.currentTimeMillis() || task.isCompleted) return
-
-        val gateway = AndroidAlarmGateway(context.applicationContext)
-        if (gateway.canScheduleExactAlarms()) {
-            gateway.scheduleExact(task)
-        } else {
-            gateway.scheduleInexact(task)
-        }
-    }
-
     /**
      * 改期确认、只改教室重挂、关闭闹钟、任务完成或删除时调用：凭 alarmRequestCode 彻底撤销旧闹钟
      */
@@ -196,36 +193,68 @@ object TaskReminderScheduler {
         nm.cancel(ScheduledReminderPayload.tag(taskId, alarmRequestCode), ALARM_ID)
     }
 
-    suspend fun reconcilePendingReminders(context: Context): Boolean {
-        val appContext = context.applicationContext
+    suspend fun reconcilePendingReminders(context: Context): Boolean = reconciliation.withLock {
+        drainChanges(context.applicationContext, System.currentTimeMillis()) { _, _ -> }
+    }
+
+    private suspend fun drainChanges(
+        appContext: Context, nowMillis: Long, onScheduled: (Long, AlarmMode) -> Unit
+    ): Boolean {
         var synced = true
+        val gateway = AndroidAlarmGateway(appContext)
+        val ordinary = ordinaryAccepted(appContext)
+        var waiting = false
         GeoMindDatabase.getInstance(appContext).applyPendingReminderChanges(
             cancel = { code, id -> cancelReminder(appContext, code, id) },
-            schedule = { task -> scheduleReminder(appContext, task) },
+            schedule = { task ->
+                try {
+                    val mode = scheduleCurrent(task, nowMillis, gateway, ordinary)
+                    if (mode != null) {
+                        AlarmJournal.scheduled(appContext, task, mode.label, mode.label)
+                        onScheduled(task.id, mode)
+                    } else {
+                        AlarmJournal.scheduled(appContext, task, "未调度，恢复时已过期", "定时提醒")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: RuntimeException) {
+                    val result = if (e is ExactPermissionRequired) {
+                        waiting = true
+                        "未调度，待授权精确闹钟"
+                    } else "调度失败 " + e.javaClass.simpleName
+                    AlarmJournal.scheduled(appContext, task, result, if (ordinary) "精确优先，允许普通" else "精确闹钟")
+                    throw e // 不确认队列：授权恢复、重启或下次编辑时重新处理
+                }
+            },
             onFailure = { error ->
                 synced = false
-                Log.e("GeoMindAlarm", "Reminder reconciliation will be retried", error)
+                if (error !is ExactPermissionRequired)
+                    Log.e("GeoMindAlarm", "Reminder reconciliation will be retried", error)
             }
         )
+        if (waiting || synced) needsExactPermission.value = waiting
         return synced
     }
 
-    /**
-     * 开机恢复与精确闹钟权限恢复共用重排入口
-     */
+    /** 恢复时先落库，再逐事项独立提交。单个失败不影响其他闹钟，也不会把待授权误报为已降级。 */
     suspend fun rescheduleAllActiveReminders(
         context: Context,
         nowMillis: Long = System.currentTimeMillis()
-    ): RescheduleReport {
+    ): RescheduleReport = reconciliation.withLock {
         val appContext = context.applicationContext
         val db = GeoMindDatabase.getInstance(appContext)
-        reconcilePendingReminders(appContext)
-        return db.withTransaction {
-            AlarmRescheduleCoordinator.rescheduleAllActiveReminders(
-                tasks = db.taskDao().getActiveTasks(),
-                nowMillis = nowMillis,
-                gateway = AndroidAlarmGateway(appContext)
+        try {
+            val activeIds = db.enqueueActiveReminders(nowMillis)
+            val scheduled = mutableMapOf<Long, AlarmMode>()
+            drainChanges(appContext, nowMillis) { id, mode -> scheduled[id] = mode }
+            RescheduleReport(
+                canScheduleExactAlarms(appContext),
+                scheduled.filterValues { it == AlarmMode.EXACT }.keys.toList(),
+                scheduled.filterValues { it == AlarmMode.ORDINARY }.keys.toList(),
+                activeIds.filterNot(scheduled::containsKey)
             )
+        } finally {
+            AlarmJournal.checkMissed(appContext)
         }
     }
 
@@ -304,27 +333,18 @@ private class AndroidAlarmGateway(private val context: Context) : AlarmGateway {
             context = context,
             task = task,
             flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        ) ?: return
-        try {
-            // 使用系统最高优先级 AlarmClock 通道：穿透 Doze 休眠最准时，状态栏显示系统闹钟图标
-            val showIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val showPi = PendingIntent.getActivity(
-                context,
-                task.alarmRequestCode,
-                showIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showPi), pi)
-            TaskReminderScheduler.needsExactPermission.value = false
-            AlarmJournal.scheduled(context, task, "精确 setAlarmClock")
-        } catch (_: SecurityException) {
-            scheduleInexact(task)
-        } catch (error: RuntimeException) {
-            AlarmJournal.scheduled(context, task, "调度失败 " + error.javaClass.simpleName)
-            throw error
+        ) ?: error("无法创建精确闹钟请求")
+        // setAlarmClock 用于精确调度，是否展示全屏通知由到点时的系统权限决定。
+        val showIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
+        val showPi = PendingIntent.getActivity(
+            context,
+            task.alarmRequestCode,
+            showIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showPi), pi)
     }
 
     override fun scheduleInexact(task: TaskEntity) {
@@ -334,19 +354,8 @@ private class AndroidAlarmGateway(private val context: Context) : AlarmGateway {
             context = context,
             task = task,
             flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        ) ?: return
-        if (!TaskReminderScheduler.ordinaryAccepted(context)) {
-            TaskReminderScheduler.needsExactPermission.value = true
-            AlarmJournal.scheduled(context, task, "未调度，待授权精确闹钟")
-            return
-        }
-        try {
-            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-            AlarmJournal.scheduled(context, task, "普通提醒，可能延迟")
-        } catch (error: RuntimeException) {
-            AlarmJournal.scheduled(context, task, "调度失败 " + error.javaClass.simpleName)
-            throw error
-        }
+        ) ?: error("无法创建普通提醒请求")
+        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
     }
 
     override fun cancel(alarmRequestCode: Int, taskId: Long) {
@@ -393,37 +402,39 @@ class TaskReminderReceiver : BroadcastReceiver() {
         }.getOrNull()
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
+            var status = "权限状态未知"
+            var stage = "校验"
             try {
-                AlarmJournal.mark(appContext, payload, "广播", "延迟 " + (received - payload.expectedRemindAtMillis) + " ms")
+                val delay = received - payload.expectedRemindAtMillis
+                AlarmJournal.mark(appContext, payload, "广播", "延迟 " + (if (delay >= 0L) "+" else "") + delay + " ms", received)
                 val currentTask = GeoMindDatabase.getInstance(appContext).taskDao().getById(payload.taskId)
                 val decision = ReminderDeliveryGuard.evaluate(payload, currentTask)
                 if (decision is ReminderDeliveryDecision.Drop) {
-                    Log.i("GeoMindAlarm", "Scheduled reminder ignored: ${decision.reason}")
+                    AlarmJournal.mark(appContext, payload, "校验", decision.guardResult(currentTask))
+                    return@launch
                 }
-                AlarmJournal.mark(
-                    appContext,
-                    payload,
-                    "校验",
-                    (decision as? ReminderDeliveryDecision.Drop)?.reason?.name ?: "有效"
-                )
                 if (decision is ReminderDeliveryDecision.Deliver) {
+                    stage = "通知"
                     TaskReminderScheduler.ensureChannels(appContext)
                     val capabilities = TaskReminderScheduler.capabilities(appContext)
+                    status = capabilities.status
                     if (!capabilities.canPost) {
+                        AlarmJournal.mark(appContext, payload, "校验", decision.guardResult(currentTask))
                         AlarmJournal.mark(appContext, payload, "通知", "无法提交 · " + capabilities.status)
                         return@launch
                     }
                     // 事务内再次核对版本，避免查库后到闹钟投递之间恰好发生改期。
                     val db = GeoMindDatabase.getInstance(appContext)
                     db.withTransaction {
-                        val latest = ReminderDeliveryGuard.evaluate(payload, db.taskDao().getById(payload.taskId))
-                        if (latest is ReminderDeliveryDecision.Drop) {
-                            AlarmJournal.mark(appContext, payload, "校验", latest.reason.name)
-                            return@withTransaction
-                        }
+                        val latestTask = db.taskDao().getById(payload.taskId)
+                        val latest = ReminderDeliveryGuard.evaluate(payload, latestTask)
+                        AlarmJournal.mark(appContext, payload, "校验", latest.guardResult(latestTask))
+                        if (latest !is ReminderDeliveryDecision.Deliver) return@withTransaction
 
                         val notificationId = TaskReminderScheduler.ALARM_ID
-                        val serviceRinging = AlarmSoundService.request(appContext, payload)
+                        // 全屏关闭时直接由闹钟渠道播放，不请求前台服务，也不将通知设为静音。
+                        val serviceRinging = capabilities.useFullScreen && capabilities.sound &&
+                            AlarmSoundService.request(appContext, payload)
 
                         val alarmActivityIntent = Intent(appContext, AlarmAlertActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -464,7 +475,7 @@ class TaskReminderReceiver : BroadcastReceiver() {
 
                         val alarmSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                        val content = ReminderText.alarm(PrivacySettings.hidden(appContext), decision.title, decision.detail)
+                        val content = ReminderText.alarm(PrivacySettings.hidden(appContext), latest.title, latest.detail)
                         val notification = NotificationCompat.Builder(appContext, TaskReminderScheduler.CHANNEL_REMINDER)
                             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                             .setContentTitle(content.title)
@@ -486,7 +497,7 @@ class TaskReminderReceiver : BroadcastReceiver() {
                             .build()
 
                         // FLAG_INSISTENT：让闹钟铃声与震动持续循环，直到用户点关闭或点进全屏响铃页
-                        if (!serviceRinging) notification.flags = notification.flags or Notification.FLAG_INSISTENT
+                        if (!serviceRinging && capabilities.sound) notification.flags = notification.flags or Notification.FLAG_INSISTENT
 
                         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                         nm.notify(payload.notificationTag, notificationId, notification)
@@ -497,11 +508,12 @@ class TaskReminderReceiver : BroadcastReceiver() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: RuntimeException) {
-                AlarmJournal.mark(appContext, payload, "通知", "提交失败 " + e.javaClass.simpleName)
+                if (stage == "通知") AlarmSoundService.silence(payload.taskId, payload.expectedRequestCode)
+                AlarmJournal.mark(appContext, payload, stage, "失败 " + e.javaClass.simpleName + " · " + status)
                 Log.e("GeoMindAlarm", "Reminder operation failed in " + javaClass.simpleName, e)
             } finally {
                 runCatching { if (lock?.isHeld == true) lock.release() }
-                pendingResult.finish()
+                try { AlarmJournal.flush() } finally { pendingResult.finish() }
             }
         }
     }
@@ -521,20 +533,21 @@ class AlarmActionReceiver : BroadcastReceiver() {
             nm.cancel(payload.notificationTag, notificationId)
         }
 
-        if (intent.action == TaskReminderScheduler.ACTION_DISMISS_ALARM)
-            AlarmJournal.mark(appContext, payload, "操作", "关闭")
-        if (intent.action == TaskReminderScheduler.ACTION_SNOOZE_ALARM) {
-            val pendingResult = goAsync()
-            CoroutineScope(Dispatchers.IO).launch {
-                try {
-                    TaskReminderScheduler.applyAlarmAction(appContext, payload, snooze = true)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: RuntimeException) {
-                    Log.e("GeoMindAlarm", "Reminder operation failed in " + javaClass.simpleName, e)
-                } finally {
-                    pendingResult.finish()
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                when (intent.action) {
+                    TaskReminderScheduler.ACTION_DISMISS_ALARM -> AlarmJournal.mark(appContext, payload, "操作", "关闭")
+                    TaskReminderScheduler.ACTION_SNOOZE_ALARM ->
+                        TaskReminderScheduler.applyAlarmAction(appContext, payload, snooze = true)
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                AlarmJournal.mark(appContext, payload, "操作", "失败 " + e.javaClass.simpleName)
+                Log.e("GeoMindAlarm", "Reminder operation failed in " + javaClass.simpleName, e)
+            } finally {
+                try { AlarmJournal.flush() } finally { pendingResult.finish() }
             }
         }
     }
@@ -566,7 +579,7 @@ class ReminderRescheduleReceiver : BroadcastReceiver() {
             } catch (e: RuntimeException) {
                 Log.e("GeoMindAlarm", "Reminder operation failed in " + javaClass.simpleName, e)
             } finally {
-                pendingResult.finish()
+                try { AlarmJournal.flush() } finally { pendingResult.finish() }
             }
         }
     }

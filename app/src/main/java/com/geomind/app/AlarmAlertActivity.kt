@@ -134,7 +134,8 @@ class AlarmAlertActivity : ComponentActivity() {
                     if (ReminderDeliveryGuard.evaluate(payload, task) !is ReminderDeliveryDecision.Deliver) {
                         stopAlarmRingAndVibrate()
                         finish()
-                    } else if (!started && !intent.getBooleanExtra(AlarmSoundService.EXTRA_SERVICE_RINGING, false)) {
+                    } else if (!started && !intent.getBooleanExtra(AlarmSoundService.EXTRA_SERVICE_RINGING, false) &&
+                        TaskReminderScheduler.capabilities(this@AlarmAlertActivity).let { it.canPost && it.sound }) {
                         started = true
                         startAlarmRingAndVibrate()
                     }

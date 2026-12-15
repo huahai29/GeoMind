@@ -87,11 +87,14 @@ interface ReminderChangeDao {
     @Query("SELECT id FROM pending_reminder_changes ORDER BY id")
     suspend fun pendingIds(): List<Long>
 
-    @Query("SELECT * FROM pending_reminder_changes WHERE id = :id")
-    suspend fun get(id: Long): ReminderChange?
+    @Query("SELECT taskId FROM pending_reminder_changes GROUP BY taskId ORDER BY MIN(id)")
+    suspend fun pendingTaskIds(): List<Long>
 
-    @Query("DELETE FROM pending_reminder_changes WHERE id = :id")
-    suspend fun delete(id: Long)
+    @Query("SELECT * FROM pending_reminder_changes WHERE taskId = :taskId ORDER BY id")
+    suspend fun forTask(taskId: Long): List<ReminderChange>
+
+    @Query("DELETE FROM pending_reminder_changes WHERE taskId = :taskId")
+    suspend fun deleteForTask(taskId: Long)
 }
 
 @Dao

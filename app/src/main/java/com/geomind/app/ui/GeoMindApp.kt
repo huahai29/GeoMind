@@ -2306,15 +2306,6 @@ private fun PermissionRow(title: String, granted: Boolean, onAction: () -> Unit)
     }
 }
 
-internal fun backgroundGuide(manufacturer: String): String = when (manufacturer.lowercase()) {
-    "vivo", "iqoo" -> "① 电池中允许知途后台高耗电  ② 权限管理中允许自启动"
-    "xiaomi", "redmi" -> "① 应用省电策略设为无限制  ② 允许后台自启动"
-    "oppo", "oneplus", "realme" -> "① 应用耗电管理允许后台活动  ② 允许自启动"
-    "huawei", "honor" -> "① 在兼容 Android 的系统中打开应用启动管理  ② 改为手动并允许自启动、后台活动"
-    "samsung" -> "① 从深度休眠应用中移出知途  ② 应用电池设置选择不受限制"
-    else -> "① 打开知途应用详情中的电池设置  ② 允许后台使用并选择不受限制"
-}
-
 private fun Context.openSystemSettings(intent: Intent) {
     try {
         startActivity(intent)
