@@ -317,6 +317,9 @@ object NotificationFourFieldExtractor {
     private val UNFINISHED_QQ_FIELD = Regex(
         """(?:改到|调到|改至|改在|移至|安排在|调整为|请带上?|请携带|地点\s*[:：]|时间\s*[:：])\s*$"""
     )
+    private val QQ_PREVIEW_CAP = 145..155
+    private val QQ_TERMINAL_PUNCTUATION = Regex("[。！？.!?]$")
+    private val QQ_PLACE_SIGNAL = Regex("地点|教室|大厅|校区|会议室|体育馆|实验楼|图书馆")
     private val UNFINISHED_QQ_TAIL = Regex("""[，,、；;：:]$|(?:并且|以及|包括|例如|如下|分别为|需要携带)$""")
 
     fun extract(
@@ -421,8 +424,8 @@ object NotificationFourFieldExtractor {
             cloudBody = if (chatApp == null) body else parsingText,
             parsingText = parsingText,
             possiblePreview = chatApp == FollowedChatApp.QQ && fieldUsed != "EXTRA_BIG_TEXT" &&
-                bodyOnly.length in 145..155 && !MessageTime.hasClock(bodyOnly) &&
-                !Regex("[。！？.!?]$").containsMatchIn(bodyOnly)
+                bodyOnly.length in QQ_PREVIEW_CAP && !hasQqTimeSignal(bodyOnly) &&
+                !QQ_TERMINAL_PUNCTUATION.containsMatchIn(bodyOnly)
         )
     }
 
@@ -430,13 +433,17 @@ object NotificationFourFieldExtractor {
         if (UNFINISHED_QQ_FIELD.containsMatchIn(body)) return true
         // 长度只用于筛选预览，QQ 折叠条数或一条很长的完整消息本身都不能证明截断。
         if (body.length < 60) return false
-        if (body.length in 145..155 && body.endsWith("确保个人信息准确无误") &&
-            !MessageTime.hasClock(body) && !Regex("地点|教室|大厅|校区|会议室").containsMatchIn(body)) return true
+        // Captured QQ preview ended at this phrase, without an ellipsis, at the preview cap.
+        if (body.length in QQ_PREVIEW_CAP && body.endsWith("确保个人信息准确无误") &&
+            !hasQqTimeSignal(body) && !QQ_PLACE_SIGNAL.containsMatchIn(body)) return true
         return UNFINISHED_QQ_TAIL.containsMatchIn(body) ||
             listOf('（' to '）', '(' to ')', '【' to '】', '《' to '》').any { (open, close) ->
                 body.count { it == open } > body.count { it == close }
             }
     }
+
+    private fun hasQqTimeSignal(body: String): Boolean =
+        MessageTime.hasClock(body) || MessageTime.hasDateHint(body)
 
     private fun buildSourceLabel(appName: String, title: String): String {
         val shortApp = appName.substringBefore("（").trim()

@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.os.Build
 import java.io.FileNotFoundException
+import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.min
 import android.net.Uri
@@ -210,6 +211,25 @@ data class BatchOcrSummary(
 internal data class OcrRow(val text: String, val y: Int, val x: Int, val height: Int, val tile: Int)
 
 internal object OcrTiles {
+    private val clock = Regex("""\d{1,2}[:：]\d{2}""")
+    private val statusIndicator = Regex(
+        """(?:[45]G\+?|LTE|Wi-?Fi|VoLTE|HD|\d{1,3}%|中国移动|中国联通|中国电信|中国广电)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // A clock alone near the top of a cropped image can be the event's actual time.
+    // Prefer geometry (small inset at the very top/edge or next to system indicators).
+    private fun isStatusBar(row: OcrRow, rows: List<OcrRow>, width: Int): Boolean {
+        if (width <= 0 || row.y !in 0..(width * 0.06).toInt()) return false
+        val text = row.text.trim()
+        if (statusIndicator.matches(text)) return true
+        if (!clock.matches(text)) return false
+        return (row.y <= width * 0.025 && (row.x <= width * 0.10 || row.x >= width * 0.75)) ||
+            rows.any { other ->
+                other.tile == row.tile && abs(other.y - row.y) <= maxOf(8, row.height / 2) &&
+                    statusIndicator.matches(other.text.trim())
+            }
+    }
     fun slices(height: Int): List<IntRange> = buildList {
         var start = 0
         while (start < height) {
@@ -223,7 +243,7 @@ internal object OcrTiles {
     fun merged(rows: List<OcrRow>, width: Int): List<String> {
         val result = mutableListOf<OcrRow>()
         for (row in rows.sortedWith(compareBy<OcrRow> { it.y }.thenBy { it.x })) {
-            if (row.y < width * 0.066 && Regex("""\d{1,2}[:：]\d{2}""").matches(row.text.trim())) continue
+            if (isStatusBar(row, rows, width)) continue
             val duplicate = result.asReversed().asSequence().takeWhile { row.y - it.y <= 120 }.any {
                 it.tile != row.tile && it.text.trim() == row.text.trim() && abs(it.x - row.x) <= 32 &&
                     row.y - it.y < maxOf(it.height, row.height, 10)
@@ -231,6 +251,29 @@ internal object OcrTiles {
             if (!duplicate) result.add(row)
         }
         return result.map { it.text }
+    }
+}
+
+internal object OcrRasterBudget {
+    const val MAX_PIXELS = 14_000_000L
+
+    fun targetSize(width: Int, height: Int): Pair<Int, Int> {
+        require(width > 0 && height > 0)
+        val scale = minOf(1.0, 1440.0 / width, kotlin.math.sqrt(MAX_PIXELS.toDouble() / width / height))
+        val w = (width * scale).toInt().coerceAtLeast(1)
+        val h = (height * scale).toInt().coerceIn(1, (MAX_PIXELS / w).toInt())
+        return w to h
+    }
+
+    fun sampleSize(width: Int, height: Int): Int {
+        require(width > 0 && height > 0)
+        var sample = 1
+        while (true) {
+            val w = (width.toLong() + sample - 1) / sample
+            val h = (height.toLong() + sample - 1) / sample
+            if (w <= 1600 && w * h <= MAX_PIXELS) return sample
+            sample *= 2
+        }
     }
 }
 
@@ -287,6 +330,9 @@ class ScreenshotOcrEngine {
                     val rows = mutableListOf<OcrRow>()
                     val width = if (bitmap == null) {
                         val image = InputImage.fromFilePath(context, uri)
+                        check(image.width.toLong() * image.height <= OcrRasterBudget.MAX_PIXELS) {
+                            "分块解码不可用且原图超过安全识字尺寸"
+                        }
                         rows.addAll(lines(recognizer.recognizeSuspend(image), 0))
                         image.width
                     } else {
@@ -331,7 +377,7 @@ class ScreenshotOcrEngine {
                             errorMessage = when (t) {
                                 is SecurityException -> "图片访问授权已失效，请重新分享"
                                 is FileNotFoundException -> "无法打开图片地址，请重新选择或先下载云相册原图"
-                                is java.io.IOException -> "原图暂不可读，请确认云相册图片已下载"
+                                is IOException -> "原图暂不可读，请确认云相册图片已下载"
                                 else -> "图片解码或离线识字失败，请改用清晰的本机图片"
                             }
                         )
@@ -360,10 +406,8 @@ class ScreenshotOcrEngine {
             try {
                 return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    val w = info.size.width
-                    val h = info.size.height
-                    val scale = minOf(1.0, 1440.0 / w, kotlin.math.sqrt(14_000_000.0 / w / h))
-                    decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
+                    val target = OcrRasterBudget.targetSize(info.size.width, info.size.height)
+                    decoder.setTargetSize(target.first, target.second)
                 }
             } catch (error: Exception) {
                 if (error is CancellationException || error is SecurityException) throw error
@@ -372,14 +416,17 @@ class ScreenshotOcrEngine {
         }
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val probe = resolver.openInputStream(uri) ?: throw FileNotFoundException()
+            probe.use { BitmapFactory.decodeStream(it, null, bounds) }
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            while (bounds.outWidth / sample > 1600 ||
-                bounds.outWidth.toLong() / sample * (bounds.outHeight / sample) > 14_000_000L) sample *= 2
-            val options = BitmapFactory.Options().apply { inSampleSize = sample }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-        } catch (_: java.io.IOException) {
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = OcrRasterBudget.sampleSize(bounds.outWidth, bounds.outHeight)
+            }
+            val stream = resolver.openInputStream(uri) ?: throw FileNotFoundException()
+            stream.use { BitmapFactory.decodeStream(it, null, options) }
+        } catch (error: IOException) {
+            // A different provider access mode may still succeed in the final InputImage fallback.
+            // If that also fails, preserve the final exception's permission/availability diagnosis.
             null
         }
     }
