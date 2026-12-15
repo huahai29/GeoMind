@@ -21,6 +21,7 @@ import com.geomind.app.engine.WalkingRouteInputs
 import com.geomind.app.engine.classifyLocationUpdate
 import com.geomind.app.engine.walkingRouteRequest
 import com.geomind.app.engine.LocalTaskParser
+import com.geomind.app.engine.HybridTaskParseRouter
 import com.geomind.app.engine.NotificationWhitelistConfig
 import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.OcrImportCoordinator
@@ -723,6 +724,21 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private suspend fun parseImport(
+        rawText: String, sourceApp: String, messageTimestampMillis: Long?, activeTasks: List<TaskEntity>,
+        knownPlaces: List<PlaceEntity>, referenceTimestampMillis: Long?
+    ): List<ParsedProposalItem> {
+        val ctx = getApplication<GeoMindApplication>()
+        val connection = if (NotificationCloudSettings.importConsent(ctx) == true)
+            NotificationCloudSettings.connection(ctx) else null
+        val router = connection?.router ?: HybridTaskParseRouter(localParser)
+        return router.parse(rawText, sourceApp, messageTimestampMillis, activeTasks, knownPlaces,
+            referenceTimestampMillis = referenceTimestampMillis) {
+            connection != null && NotificationCloudSettings.isCurrent(connection) &&
+                NotificationCloudSettings.importConsent(ctx) == true
+        }.proposals
+    }
+
     private suspend fun parseIncomingText(
         rawText: String, sourceApp: String, messageTimestampMillis: Long?,
         deliver: suspend (List<ParsedProposalItem>) -> Unit = ::enqueueProposals
@@ -733,7 +749,10 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             val active = taskDao.getActiveTasks()
             val allPlaces = placeDao.getAllPlaces()
             val proposals = withContext(Dispatchers.Default) {
-                localParser.parsePastedText(rawText, sourceApp, messageTimestampMillis, active, allPlaces)
+                localParser.pastedSegments(rawText, messageTimestampMillis).flatMap { segment ->
+                    parseImport(segment.text, sourceApp, segment.sent, active, allPlaces, segment.reference)
+                        .map { it.copy(sourceType = SourceType.SHARE_TEXT) }
+                }.distinctProposals()
             }
             deliver(proposals)
             if (proposals.isEmpty()) {
@@ -793,7 +812,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     sourcePrefix
                 }
                 val proposals = withContext(Dispatchers.Default) {
-                    localParser.parse(
+                    parseImport(
                         rawText = segment.cleanedText,
                         sourceApp = sourceLabel,
                         messageTimestampMillis = segment.extractedMessageTimestampMillis,
@@ -1035,8 +1054,10 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun syncTaskReminder(result: TaskUpdateResult) {
         reconcileTaskReminders()
-        if (result.placeBindingCleared) {
-            _selectedTaskIds.value = _selectedTaskIds.value - result.updatedTask.id
+        val id = result.updatedTask.id
+        if (id in _selectedTaskIds.value) {
+            if (result.placeBindingCleared || result.updatedTask.isCompleted) _selectedTaskIds.value -= id
+            refreshWalkingRoadNetwork(silent = true)
         }
     }
 

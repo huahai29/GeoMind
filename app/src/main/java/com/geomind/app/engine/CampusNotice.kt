@@ -13,7 +13,7 @@ internal object CampusNotice {
     private val sender = Regex("""^([^:：\r\n]{1,48})[：:]\s*(?=\S)""")
     private val role = Regex("""学委|学习委员|班长|团支书|辅导员|教学秘书|任课老师|老师|课代表|助教|群管理员""")
     private val countedSender = Regex("""[（(]\s*\d+\s*条(?:新消息)?\s*[）)]$""")
-    private val eventWords = Regex("""志愿服务培训会|大学物理实验课?|大物实验课?|量子物理实验课?|物理实验课?|实验报告|高数作业|体测补测|年级大会|年级会议|培训会|培训讲座|班会|宣讲会|讲座|面试|答辩|体测|迎新""")
+    private val eventWords = Regex("""毕业照|毕业合影|例会|志愿服务培训会|大学物理实验课?|大物实验课?|量子物理实验课?|物理实验课?|实验报告|高数作业|体测补测|年级大会|年级会议|培训会|培训讲座|班会|宣讲会|讲座|面试|答辩|体测|迎新""")
     private val classSubject = Regex("""实验(?:课)?(?:[（(].*[)）])?$|课$|调课|换教室|教室调整""")
     private val studySubject = Regex("""作业|报告|论文|考试|补交|提交""")
     private val generic = setOf("作业", "报告", "实验", "课程", "课", "通知", "活动", "校园通知")
@@ -37,7 +37,7 @@ internal object CampusNotice {
         return body.trim()
     }
 
-    private const val EVENT = "班会|体测|面试|答辩|宣讲会|实验|课程|调课|停课|作业|报告|讲座|会议|打印|年级大会|年级会议|培训会|培训讲座"
+    private const val EVENT = "毕业照|毕业合影|例会|班会|体测|面试|答辩|宣讲会|实验|课程|调课|停课|作业|报告|讲座|会议|打印|年级大会|年级会议|培训会|培训讲座"
     private val event = Regex(EVENT)
     private val strongEvent = Regex("班会|体测|面试|答辩|宣讲会|讲座|会议|迎新|停课|调课|物理实验|实验课")
     private val note = Regex("""^(?:(?:另外|此外)[，,]?\s*)?(?:请|务必|记得|必须)?(?:提前|按时|准时)?(?:携带|带上|需带|必带|记得带|签到|互相转告|保持安静)""")

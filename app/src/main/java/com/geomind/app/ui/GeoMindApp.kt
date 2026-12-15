@@ -121,6 +121,7 @@ import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.canChooseDeadline
+import com.geomind.app.service.NotificationCloudSettings
 import com.geomind.app.engine.canCreateDelivery
 import com.geomind.app.engine.TaskUpdateEngine
 import com.geomind.app.engine.deadlineGroup
@@ -210,6 +211,20 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val appContext = LocalContext.current
+    var askImportConsent by remember(notificationRelay) {
+        mutableStateOf(notificationRelay != null && NotificationCloudSettings.importConsent(appContext) == null)
+    }
+    if (askImportConsent) {
+        fun decide(allowed: Boolean) {
+            NotificationCloudSettings.setImportConsent(appContext, allowed)
+            askImportConsent = false
+        }
+        AlertDialog(onDismissRequest = { decide(false) },
+            title = { Text("允许粘贴和截图使用云解析？") },
+            text = { Text("截图在本机识字。允许后，未识别的脱敏文字片段会经已启用的代理交给模型处理，不发送原图和已有待办。可在隐私中心关闭云解析。") },
+            confirmButton = { TextButton(onClick = { decide(true) }) { Text("允许") } },
+            dismissButton = { TextButton(onClick = { decide(false) }) { Text("仅通知使用") } })
+    }
 
     val reminderPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -657,6 +672,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     if (currentProposal != null) {
         ProposalDiffConfirmDialog(
             proposal = currentProposal,
+            active = tasks.filterNot { it.isCompleted },
             places = places,
             remainingCount = proposals.size,
             saving = isConfirming,
@@ -2013,6 +2029,7 @@ private fun AlarmPickerControlRow(
 
 @Composable
 private fun ProposalDiffConfirmDialog(
+    active: List<TaskEntity>,
     proposal: ParsedProposalItem,
     places: List<PlaceEntity>,
     remainingCount: Int,
@@ -2121,7 +2138,14 @@ private fun ProposalDiffConfirmDialog(
                     )
                 } else {
                     Text(proposal.changeSummary ?: "", fontSize = 13.sp, color = Color(0xFF334155))
-                    proposal.candidates.forEach { task ->
+                    var manualLink by remember(proposal) { mutableStateOf(false) }
+                    if (proposal.pendingAction != null) {
+                        TextButton(onClick = { manualLink = !manualLink }) {
+                            Text(if (manualLink) "收起未完成清单" else "手动关联已有事项")
+                        }
+                        if (manualLink && active.isEmpty()) Text("当前没有未完成事项，可忽略此消息")
+                    }
+                    (if (manualLink) active else proposal.candidates).forEach { task ->
                         TextButton(enabled = !saving, onClick = { onSelect(task) }) {
                             Text("${task.title} · ${task.placeKeyword.orEmpty()} · ${formatTime(task.deadlineMillis)} · ${task.detail.take(40)}")
                         }
@@ -2197,7 +2221,7 @@ private fun ProposalDiffConfirmDialog(
     }
     if (showDeadlinePicker) {
         DateTimeWheelPickerDialog(
-            initialMillis = proposal.targetTask?.deadlineMillis,
+            initialMillis = proposal.patch.deadlineMillis ?: proposal.targetTask?.deadlineMillis,
             title = "选择事项日期和时间",
             allowPast = true,
             onDismiss = { showDeadlinePicker = false },

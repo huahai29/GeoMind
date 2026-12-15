@@ -82,7 +82,7 @@ function notificationMessages(payload) {
 
     const notice = JSON.parse(user.content);
     if (typeof notice?.masked_text !== 'string' || typeof notice.source_app !== 'string' ||
-        !Array.isArray(notice.candidate_tasks) || notice.candidate_tasks.length > 6) return null;
+        !Array.isArray(notice.candidate_tasks) || notice.candidate_tasks.length !== 0) return null;
 
     return [
         { role: 'system', content: system.content },

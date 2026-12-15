@@ -57,12 +57,9 @@ class ImportRegressionTest {
         assertEquals(at(12, 15), parse("班会改到12月12日下午3点").patch.deadlineMillis)
         val unknown = parser.parse("班会改到1月2日下午3点", "测试", null, emptyList(), emptyList()).single()
         assertEquals(ProposalAction.NEEDS_REVIEW, unknown.action)
-        assertNull(unknown.patch.deadlineMillis)
-        assertTrue(unknown.canChooseDeadline)
-        val reviewed = unknown.withReviewedDeadline(nextYear)
-        assertEquals(ProposalAction.CREATE, reviewed.action)
-        assertEquals("班会", reviewed.patch.title)
-        assertEquals(nextYear, reviewed.patch.deadlineMillis)
+        assertNotNull(unknown.patch.deadlineMillis)
+        assertFalse(unknown.canChooseDeadline)
+        assertEquals(ProposalAction.UPDATE, unknown.pendingAction)
     }
 
     @Test fun rescheduleWordingUsesTheNewTimeAndPreservesTheOriginalDate() {
@@ -159,7 +156,7 @@ class ImportRegressionTest {
         assertTrue(TaskEntity(title = "班会", deadlineMillis = at(13, 3)).matchesImport(item))
         val change = parse("高数作业改到明天下午3点", math)
         val preview = TaskUpdateEngine.previewReminder(math, change.patch, now)
-        assertEquals(at(13, 13), preview)
+        assertEquals(at(13, 12), preview) // 保留原先提前 3 小时的偏移量
         assertEquals(preview, TaskUpdateEngine.applyProposalUpdate(math, change, emptyList(), now).updatedTask.remindAtMillis)
     }
 

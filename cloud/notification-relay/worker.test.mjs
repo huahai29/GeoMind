@@ -105,3 +105,20 @@ test('concurrent requests on distinct networks share a hard daily limit', async 
     assert.equal(nextDay.status, 200);
     assert.equal((await complete(env, (await nextDay.json()).token)).status, 200);
 });
+
+test('a client cannot forward an existing task to the model', async t => {
+    const env = fixture(t);
+    const upstream = stubUpstream(t);
+    const { token } = await (await enroll(env)).json();
+    const payload = JSON.parse(body);
+    const message = JSON.parse(payload.messages[1].content);
+    message.candidate_tasks.push({ title: '本机待办' });
+    payload.messages[1].content = JSON.stringify(message);
+    const response = await worker.fetch(new Request('https://relay.test/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify(payload),
+    }), env);
+    assert.equal(response.status, 400);
+    assert.equal(upstream.mock.callCount(), 0);
+});

@@ -55,10 +55,14 @@ internal fun List<ParsedProposalItem>.distinctProposals(): List<ParsedProposalIt
     return pending
 }
 
-private fun ParsedProposalItem.campusCreateName(): String? = patch.title?.takeIf {
-    targetTask == null && (action == ProposalAction.CREATE || canChooseDeadline) &&
-        patch.category != TaskCategory.DELIVERY && patch.category != TaskCategory.BILL
-}?.let(CampusNotice::specificName)
+private fun ParsedProposalItem.campusCreateName(): String? {
+    if (pendingAction == ProposalAction.UPDATE && candidates.isEmpty() && MessageTime.beforeChange(evidenceQuote) != null)
+        return subject?.let(CampusNotice::specificName)
+    return patch.title?.takeIf {
+        targetTask == null && (action == ProposalAction.CREATE || canChooseDeadline) &&
+            patch.category != TaskCategory.DELIVERY && patch.category != TaskCategory.BILL
+    }?.let(CampusNotice::specificName)
+}
 
 private val groupCount = Regex("""\s*[（(]\s*\d+\s*条(?:新消息)?\s*[）)]\s*$""")
 
@@ -73,8 +77,13 @@ private fun mergeCampusCreates(first: ParsedProposalItem, second: ParsedProposal
     val latest = if (reversed) first else second
     val detail = listOfNotNull(older.patch.detailAppend, latest.patch.detailAppend)
         .filter { it.isNotBlank() && it != "请核对最新变动细节" }.distinct().joinToString("\n").ifBlank { null }
+    val followsCreation = older.action == ProposalAction.CREATE && latest.pendingAction == ProposalAction.UPDATE
     return latest.copy(
+        action = if (followsCreation && !latest.canChooseDeadline && latest.patch.deadlineMillis != null) ProposalAction.CREATE else latest.action,
+        pendingAction = if (followsCreation) null else latest.pendingAction,
         patch = latest.patch.copy(
+            title = latest.patch.title ?: older.patch.title,
+            category = latest.patch.category ?: older.patch.category,
             detailAppend = detail,
             placeKeyword = latest.patch.placeKeyword ?: older.patch.placeKeyword,
             deadlineMillis = latest.patch.deadlineMillis ?: older.patch.deadlineMillis.takeUnless { latest.canChooseDeadline }
