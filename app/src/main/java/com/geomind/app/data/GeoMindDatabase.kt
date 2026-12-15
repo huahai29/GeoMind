@@ -42,13 +42,15 @@ internal class TaskWriteConflict : IllegalStateException("Task version changed")
         ShareImportSession::class,
         ShareImportDraft::class,
         PlaceEntity::class,
-        CaptureLogEntity::class
+        CaptureLogEntity::class,
+        ReminderTrace::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 @TypeConverters(GeoMindConverters::class)
 abstract class GeoMindDatabase : RoomDatabase() {
+    abstract fun reminderTraceDao(): ReminderTraceDao
     abstract fun taskDao(): TaskDao
     abstract fun taskRevisionDao(): TaskRevisionDao
     abstract fun placeDao(): PlaceDao
@@ -111,6 +113,17 @@ abstract class GeoMindDatabase : RoomDatabase() {
     }
 
     companion object {
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE reminder_traces (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, instance TEXT NOT NULL,
+                    taskId INTEGER NOT NULL, version INTEGER NOT NULL, requestCode INTEGER NOT NULL,
+                    planned INTEGER NOT NULL, happened INTEGER NOT NULL, stage TEXT NOT NULL, result TEXT NOT NULL
+                )""")
+                db.execSQL("CREATE INDEX index_reminder_traces_instance ON reminder_traces(instance)")
+            }
+        }
+
         internal val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("""CREATE TABLE share_import_sessions (
@@ -182,7 +195,7 @@ abstract class GeoMindDatabase : RoomDatabase() {
                     context.applicationContext,
                     GeoMindDatabase::class.java,
                     "geomind_local.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { INSTANCE = it }
             }
         }
     }

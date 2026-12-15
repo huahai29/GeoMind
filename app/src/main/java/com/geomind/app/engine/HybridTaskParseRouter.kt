@@ -32,7 +32,7 @@ class HybridTaskParseRouter(
         allowCloud: () -> Boolean = { true }
     ): HybridParseResult {
         val trimmed = rawText.trim()
-        if (trimmed.isEmpty()) {
+        if (trimmed.isEmpty() || ChangeIntent.chat(trimmed)) {
             return HybridParseResult(emptyList(), ROUTE_LAYER_L1)
         }
 
@@ -52,6 +52,9 @@ class HybridTaskParseRouter(
 
         // 复杂口语/多事项/疑似变更 -> 尝试走全请求脱敏 L2 DeepSeek
         val cloudInput = l2Parser?.let { selectCloudInput(cloudBody, localProposals) }
+        val review = if (l2Parser != null && PRIVATE_CONTEXT.containsMatchIn(cloudBody)) {
+            "含隐私信息的片段仅在本机核对"
+        } else null
         if (l2Parser != null && !cloudInput.isNullOrEmpty() && allowCloud()) {
             return try {
                 val l2Proposals = l2Parser.parse(
@@ -61,14 +64,21 @@ class HybridTaskParseRouter(
                     activeTasks = emptyList(),
                     allowRequest = allowCloud
                 )
-                // 本地对应关系、时间待核对和取消范围优先，仅用云端补全遗漏的原文片段。
-                val additions = l2Proposals.filter { item ->
-                    val quote = item.evidenceQuote.trim()
-                    quote.isNotEmpty() && item.action == ProposalAction.CREATE && cloudInput.lineSequence().any { quote in it }
+                if (!allowCloud()) return HybridParseResult(localProposals, ROUTE_LAYER_L1)
+                val pending = localProposals.toMutableList()
+                for (cloud in l2Proposals) {
+                    val quote = cloud.evidenceQuote.trim()
+                    val source = cloudInput.lineSequence().singleOrNull { quote.isNotEmpty() && quote in it } ?: continue
+                    val index = pending.indexOfFirst { quote in it.evidenceQuote || it.evidenceQuote in source }
+                    val local = pending.getOrNull(index)
+                    if (local != null && ChangeIntent.decision(local) != RouteDecision.NEED_CLOUD) continue
+                    if (ChangeIntent.question(cloudBody) && cloud.action == ProposalAction.CANCEL) continue
+                    val linked = linkCloud(cloud, source, local, activeTasks)
+                    if (index < 0) pending.add(linked) else pending[index] = linked
                 }
-                val combined = (localProposals + additions).distinctProposals()
+                val combined = pending.distinctProposals()
                 HybridParseResult(combined, if (combined.any { it.routeLayer == DeepSeekL2Parser.ROUTE_LAYER_L2 })
-                    DeepSeekL2Parser.ROUTE_LAYER_L2 else ROUTE_LAYER_L1)
+                    DeepSeekL2Parser.ROUTE_LAYER_L2 else ROUTE_LAYER_L1, fallbackReason = review)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -82,14 +92,49 @@ class HybridTaskParseRouter(
 
         return HybridParseResult(
             proposals = localProposals,
-            routeLayer = ROUTE_LAYER_L1
+            routeLayer = ROUTE_LAYER_L1,
+            fallbackReason = review
         )
     }
 
+    private fun linkCloud(
+        cloud: ParsedProposalItem, source: String, local: ParsedProposalItem?, active: List<TaskEntity>
+    ): ParsedProposalItem {
+        if (cloud.action == ProposalAction.CREATE && !ChangeIntent.matches(source) && local?.pendingAction == null &&
+            !cloud.patch.title.isNullOrBlank() && cloud.patch.title != "校园通知") {
+            return ChangeIntent.reconcile(cloud, active)
+        }
+        val cancel = cloud.action == ProposalAction.CANCEL
+        // 用完整片段检查否定/条件语气，避免模型只引用“取消”二字。
+        if (cloud.action == ProposalAction.NEEDS_REVIEW || cloud.action == ProposalAction.DUPLICATE ||
+            (cancel && (ChangeIntent.uncertainCancel(source) || ChangeIntent.reschedule(source) ||
+                !Regex("""(?:取消|停课)(?:了|通知)?$""").containsMatchIn(source))) ||
+            ("取消" in source && ChangeIntent.uncertainCancel(source))) {
+            return local ?: cloud.copy(action = ProposalAction.NEEDS_REVIEW, patch = TaskPatch(),
+                changeSummary = "请核对原安排及变更范围")
+        }
+        val old = local?.patch
+        val patch = if (cancel) TaskPatch() else cloud.patch.copy(
+            title = null, category = null,
+            detailReplace = cloud.patch.detailReplace?.takeIf { PickupCodes.read(it) != null && PickupCodes.read(it) == PickupCodes.read(source) },
+            deadlineMillis = if ("时间不变" in source) null else old?.deadlineMillis ?: cloud.patch.deadlineMillis,
+            placeKeyword = if ("地点不变" in source) null else old?.placeKeyword ?: cloud.patch.placeKeyword,
+            detailAppend = listOfNotNull(old?.detailAppend, cloud.patch.detailAppend).distinct()
+                .joinToString(" · ").ifBlank { null })
+        val matches = active.filter { !it.isCompleted && cloud.subject != null &&
+            ChangeIntent.topic(it.title) == ChangeIntent.topic(cloud.subject) }
+        val choices = matches.ifEmpty { local?.candidates.orEmpty() }
+        val item = cloud.copy(action = ProposalAction.NEEDS_REVIEW, patch = patch, candidates = choices,
+            timeUncertain = !cancel && patch.deadlineMillis == null && (cloud.timeUncertain || local?.timeUncertain == true),
+            pendingAction = if (cancel) ProposalAction.CANCEL else ProposalAction.UPDATE,
+            changeSummary = "请在本机选择要变更的原事项")
+        return (local?.targetTask ?: matches.singleOrNull())?.let { localParser.selectCandidate(item, it, emptyList()) } ?: item
+    }
+
     private fun selectCloudInput(body: String, localProposals: List<ParsedProposalItem>): String? {
-        val localQuotes = localProposals.map { it.evidenceQuote.trim() }.filter { it.isNotEmpty() }
+        val localQuotes = localProposals.filter { ChangeIntent.decision(it) != RouteDecision.NEED_CLOUD }.map { it.evidenceQuote.trim() }.filter { it.isNotEmpty() }
         val fragments = body.split(CLOUD_FRAGMENT_SEPARATOR).map(String::trim).filter { fragment ->
-            fragment.length >= 4 && !PRIVATE_CONTEXT.containsMatchIn(fragment) &&
+            fragment.length >= 4 && !ChangeIntent.chat(fragment) && !PRIVATE_CONTEXT.containsMatchIn(fragment) &&
                 localQuotes.none { quote -> fragment in quote || quote in fragment }
         }
         if (fragments.size > 8) return null
@@ -113,7 +158,7 @@ class HybridTaskParseRouter(
         private val CLOUD_FRAGMENT_SEPARATOR = Regex("""[\r\n；;。！？]+""")
         // 私人地址及联系人字段无法靠数字占位符完整脱敏，留在端侧。
         private val PRIVATE_CONTEXT = Regex(
-            """宿舍|寝室|住址|地址|小区|公寓|门牌|收件人|联系人|姓名[:：]|身份证|学号|验证码|密码|\p{sc=Han}{2,}(?:路|街|巷)\s*\d+号"""
+            """宿舍|寝室|住址|地址|小区|公寓|门牌|收件人|联系人|群名|群聊|微信号|[Qq]{2}号|[@＠]|姓名[:：]|身份证|学号|验证码|密码|\p{sc=Han}{2,}(?:路|街|巷)\s*\d+号"""
         )
     }
 }

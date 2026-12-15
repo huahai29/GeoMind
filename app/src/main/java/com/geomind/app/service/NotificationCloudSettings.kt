@@ -9,10 +9,8 @@ import com.geomind.app.BuildConfig
 import com.geomind.app.engine.DeepSeekConfig
 import com.geomind.app.engine.DeepSeekL2Parser
 import com.geomind.app.engine.HybridTaskParseRouter
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.runInterruptible
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.IOException
@@ -28,6 +26,17 @@ internal object NotificationCloudSettings {
     private const val KEY_ALIAS = "geomind_notification_relay_token"
     private const val TOKEN = "encrypted_token"
     private const val ENDPOINT = "endpoint"
+    private const val IMPORT_CONSENT = "imports_consent_v2"
+
+    fun importConsent(context: Context): Boolean? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return if (prefs.contains(IMPORT_CONSENT)) prefs.getBoolean(IMPORT_CONSENT, false) else null
+    }
+
+    fun setImportConsent(context: Context, allowed: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(IMPORT_CONSENT, allowed).apply()
+    }
+
     private const val MANAGED_ENABLED = "managed_enabled"
 
     class Connection(val endpoint: String, val router: HybridTaskParseRouter, private val client: OkHttpClient,
@@ -137,7 +146,7 @@ internal object NotificationCloudSettings {
         }.build()
         val parser = DeepSeekL2Parser(config, client = client, accessToken = {
             if (!enabled.get()) throw IOException("云解析已关闭")
-            if (managedToken == null) token else runInterruptible(Dispatchers.IO) { managedToken.get() }
+            managedToken?.awaitToken() ?: token
         })
         return Connection(endpoint, HybridTaskParseRouter(l2Parser = parser), client, enabled, managedToken)
     }

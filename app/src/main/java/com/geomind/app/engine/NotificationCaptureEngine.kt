@@ -181,7 +181,7 @@ data class NotificationWhitelistConfig(
         val conversations = conversationsForApp(desc.id)
         val isStrictChatApp = FollowedChatApp.forPackage(packageName) != null
         if (conversations.isEmpty()) {
-            // QQ/微信默认严格白名单（必须显式加入至少一个对话框才放行）；其他 App 未配置对话框白名单时默认整 App 放行
+            // QQ/微信/钉钉默认严格白名单（必须显式加入至少一个对话框才放行）；其他 App 未配置对话框白名单时默认整 App 放行
             return !isStrictChatApp
         }
         val cleanTitle = cleanConversationTitle(title)
@@ -299,7 +299,8 @@ data class NotificationExtractionResult(
     val title: String,
     val hasHiddenMessages: Boolean = false,
     val cloudBody: String = "",
-    val parsingText: String = mergedText
+    val parsingText: String = mergedText,
+    val possiblePreview: Boolean = false
 )
 
 /**
@@ -394,7 +395,7 @@ object NotificationFourFieldExtractor {
         val truncated = TRUNCATED_HINT_REGEX.containsMatchIn(bodyOnly) || when (chatApp) {
             FollowedChatApp.QQ -> fieldUsed != "EXTRA_BIG_TEXT" &&
                 appearsCutOff(ELLIPSIS_END.replace(bodyOnly, "").trimEnd())
-            FollowedChatApp.WECHAT -> false
+            FollowedChatApp.WECHAT, FollowedChatApp.DINGTALK -> false
             null -> ELLIPSIS_END.containsMatchIn(bodyOnly)
         }
         if (truncated) {
@@ -418,7 +419,10 @@ object NotificationFourFieldExtractor {
             title = cleanTitle,
             hasHiddenMessages = hidden,
             cloudBody = if (chatApp == null) body else parsingText,
-            parsingText = parsingText
+            parsingText = parsingText,
+            possiblePreview = chatApp == FollowedChatApp.QQ && fieldUsed != "EXTRA_BIG_TEXT" &&
+                bodyOnly.length in 145..155 && !MessageTime.hasClock(bodyOnly) &&
+                !Regex("[。！？.!?]$").containsMatchIn(bodyOnly)
         )
     }
 
@@ -426,6 +430,8 @@ object NotificationFourFieldExtractor {
         if (UNFINISHED_QQ_FIELD.containsMatchIn(body)) return true
         // 长度只用于筛选预览，QQ 折叠条数或一条很长的完整消息本身都不能证明截断。
         if (body.length < 60) return false
+        if (body.length in 145..155 && body.endsWith("确保个人信息准确无误") &&
+            !MessageTime.hasClock(body) && !Regex("地点|教室|大厅|校区|会议室").containsMatchIn(body)) return true
         return UNFINISHED_QQ_TAIL.containsMatchIn(body) ||
             listOf('（' to '）', '(' to ')', '【' to '】', '《' to '》').any { (open, close) ->
                 body.count { it == open } > body.count { it == close }

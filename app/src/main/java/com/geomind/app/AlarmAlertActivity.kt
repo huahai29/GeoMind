@@ -97,7 +97,10 @@ class AlarmAlertActivity : ComponentActivity() {
             GeoMindTheme {
                 AlarmAlertScreen(
                     onDismissAlarm = {
-                        alarmPayload?.let { AlarmSoundService.silence(it.taskId, it.expectedRequestCode) }
+                        alarmPayload?.let { payload ->
+                            AlarmSoundService.silence(payload.taskId, payload.expectedRequestCode)
+                            com.geomind.app.service.AlarmJournal.mark(this, payload, "操作", "关闭")
+                        }
                         stopAlarmRingAndVibrate()
                         finish()
                     },

@@ -4,7 +4,12 @@ import com.geomind.app.engine.DeepSeekConfig
 import com.geomind.app.engine.DeepSeekL2Parser
 import com.geomind.app.service.CloudRelayQuotaException
 import com.geomind.app.service.ManagedRelayToken
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.SocketPolicy
+import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -55,11 +60,27 @@ class ManagedRelayTokenTest {
         MockWebServer().use { server ->
             val endpoint = server.url("/chat/completions")
             val auth = ManagedRelayToken(endpoint, OkHttpClient()) { 0L }
-            val parser = DeepSeekL2Parser(DeepSeekConfig("", endpointUrl = endpoint.toString()), accessToken = auth::get)
+            val parser = DeepSeekL2Parser(DeepSeekConfig("", endpointUrl = endpoint.toString()), accessToken = auth::awaitToken)
             assertThrows(IOException::class.java) {
                 runBlocking { parser.parse("调课通知", "QQ", null, emptyList(), allowRequest = { false }) }
             }
             assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test
+    fun cancellingEnrollmentStopsTheCallAndAllowsRetry() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            server.enqueue(tokenResponse('b'))
+            val client = OkHttpClient()
+            val auth = ManagedRelayToken(server.url("/chat"), client) { 0L }
+            val job = launch(Dispatchers.IO) { auth.awaitToken() }
+            assertEquals("/v1/device-token", server.takeRequest(3, TimeUnit.SECONDS)?.path)
+            val enrollment = client.dispatcher.runningCalls().single()
+            job.cancelAndJoin()
+            assertEquals(true, enrollment.isCanceled())
+            assertEquals("b".repeat(64), auth.awaitToken())
         }
     }
 

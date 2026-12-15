@@ -36,6 +36,26 @@ import java.util.UUID
 @RunWith(AndroidJUnit4::class)
 class TaskRevisionTransactionTest {
     @Test
+    fun reminderJournalKeepsThirtyCompleteInstances() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, GeoMindDatabase::class.java).build()
+        try {
+            val dao = db.reminderTraceDao()
+            for (version in 1..31) {
+                val payload = com.geomind.app.engine.ScheduledReminderPayload(5, version, 1000L, version)
+                for (stage in listOf("创建","调度","广播","校验","通知","操作"))
+                    dao.record(com.geomind.app.data.ReminderTrace.from(payload, stage, "测试"))
+            }
+            val rows = dao.recent()
+            assertEquals(180, rows.size)
+            assertEquals(30, rows.groupBy { it.instance }.size)
+            assertFalse(rows.any { it.version == 1 })
+            dao.clear()
+            assertTrue(dao.recent().isEmpty())
+        } finally { db.close() }
+    }
+
+    @Test
     fun revisionFailureRollsBackTaskUpdate() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, GeoMindDatabase::class.java).build()
@@ -138,6 +158,7 @@ class TaskRevisionTransactionTest {
                 sql.execSQL("DROP TABLE notification_inbox")
                 sql.execSQL("DROP TABLE share_import_drafts")
                 sql.execSQL("DROP TABLE share_import_sessions")
+                sql.execSQL("DROP TABLE reminder_traces")
                 sql.execSQL("DROP INDEX index_task_revisions_taskId_version")
                 sql.execSQL("""INSERT INTO task_revisions (
                         taskId, version, changeSummary, oldSnapshotJson, newSnapshotJson, evidenceQuote, sourceApp, confirmedAtMillis
@@ -147,7 +168,7 @@ class TaskRevisionTransactionTest {
             }
             val migrated = Room.databaseBuilder(context, GeoMindDatabase::class.java, fixture)
                 .addMigrations(GeoMindDatabase.MIGRATION_1_2, GeoMindDatabase.MIGRATION_2_3,
-                    GeoMindDatabase.MIGRATION_3_4, GeoMindDatabase.MIGRATION_4_5).build()
+                    GeoMindDatabase.MIGRATION_3_4, GeoMindDatabase.MIGRATION_4_5, GeoMindDatabase.MIGRATION_5_6).build()
             withDatabase(migrated) { db ->
                 assertEquals(task.copy(id = id), db.taskDao().getById(id))
                 val history = db.taskRevisionDao().observeRevisionsForTask(id).first()

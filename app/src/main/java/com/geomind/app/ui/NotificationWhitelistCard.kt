@@ -108,7 +108,7 @@ private fun queryLaunchableInstalledApps(
 }
 
 @Composable
-private fun RotatingChevron(
+internal fun RotatingChevron(
     expanded: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -148,6 +148,7 @@ private fun CountBadge(
 @Composable
 internal fun NotificationWhitelistCard(
     config: NotificationWhitelistConfig,
+    onRemoved: (String, com.geomind.app.engine.FollowedConversation) -> Unit,
     update: ((NotificationWhitelistConfig) -> NotificationWhitelistConfig) -> Unit
 ) {
     val context = LocalContext.current
@@ -295,6 +296,7 @@ internal fun NotificationWhitelistCard(
                                             val nextSet = current.conversationsForApp(app.id) - entry
                                             current.withAppConversations(app.id, nextSet)
                                         }
+                                        onRemoved(app.id, entry)
                                     },
                                     onRemoveCustomApp = if (isCustomApp) {
                                         {
@@ -416,6 +418,7 @@ private fun AppDialogRowBlock(
                             )
                         }
                     }
+                    if (app.id == "wechat") Text("请确认微信已开启「通知显示消息详情」并允许微信后台运行", fontSize = 11.sp)
                     Text(
                         text = if (enabled) {
                             "已监听 ${activeDialogs.size} 个对话框 · 待选 ${pendingDialogs.size} 个"
@@ -759,6 +762,6 @@ internal fun ExpandableNotificationBody(body: String) {
         onTextLayout = { if (!expanded) hasMore = it.didOverflowHeight }
     )
     if (hasMore || expanded) {
-        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起正文" else "展开正文") }
+        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起正文" else "展开正文"); RotatingChevron(expanded) }
     }
 }

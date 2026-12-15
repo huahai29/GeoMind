@@ -61,6 +61,28 @@ data class NotificationSourceMetrics(
  * 精细白名单配置持久化 + 通知服务与 UI 间的实时事件总线
  */
 object NotificationCaptureStore {
+    internal val guard = CaptureGuard()
+    private val rebindThrottle = RebindThrottle()
+    private val disconnected = MutableStateFlow(false)
+    val needsReconnect = disconnected.asStateFlow()
+
+    @Synchronized
+    fun requestConnection(context: Context) {
+        val granted = refreshSystemAccess(context)
+        if (!granted || isListenerConnected.value) disconnected.value = false
+        if (!rebindThrottle.request(android.os.SystemClock.elapsedRealtime(), granted, isListenerConnected.value)) return
+        disconnected.value = false
+        val component = android.content.ComponentName(context, GeoMindNotificationListener::class.java)
+        runCatching { android.service.notification.NotificationListenerService.requestRebind(component) }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            disconnected.value = hasSystemAccess.value && !isListenerConnected.value
+        }, 6_000)
+    }
+
+    @Synchronized
+    internal fun canContinueParsing(ticket: CaptureTicket, current: Boolean = true): Boolean =
+        ticket.valid(generation, hasSystemAccess.value, config.value, current)
+
 
     private const val PREF_NAME = "geomind_notification_whitelist"
     private const val KEY_MASTER = "master_enabled"
@@ -160,6 +182,7 @@ object NotificationCaptureStore {
         activeTitleReader = if (connected) titleReader else null
         if (!connected && _isListenerConnected.value) _generation.value++
         _isListenerConnected.value = connected
+        if (connected) disconnected.value = false
     }
 
     fun currentConversationTitles(app: FollowedChatApp): List<String> =
@@ -311,8 +334,16 @@ object NotificationCaptureStore {
 
     @Synchronized
     fun clearMetrics() {
+        guard.clear()
         metricsGeneration++
         _sourceMetrics.value = emptyList()
+    }
+
+    @Synchronized
+    fun clearLocalSettings(context: Context) {
+        updateConfig(context) { NotificationWhitelistConfig(masterListenEnabled = false, enabledAppIds = emptySet()) }
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().remove(KEY_OBSERVED_TITLES).apply()
+        clearMetricsAndPending()
     }
 
     @Synchronized

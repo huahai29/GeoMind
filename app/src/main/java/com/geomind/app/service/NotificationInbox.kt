@@ -8,6 +8,7 @@ import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.TaskPatch
+import com.geomind.app.engine.PatchField
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -58,6 +59,10 @@ internal object NotificationInbox {
             put("category", patch.category?.name)
             put("deadline", patch.deadlineMillis)
             put("place", patch.placeKeyword)
+            put("pendingAction", proposal.pendingAction?.name)
+            put("placeId", patch.placeId)
+            put("reminderOffset", patch.reminderOffsetMillis)
+            put("clear", JSONArray(patch.clear.map { it.name }))
             put("source", proposal.sourceApp)
             put("sentAt", proposal.sourceTimestampMillis)
             put("referenceAt", proposal.referenceTimestampMillis)
@@ -94,8 +99,14 @@ internal object NotificationInbox {
                 detailReplace = item.stringOrNull("detailReplace"),
                 category = item.stringOrNull("category")?.let(TaskCategory::valueOf),
                 deadlineMillis = item.longOrNull("deadline"),
-                placeKeyword = item.stringOrNull("place")
+                placeKeyword = item.stringOrNull("place"),
+                placeId = item.longOrNull("placeId"),
+                reminderOffsetMillis = item.longOrNull("reminderOffset"),
+                clear = item.optJSONArray("clear")?.let { array ->
+                    (0 until array.length()).map { PatchField.valueOf(array.getString(it)) }.toSet()
+                }.orEmpty()
             ),
+            pendingAction = item.stringOrNull("pendingAction")?.let(ProposalAction::valueOf),
             timeUncertain = item.optBoolean("timeUncertain"),
             changeSummary = item.stringOrNull("summary"),
             evidenceQuote = item.stringOrNull("evidence") ?: item.getString("masked"),

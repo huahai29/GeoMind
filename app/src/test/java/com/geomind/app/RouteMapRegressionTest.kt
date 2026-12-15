@@ -37,6 +37,26 @@ class RouteMapRegressionTest {
     }
 
     @Test
+    fun reorderedStopsRefitOnceEvenWhenTheCoordinatesAreUnchanged() {
+        val camera = RouteCameraFit()
+        val first = start.copy(latitude = 34.246)
+        val second = start.copy(latitude = 34.247)
+        val route = linkedMapOf(0L to start, 1L to first, 2L to second)
+        var fits = 0
+
+        camera.update(route, 400, 300, 0) { fits++ }
+        camera.update(route.toMap(), 400, 300, 0) { fits++ }
+        assertEquals(1, fits)
+
+        // 同一批站点换序后，连接它们的步行路径也可能改变。
+        route.remove(1L)
+        route[1L] = first
+        camera.update(route, 400, 300, 0) { fits++ }
+        camera.update(route.toMap(), 400, 300, 0) { fits++ }
+        assertEquals(2, fits)
+    }
+
+    @Test
     fun overviewRefitsTheSameRouteAndStationChangesRefitAutomatically() {
         val camera = RouteCameraFit()
         val waypoints = mapOf(0L to start, 1L to start.copy(latitude = 34.246))

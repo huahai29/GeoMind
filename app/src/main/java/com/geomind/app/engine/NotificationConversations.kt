@@ -2,7 +2,8 @@ package com.geomind.app.engine
 
 enum class FollowedChatApp(val appId: String, val label: String, val packages: Set<String>) {
     QQ("qq", "QQ / TIM", MonitoredAppCatalog.QQ_PACKAGES),
-    WECHAT("wechat", "微信", MonitoredAppCatalog.WECHAT_PACKAGES);
+    WECHAT("wechat", "微信", MonitoredAppCatalog.WECHAT_PACKAGES),
+    DINGTALK("dingtalk", "钉钉", setOf("com.alibaba.android.rimet"));
 
     companion object {
         fun forPackage(packageName: String): FollowedChatApp? =

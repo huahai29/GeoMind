@@ -2,6 +2,7 @@ package com.geomind.app.engine
 
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -23,6 +24,13 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+internal class CloudPermission(
+    private val allowed: () -> Boolean,
+    val onSend: () -> Unit
+) : () -> Boolean {
+    override fun invoke() = allowed()
+}
+
 data class DeepSeekConfig(
     val apiKey: String,
     val model: String = "deepseek-chat",
@@ -39,8 +47,8 @@ data class DeepSeekConfig(
 
 /**
  * DeepSeek L2 语义解析器（严格遵守 DESIGN.md v2.3 第 5 节协议）：
- * 1. 全请求统一脱敏：新消息 + 最多 6 条候选事项全字段脱敏 + 临时编号 T1..Tn；
- * 2. 逐条 Item 增量 Patch：一条消息可拆多条 CREATE/UPDATE/DUPLICATE，UPDATE 仅填明确改动字段；
+ * 1. 仅发送脱敏消息，候选集保留在本机，线上协议中的 candidate_tasks 始终为空数组；
+ * 2. 逐条 Item 增量 Patch：一条消息可拆多条 CREATE/UPDATE/CANCEL/NEEDS_REVIEW，UPDATE 仅填明确改动字段；
  * 3. detail_replace 局部替换旧取件码保柜号，detail_append 用于追加要求；
  * 4. 截图时间与消息时间解耦：messageTimestampMillis == null 时传 null，禁止臆测相对时间；
  * 5. 本地三道硬防错守卫：强制 STALE_SOURCE 单调时间拦截、未知时间兜底、无效目标保护。
@@ -62,6 +70,19 @@ class DeepSeekL2Parser(
     ): List<ParsedProposalItem> {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return emptyList()
+        // 获取中转令牌和解析 HTTP 请求共用总时限，调用方主动取消仍向上传播。
+        return withTimeoutOrNull(TimeUnit.SECONDS.toMillis(config.timeoutSeconds)) {
+            parseWithinDeadline(trimmed, sourceApp, messageTimestampMillis, activeTasks, allowRequest)
+        } ?: throw IOException("云解析总时限已到")
+    }
+
+    private suspend fun parseWithinDeadline(
+        trimmed: String,
+        sourceApp: String,
+        messageTimestampMillis: Long?,
+        activeTasks: List<TaskEntity>,
+        allowRequest: () -> Boolean
+    ): List<ParsedProposalItem> {
 
         val bundle = masker.buildMaskedBundle(trimmed, activeTasks)
         val requestJson = buildChatCompletionsRequestBody(
@@ -88,7 +109,13 @@ class DeepSeekL2Parser(
 
             currentCoroutineContext().ensureActive()
             if (!allowRequest()) throw IOException("云解析授权已关闭")
-            client.newCall(request).awaitBody()
+            // OkHttp 排队和建连期间可能撤权，在真正发送每次网络请求前再核对。
+            val guarded = client.newBuilder().addNetworkInterceptor { chain ->
+                if (!allowRequest()) throw IOException("云解析授权已撤销")
+                (allowRequest as? CloudPermission)?.onSend?.invoke()
+                chain.proceed(chain.request())
+            }.build()
+            guarded.newCall(request).awaitBody()
         } finally {
             cloudCalls.release()
         }
@@ -104,31 +131,8 @@ class DeepSeekL2Parser(
         )
     }
 
-    private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { continuation ->
-        continuation.invokeOnCancellation { cancel() }
-        enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                continuation.resumeWithException(e)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                val body = try {
-                    response.use {
-                        if (!continuation.isActive) return
-                        if (!it.isSuccessful) throw IOException("DeepSeek HTTP ${it.code}")
-                        it.peekBody(MAX_RESPONSE_BYTES + 1).use { preview ->
-                            if (preview.contentLength() > MAX_RESPONSE_BYTES) throw IOException("DeepSeek 响应过大")
-                            preview.string()
-                        }
-                    }
-                } catch (e: IOException) {
-                    continuation.resumeWithException(e)
-                    return
-                }
-                continuation.resume(body)
-            }
-        })
-    }
+    private suspend fun Call.awaitBody(): String =
+        awaitBoundedBody(MAX_RESPONSE_BYTES) { IOException("DeepSeek HTTP $it") }
 
     internal fun buildChatCompletionsRequestBody(
         bundle: PrivacyMasker.MaskedRequestBundle,
@@ -143,28 +147,8 @@ class DeepSeekL2Parser(
                 put("message_time", JSONObject.NULL)
             }
 
-            val candidateArray = JSONArray()
-            for (c in bundle.candidates) {
-                candidateArray.put(
-                    JSONObject().apply {
-                        put("temp_id", c.tempId)
-                        put("title", c.maskedTitle)
-                        put("detail", c.maskedDetail)
-                        put("category", c.category.name)
-                        if (c.maskedPlace != null) {
-                            put("place", c.maskedPlace)
-                        } else {
-                            put("place", JSONObject.NULL)
-                        }
-                        if (c.deadlineMillis != null) {
-                            put("deadline", formatDateTime(c.deadlineMillis))
-                        } else {
-                            put("deadline", JSONObject.NULL)
-                        }
-                    }
-                )
-            }
-            put("candidate_tasks", candidateArray)
+            // 兼容现有中转协议，候选只在本机匹配。
+            put("candidate_tasks", JSONArray())
             put("masked_text", bundle.maskedText)
         }
 
@@ -234,24 +218,24 @@ class DeepSeekL2Parser(
             val parsedAction = when (rawAction) {
                 "CREATE" -> ProposalAction.CREATE
                 "UPDATE" -> ProposalAction.UPDATE
+                "CANCEL" -> ProposalAction.CANCEL
+                "NEEDS_REVIEW" -> ProposalAction.NEEDS_REVIEW
                 "DUPLICATE" -> ProposalAction.DUPLICATE
                 else -> ProposalAction.IGNORE
             }
             if (parsedAction == ProposalAction.IGNORE) continue
 
-            val targetTempId = obj.boundedString("target_temp_id", 16)
-            val targetTask = session.resolveTask(targetTempId).takeUnless { parsedAction == ProposalAction.CREATE }
-
-            // 防错守卫 1：UPDATE / DUPLICATE 必须能映射回候选事项
-            if ((parsedAction == ProposalAction.UPDATE || parsedAction == ProposalAction.DUPLICATE) && targetTask == null) {
-                continue
-            }
+            val subject = session.restoreNullable(obj.boundedString("subject", 120))
+            val preserve = obj.boundedString("keep", 200).orEmpty()
 
             val rawQuote = obj.boundedString("evidence_quote", 1200)
                 ?: throw IOException("云解析返回缺少原文证据")
             if (rawQuote !in bundle.maskedText) throw IOException("云解析返回的证据不在本次输入中")
             val restoredQuote = session.restore(rawQuote)
             val maskedPreview = rawQuote
+            // 兼容旧评测响应，但不采信模型提供的目标 ID。
+            val targetTask = bundle.candidates.singleOrNull()?.let { session.resolveTask(it.tempId) }
+                .takeUnless { parsedAction == ProposalAction.CREATE }
 
             // 防错守卫 2：时间戳单调保护（仅当新消息具有可信发送时间且早于已确认版本时强制拦截为 STALE_SOURCE）
             if (targetTask != null &&
@@ -275,7 +259,8 @@ class DeepSeekL2Parser(
                 continue
             }
 
-            val patchObj = obj.optJSONObject("patch") ?: throw IOException("云解析返回缺少变更字段")
+            val patchObj = obj.optJSONObject("patch") ?: if (parsedAction == ProposalAction.CANCEL ||
+                parsedAction == ProposalAction.NEEDS_REVIEW) JSONObject() else throw IOException("云解析返回缺少变更字段")
             val title = session.restoreNullable(patchObj.boundedString("title", 120))
             val detailAppend = session.restoreNullable(patchObj.boundedString("detail_append", 1000))
             val detailReplace = session.restoreNullable(patchObj.boundedString("detail_replace", 1000))
@@ -297,7 +282,9 @@ class DeepSeekL2Parser(
                 timeUncertain = true
             }
 
-            val changeSummary = session.restoreNullable(obj.boundedString("change_summary", 280))
+            val changeSummary = session.restoreNullable(obj.boundedString("reason", 280) ?: obj.boundedString("change_summary", 280))
+            val keepPlace = "地点" in preserve || "地点不变" in restoredQuote
+            if ("时间" in preserve || "时间不变" in restoredQuote) deadlineMillis = null
 
             val finalAction = if (parsedAction == ProposalAction.UPDATE &&
                 title == null &&
@@ -314,6 +301,7 @@ class DeepSeekL2Parser(
             results.add(
                 ParsedProposalItem(
                     action = finalAction,
+                    subject = subject?.takeIf { it in restoredQuote },
                     targetTask = targetTask,
                     patch = TaskPatch(
                         title = title,
@@ -321,7 +309,7 @@ class DeepSeekL2Parser(
                         detailReplace = detailReplace,
                         category = category,
                         deadlineMillis = deadlineMillis,
-                        placeKeyword = placeKeyword
+                        placeKeyword = placeKeyword.takeUnless { keepPlace }
                     ),
                     timeUncertain = timeUncertain,
                     changeSummary = changeSummary,
@@ -383,11 +371,9 @@ class DeepSeekL2Parser(
                 .build()
 
         private val SYSTEM_PROMPT = """
-你是校园个人事务助手「知途 GeoMind」的增量变更解析引擎。你的任务是将用户收到的脱敏校园通知/快递/账单短文本，与本地初筛的已有未完成候选事项列表（使用临时编号 T1..Tn）进行比对，输出严格 JSON 对象：{"items": [...]}。
-
-必须严格遵守以下规则：
-1. 【多事项拆分】一条群消息可能同时包含“修改已有事项”和“新增另一件事”，请拆成多条独立 item，每条 item 独立决定 action（CREATE / UPDATE / DUPLICATE / IGNORE）。
-2. 【严格防错合并】只有当新消息明确指向某条候选事项（同一门课/同一件快递/同一场活动）时，才使用 UPDATE 或 DUPLICATE 并填 target_temp_id（如 "T1"）。两门相似但不同的课（例如“大学物理实验课”与“大学物理理论课”，“高等数学作业”与“线性代数作业”）绝不能合并，应新建 CREATE。
+只提取脱敏消息明确表达的事项与变化，返回 {"items":[...]}。关联已有事项由设备完成。
+1. 按事项拆分。新安排 CREATE，改期、换地点、补充或局部取消 UPDATE，明确整项取消 CANCEL。
+2. 问句、否定、不确定或取消范围有歧义时 NEEDS_REVIEW。subject 只摘取原文中的事项名称，未知为 null。
 3. 【增量 Patch，保留未提及字段】当 action 为 UPDATE 时，patch 中只填写本次消息明确改动的字段；本次消息未提及或声明“照常/不变”的字段一律返回 null，绝不覆写原值。place_keyword 尽量保留完整教室/房间号（如“学生活动中心205”“实验楼B301”），不要截断房间号。
 4. 【detail_replace 与 detail_append 区分】
    - 换柜/改取件码等需要替换旧值的场景，把新值放入 detail_replace（例如 "取件码：<CODE_2>"），不要把旧码拼在后面；
@@ -401,8 +387,9 @@ class DeepSeekL2Parser(
 
 每条 item 的固定 JSON 结构：
 {
-  "action": "CREATE | UPDATE | DUPLICATE | IGNORE",
-  "target_temp_id": "T1 或 null",
+  "action": "CREATE | UPDATE | CANCEL | NEEDS_REVIEW | IGNORE",
+  "subject": "原文主题或 null",
+  "keep": "保留字段说明或 null",
   "patch": {
     "title": "字符串或 null",
     "detail_append": "字符串或 null",
@@ -412,9 +399,38 @@ class DeepSeekL2Parser(
     "place_keyword": "字符串或 null"
   },
   "time_uncertain": false,
-  "change_summary": "一句话变更/去重摘要或 null",
+  "reason": "简短变更依据或 null",
   "evidence_quote": "触发该条目的原文片段（保留占位符）"
 }
 """.trimIndent()
     }
+}
+
+internal suspend fun Call.awaitBoundedBody(
+    limit: Long,
+    httpError: (Int) -> IOException
+): String = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            continuation.resumeWithException(e)
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            val body = try {
+                response.use {
+                    if (!continuation.isActive) return
+                    if (!it.isSuccessful) throw httpError(it.code)
+                    it.peekBody(limit + 1).use { preview ->
+                        if (preview.contentLength() > limit) throw IOException("云解析响应过大")
+                        preview.string()
+                    }
+                }
+            } catch (e: IOException) {
+                continuation.resumeWithException(e)
+                return
+            }
+            continuation.resume(body)
+        }
+    })
 }

@@ -36,6 +36,7 @@ internal object MessageTime {
             .replace(Regex("""(?:原定(?:于)?|[从由]|在|于|的|[\s，、：:])+$"""), "")
     }
     fun hasDateHint(text: String) = absolute.containsMatchIn(text) || relative.containsMatchIn(text) || unknown.containsMatchIn(text)
+    fun yearless(text: String) = absolute.find(text)?.let { it.groupValues[1].isBlank() && "月" in it.value } == true
     fun hasClock(text: String) = clock.containsMatchIn(text)
     fun withoutClock(text: String) = clock.replace(text, "")
     fun hinted(text: String) = hasClock(text) || hasDateHint(text) ||
@@ -57,7 +58,7 @@ internal object MessageTime {
                 val monthDay = MonthDay.of(m.toInt(), d.toInt())
                 val year = y.toIntOrNull() ?: day?.let { reference ->
                     if (monthDay.isBefore(MonthDay.from(reference))) reference.year + 1 else reference.year
-                } ?: return null
+                } ?: if (yearless(text)) LocalDate.now().year else return null
                 monthDay.takeIf { it.isValidYear(year) }?.atYear(year)?.takeIf {
                     !repeatsWeekday || weekday?.let { dayName -> weekdayNumber(dayName.groupValues[2]) } == it.dayOfWeek.value
                 }
