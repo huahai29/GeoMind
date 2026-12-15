@@ -217,12 +217,31 @@ private val bareCode = Regex("""^[\s\d零一二三四五六七八九]{4,12}$""")
 
 internal fun FourFieldNotificationInput.splitMessages(messagesWithTimes: List<Pair<String, Long>>): List<FourFieldNotificationInput> {
     if (messagesWithTimes.isNotEmpty()) {
-        return messagesWithTimes.mapIndexed { index, (body, timestamp) ->
+        // 一些聊天 App 更新通知预览时会暂时沿用旧的 MessagingStyle 消息列表。
+        val chat = FollowedChatApp.forPackage(packageName)
+        fun comparable(body: String): String {
+            val unwrapped = removeRepeatedConversationPrefix(body.trim(), cleanConversationTitle(title))
+            return if (chat == FollowedChatApp.QQ) CampusNotice.cleanEnvelope(unwrapped, qq = true) else unwrapped
+        }
+        val preview = (text?.takeIf(String::isNotBlank) ?: bigText)?.trim()
+        val candidate = preview?.let(::comparable).orEmpty()
+        val known = messagesWithTimes.map { comparable(it.first) }.filter(String::isNotBlank)
+        val appendPreview = chat != null && messagesWithTimes.all { it.second in 1 until postTimeMillis } &&
+            preview != null && candidate.length >= 4 &&
+            !preview.contains('\n') && !sensitiveVerification.containsMatchIn(preview) && !bareCode.matches(candidate) &&
+            known.none { it.contains(candidate) || candidate.contains(it) }
+        val count = messagesWithTimes.size + if (appendPreview) 1 else 0
+        val structured = messagesWithTimes.mapIndexed { index, (body, timestamp) ->
             copy(
                 messages = listOf(body), messageTimestampMillis = timestamp.takeIf { it in 1..postTimeMillis },
-                visibleMessageCount = messagesWithTimes.size, isLatest = index == messagesWithTimes.lastIndex
+                visibleMessageCount = count, isLatest = !appendPreview && index == messagesWithTimes.lastIndex
             )
         }
+        if (!appendPreview) return structured
+        return structured + copy(
+            text = preview, bigText = null, textLines = emptyList(), messages = emptyList(),
+            messageTimestampMillis = null, visibleMessageCount = count, isLatest = true
+        )
     }
     val lines = textLines.map(String::trim).filter(String::isNotEmpty)
     if (packageName !in MonitoredAppCatalog.QQ_PACKAGES || lines.size < 2 ||
