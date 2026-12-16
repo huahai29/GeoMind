@@ -169,7 +169,8 @@ internal object NotificationCloudSettings {
         val endpoint = checkNotNull(BuildConfig.NOTIFICATION_RELAY_URL.toHttpUrlOrNull())
         check(endpoint.isHttps)
         val token = ManagedRelayToken(endpoint, DeepSeekL2Parser.defaultHttpClient(timeoutSeconds = 4))
-        if (verify) token.get()
+        // 用户主动开启时多等一会儿；后台续期仍用原来的 4 秒。
+        if (verify) token.get(timeoutSeconds = 8)
         return makeConnection(endpoint.toString(), "", token)
     }
 
