@@ -51,8 +51,8 @@ internal fun PlaceDialogs.Render(
     placeVm: PlaceViewModel,
     snackbarHostState: SnackbarHostState
 ) {
-    val tasks by appVm.session.tasks.collectAsState()
-    val places by appVm.session.places.collectAsState()
+    val tasks by appVm.tasks.collectAsState()
+    val places by appVm.places.collectAsState()
     val amapStatus by routeVm.amapStatus.collectAsState()
     val currentLocation by routeVm.currentLocation.collectAsState()
     val coroutineScope = rememberCoroutineScope()

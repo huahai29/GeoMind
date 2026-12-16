@@ -54,8 +54,8 @@ internal fun TaskDialogs.Render(
     requestReminderPermission: (Long?) -> Unit,
     launchScreenshotPicker: () -> Unit
 ) {
-    val tasks by appVm.session.tasks.collectAsState()
-    val places by appVm.session.places.collectAsState()
+    val tasks by appVm.tasks.collectAsState()
+    val places by appVm.places.collectAsState()
     val proposals by proposalVm.pendingProposals.collectAsState()
     val isConfirming by proposalVm.isConfirming.collectAsState()
     val savingManual by taskVm.savingManual.collectAsState()

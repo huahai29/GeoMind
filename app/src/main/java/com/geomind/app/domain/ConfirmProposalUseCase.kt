@@ -28,7 +28,7 @@ internal data class Confirmation(
 )
 
 /** Caller holds the shared write lock. Consume the source and persist the revision atomically. */
-internal class ConfirmProposalUseCase(
+internal class ConfirmProposalUseCase @javax.inject.Inject constructor(
     private val db: GeoMindDatabase,
     private val repository: TaskRepository,
     private val localParser: LocalTaskParser
@@ -162,11 +162,10 @@ internal class ConfirmProposalUseCase(
         return task.copy(id = db.insertTaskWithReminder(task))
     }
 
-    suspend fun canDecideNotification(proposal: ParsedProposalItem): Boolean =
+    private suspend fun canDecideNotification(proposal: ParsedProposalItem): Boolean =
         NotificationCaptureStore.hasSystemAccess.value &&
             NotificationCaptureStore.config.value.allowsProposal(proposal) &&
             inbox.containsPending(proposal.operationId)
-
 
     suspend fun dismiss(proposal: ParsedProposalItem) {
         db.withTransaction {

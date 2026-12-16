@@ -32,8 +32,8 @@ internal fun GeoMindApp(
     routeVm: RouteViewModel,
     placeVm: PlaceViewModel,
     lockEnabled: Boolean, onChangeLock: (Boolean) -> Unit) {
-    val tasks by appVm.session.tasks.collectAsState()
-    val places by appVm.session.places.collectAsState()
+    val tasks by appVm.tasks.collectAsState()
+    val places by appVm.places.collectAsState()
     val toastMsg by appVm.toastMessage.collectAsState()
     val amapStatus by routeVm.amapStatus.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -54,7 +54,6 @@ internal fun GeoMindApp(
         }
     }
 
-
     val requestReminderPermission = rememberReminderPermission(importVm, privacyVm, snackbarHostState)
     val requestLocateMe = rememberLocationRequest(routeVm, snackbarHostState)
     val launchScreenshotPicker = rememberScreenshotPicker(importVm, snackbarHostState)
@@ -64,7 +63,6 @@ internal fun GeoMindApp(
             appVm.consumeToast()
         }
     }
-
 
     GeoMindNavHost(
         controller, currentTab, importVm, taskDialogs, snackbarHostState,

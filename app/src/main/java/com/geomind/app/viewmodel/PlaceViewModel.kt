@@ -2,6 +2,7 @@ package com.geomind.app.viewmodel
 
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.geomind.app.data.TaskRepository
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
 import kotlinx.coroutines.CancellationException
@@ -9,8 +10,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 
 @dagger.hilt.android.lifecycle.HiltViewModel
-internal class PlaceViewModel @javax.inject.Inject constructor(private val session: ActivitySession) : AndroidViewModel(session.application) {
-    private val repository = session.repository
+internal class PlaceViewModel @javax.inject.Inject constructor(
+    private val session: ActivitySession,
+    private val repository: TaskRepository
+) : AndroidViewModel(session.application) {
     private val taskWrites = session.taskWrites
     private val _toastMessage = session._toastMessage
     private val _selectedTaskIds = session._selectedTaskIds
@@ -101,5 +104,4 @@ internal class PlaceViewModel @javax.inject.Inject constructor(private val sessi
             session.refreshRequests.trySend(Unit)
         }
     }
-
 }

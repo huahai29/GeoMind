@@ -7,7 +7,7 @@ import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.service.NotificationInbox
 import com.geomind.app.service.ShareImports
 
-internal class DraftRepository(private val db: GeoMindDatabase) {
+internal class DraftRepository @javax.inject.Inject constructor(private val db: GeoMindDatabase) {
     private val notifications = db.notificationInboxDao()
     private val shares = db.shareImportDao()
 

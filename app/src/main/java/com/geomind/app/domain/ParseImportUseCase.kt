@@ -8,7 +8,7 @@ import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.service.NotificationCloudSettings
 
-internal class ParseImportUseCase(
+internal class ParseImportUseCase @javax.inject.Inject constructor(
     private val ctx: GeoMindApplication,
     private val localParser: LocalTaskParser
 ) {

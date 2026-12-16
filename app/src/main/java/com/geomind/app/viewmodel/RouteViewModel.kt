@@ -2,7 +2,7 @@ package com.geomind.app.viewmodel
 
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.geomind.app.GeoMindApplication
+import com.geomind.app.data.TaskRepository
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.engine.GeoPoint
@@ -13,6 +13,7 @@ import com.geomind.app.engine.WalkLegMetrics
 import com.geomind.app.engine.WalkingRouteInputs
 import com.geomind.app.engine.classifyLocationUpdate
 import com.geomind.app.engine.walkingRouteRequest
+import com.geomind.app.service.AmapAccess
 import com.geomind.app.service.AmapWalkingRouteService
 import com.geomind.app.service.TaskReminderScheduler
 import kotlinx.coroutines.CancellationException
@@ -30,16 +31,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @dagger.hilt.android.lifecycle.HiltViewModel
-internal class RouteViewModel @javax.inject.Inject constructor(private val session: ActivitySession) : AndroidViewModel(session.application) {
-    private val repository = session.repository
+internal class RouteViewModel @javax.inject.Inject constructor(
+    private val session: ActivitySession,
+    private val repository: TaskRepository,
+    private val routeEngine: RouteDetourEngine,
+    private val amapAccess: AmapAccess,
+    private val amapRouteService: AmapWalkingRouteService
+) : AndroidViewModel(session.application) {
     private val tasks = session.tasks
     private val places = session.places
     private val _toastMessage = session._toastMessage
     private val _selectedTaskIds = session._selectedTaskIds
     private val _selectedDestinationId = session._selectedDestinationId
-    private val routeEngine = RouteDetourEngine()
-    private val amapAccess = getApplication<GeoMindApplication>().amapAccess
-    private val amapRouteService = AmapWalkingRouteService(amapAccess)
     val amapStatus = amapAccess.status
 
     val selectedTaskIds: StateFlow<Set<Long>> = _selectedTaskIds.asStateFlow()
@@ -123,7 +126,6 @@ internal class RouteViewModel @javax.inject.Inject constructor(private val sessi
             isAllFeasible = true
         )
     )
-
 
     init {
         viewModelScope.launch {
@@ -307,5 +309,4 @@ internal class RouteViewModel @javax.inject.Inject constructor(private val sessi
             _toastMessage.value = "已触发顺路围栏通知：${place.name}（${tasksAtPlace.size} 项待办）"
         }
     }
-
 }

@@ -1,6 +1,5 @@
 package com.geomind.app.viewmodel
 
-import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -9,8 +8,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 @dagger.hilt.android.lifecycle.HiltViewModel
-internal class AppViewModel @javax.inject.Inject constructor(val session: ActivitySession) : AndroidViewModel(session.application) {
+internal class AppViewModel @javax.inject.Inject constructor(
+    val session: ActivitySession
+) : AndroidViewModel(session.application) {
 
+    val tasks = session.tasks
+    val places = session.places
     private val _toastMessage = session._toastMessage
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 

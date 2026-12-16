@@ -15,7 +15,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-internal class TaskRepository(private val db: GeoMindDatabase) {
+internal class TaskRepository @javax.inject.Inject constructor(private val db: GeoMindDatabase) {
     private val taskDao = db.taskDao()
     private val revisionDao = db.taskRevisionDao()
     private val placeDao = db.placeDao()

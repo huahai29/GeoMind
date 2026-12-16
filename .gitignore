@@ -12,3 +12,4 @@ local.properties
 *.keystore
 *.jks
 secrets.properties
+/.kotlin/

@@ -2,6 +2,7 @@ package com.geomind.app.viewmodel
 
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.geomind.app.data.TaskRepository
 import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.engine.NotificationWhitelistConfig
 import com.geomind.app.service.CloudRelayQuotaException
@@ -19,8 +20,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 @dagger.hilt.android.lifecycle.HiltViewModel
-internal class PrivacyViewModel @javax.inject.Inject constructor(private val session: ActivitySession) : AndroidViewModel(session.application) {
-    private val repository = session.repository
+internal class PrivacyViewModel @javax.inject.Inject constructor(
+    private val session: ActivitySession,
+    private val repository: TaskRepository
+) : AndroidViewModel(session.application) {
     private val locks = session.locks
     private val taskWrites = session.taskWrites
     private val ocrImports = session.ocrImports
@@ -30,7 +33,6 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(private val ses
     private val _pendingProposals = session._pendingProposals
     val captureLogs: StateFlow<List<CaptureLogEntity>> = repository.observeLogs()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
 
     // Phase 3B：持久化精细化 App 白名单、残缺通知引导卡、按机型×来源捕获统计
     val whitelistConfig: StateFlow<NotificationWhitelistConfig> = NotificationCaptureStore.config
@@ -84,7 +86,6 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(private val ses
         }
     }
 
-
     fun updateWhitelistConfig(transform: (NotificationWhitelistConfig) -> NotificationWhitelistConfig) {
         NotificationCaptureStore.updateConfig(getApplication(), transform)
         val updated = NotificationCaptureStore.config.value
@@ -128,5 +129,4 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(private val ses
             }
         }
     }
-
 }

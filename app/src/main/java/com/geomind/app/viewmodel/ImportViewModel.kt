@@ -5,9 +5,12 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.geomind.app.GeoMindApplication
+import com.geomind.app.data.DraftRepository
+import com.geomind.app.data.TaskRepository
 import com.geomind.app.data.entity.ShareImportSession
 import com.geomind.app.data.entity.SourceType
 import com.geomind.app.domain.ParseImportUseCase
+import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ScreenshotOcrEngine
@@ -31,10 +34,14 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
 @dagger.hilt.android.lifecycle.HiltViewModel
-internal class ImportViewModel @javax.inject.Inject constructor(private val session: ActivitySession) : AndroidViewModel(session.application) {
-    private val drafts = session.drafts
-    private val repository = session.repository
-    private val localParser = session.localParser
+internal class ImportViewModel @javax.inject.Inject constructor(
+    private val session: ActivitySession,
+    private val repository: TaskRepository,
+    private val drafts: DraftRepository,
+    private val localParser: LocalTaskParser,
+    private val parseImport: ParseImportUseCase,
+    private val screenshotOcrEngine: ScreenshotOcrEngine
+) : AndroidViewModel(session.application) {
     private val taskWrites = session.taskWrites
     private val imports = session.imports
     private val ocrImports = session.ocrImports
@@ -42,8 +49,6 @@ internal class ImportViewModel @javax.inject.Inject constructor(private val sess
     private val _pendingProposals = session._pendingProposals
     private var shareProcessingAllowed = false
 
-    private val parseImport = ParseImportUseCase(getApplication(), localParser)
-    private val screenshotOcrEngine = ScreenshotOcrEngine()
     val isOcrImportActive = ocrImports.active
     private val _isParsing = MutableStateFlow(false)
     val isParsing: StateFlow<Boolean> = _isParsing.asStateFlow()
@@ -340,5 +345,4 @@ internal class ImportViewModel @javax.inject.Inject constructor(private val sess
             _parsingStatusText.value = null
         }
     }
-
 }

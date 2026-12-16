@@ -3,6 +3,8 @@ package com.geomind.app.viewmodel
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.geomind.app.data.entity.TaskEntity
+import com.geomind.app.domain.ConfirmProposalUseCase
+import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.canChooseDeadline
@@ -16,13 +18,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 
 @dagger.hilt.android.lifecycle.HiltViewModel
-internal class ProposalViewModel @javax.inject.Inject constructor(private val session: ActivitySession) : AndroidViewModel(session.application) {
-    private val localParser = session.localParser
+internal class ProposalViewModel @javax.inject.Inject constructor(
+    private val session: ActivitySession,
+    private val localParser: LocalTaskParser,
+    private val confirm: ConfirmProposalUseCase
+) : AndroidViewModel(session.application) {
     private val taskWrites = session.taskWrites
     private val places = session.places
     private val _toastMessage = session._toastMessage
     private val _pendingProposals = session._pendingProposals
-    private val confirm = session.confirmProposal
     val pendingProposals: StateFlow<List<ParsedProposalItem>> = _pendingProposals.asStateFlow()
     private val _isConfirming = MutableStateFlow(false)
     val isConfirming = _isConfirming.asStateFlow()
@@ -99,5 +103,4 @@ internal class ProposalViewModel @javax.inject.Inject constructor(private val se
             }
         }
     }
-
 }

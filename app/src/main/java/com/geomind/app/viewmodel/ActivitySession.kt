@@ -5,19 +5,17 @@ import com.geomind.app.data.TaskRepository
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.domain.OperationLocks
-import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.OcrImportCoordinator
 import com.geomind.app.engine.ParsedProposalItem
-import com.geomind.app.engine.PrivacyMasker
 import com.geomind.app.engine.TaskUpdateResult
 import com.geomind.app.service.TaskReminderScheduler
+import dagger.hilt.android.ActivityRetainedLifecycle
+import dagger.hilt.android.scopes.ActivityRetainedScoped
+import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import dagger.hilt.android.ActivityRetainedLifecycle
-import dagger.hilt.android.scopes.ActivityRetainedScoped
-import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -27,22 +25,16 @@ import kotlinx.coroutines.flow.stateIn
 /** Shared across the activity's feature ViewModels, including configuration changes. */
 @ActivityRetainedScoped
 internal class ActivitySession @Inject constructor(
-    app: android.app.Application,
+    val application: GeoMindApplication,
+    repository: TaskRepository,
     lifecycle: ActivityRetainedLifecycle
 ) {
-    val application = app as GeoMindApplication
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     init {
         lifecycle.addOnClearedListener { scope.cancel() }
     }
 
-    private val db = application.database
-    val masker = PrivacyMasker()
-    val localParser = LocalTaskParser(masker)
-    val repository = TaskRepository(db)
-    val drafts = com.geomind.app.data.DraftRepository(db)
-    val confirmProposal = com.geomind.app.domain.ConfirmProposalUseCase(db, repository, localParser)
     val tasks: StateFlow<List<TaskEntity>> = repository.observeTasks()
         .stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -74,5 +66,4 @@ internal class ActivitySession @Inject constructor(
             _toastMessage.value = "事项变更已保存，闹钟待同步"
         }
     }
-
 }
