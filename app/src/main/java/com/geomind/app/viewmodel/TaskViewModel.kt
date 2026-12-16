@@ -178,8 +178,9 @@ internal class TaskViewModel @javax.inject.Inject constructor(
                         }
                         return@withLock
                     }
+                    val synced = session.syncTaskReminder(result)
                     onSaved()
-                    session.syncTaskReminder(result)
+                    if (!synced) return@withLock
                     _toastMessage.value = "已更新至 v${result.updatedTask.version}" +
                         if (result.placeBindingCleared) "，新地点待选点" else ""
                 } catch (e: CancellationException) {

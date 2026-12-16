@@ -13,6 +13,26 @@ class ReminderInstanceTest {
     private val task = TaskEntity(7, "班会", deadlineMillis = at14, remindAtMillis = at14 - 30 * min,
         placeKeyword = "三教204", sourceTimestampMillis = 1L, alarmRequestCode = 9)
 
+    @Test fun manualAlarmEditRejectsOldAndEarlyBroadcasts() {
+        val now = at14 - 34 * min
+        for (minutes in listOf(1, 8)) {
+            val due = now + minutes * min
+            val edited = TaskUpdateEngine.applyManualEdit(task, newRemindAtMillis = due,
+                knownPlaces = emptyList(), nowMillis = now).updatedTask
+            val oldAt = requireNotNull(task.remindAtMillis)
+            assertTrue(ReminderDeliveryGuard.checkAtBroadcast(task.alarmPayload(), edited, oldAt)
+                is ReminderDeliveryDecision.Drop)
+            val payload = edited.alarmPayload()
+            assertEquals(ReminderDeliveryDecision.Drop(ReminderDropReason.TOO_EARLY),
+                ReminderDeliveryGuard.checkAtBroadcast(payload, edited, due - 1))
+            assertTrue(ReminderDeliveryGuard.checkAtBroadcast(payload, edited, due)
+                is ReminderDeliveryDecision.Deliver)
+            assertTrue(ReminderDeliveryGuard.checkAtBroadcast(payload,
+                edited.copy(reminderResolution = ReminderResolution.SUBMITTED), maxOf(oldAt, due))
+                is ReminderDeliveryDecision.Drop)
+        }
+    }
+
     private fun change(task: TaskEntity, patch: TaskPatch, now: Long) =
         TaskUpdateEngine.applyProposalUpdate(task, ParsedProposalItem(ProposalAction.UPDATE, task, patch,
             evidenceQuote = "班会改到下午三点", sourceApp = "QQ", sourceTimestampMillis = 2L),

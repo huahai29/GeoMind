@@ -479,9 +479,19 @@ class TaskReminderReceiver : BroadcastReceiver() {
                 val delay = received - payload.expectedRemindAtMillis
                 AlarmJournal.mark(appContext, payload, "广播", "延迟 " + (if (delay >= 0L) "+" else "") + delay + " ms", received)
                 val currentTask = GeoMindDatabase.getInstance(appContext).taskDao().getById(payload.taskId)
-                val decision = ReminderDeliveryGuard.evaluateForDelivery(payload, currentTask)
+                val decision = ReminderDeliveryGuard.checkAtBroadcast(payload, currentTask, received)
                 if (decision is ReminderDeliveryDecision.Drop) {
                     AlarmJournal.mark(appContext, payload, "校验", decision.guardResult(currentTask))
+                    if (decision.reason == com.geomind.app.engine.ReminderDropReason.TOO_EARLY) {
+                        // 提前广播可能已消耗系统的一次性闹钟。只为仍有效的实例重新排队。
+                        val db = GeoMindDatabase.getInstance(appContext)
+                        db.withTransaction {
+                            val latest = db.taskDao().getById(payload.taskId)
+                            if (ReminderDeliveryGuard.evaluateForDelivery(payload, latest) is ReminderDeliveryDecision.Deliver)
+                                db.recordReminderChange(null, latest)
+                        }
+                        TaskReminderScheduler.reconcilePendingReminders(appContext)
+                    }
                     return@launch
                 }
                 if (decision is ReminderDeliveryDecision.Deliver) {

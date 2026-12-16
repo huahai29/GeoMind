@@ -26,7 +26,8 @@ enum class ReminderDropReason {
     VERSION_MISMATCH,
     REMIND_TIME_MISMATCH,
     REQUEST_CODE_MISMATCH,
-    ALREADY_RESOLVED
+    ALREADY_RESOLVED,
+    TOO_EARLY
 }
 
 sealed interface ReminderDeliveryDecision {
@@ -83,6 +84,12 @@ object ReminderDeliveryGuard {
         val current = evaluate(payload, task)
         return if (current is ReminderDeliveryDecision.Deliver && task?.reminderResolution != null)
             ReminderDeliveryDecision.Drop(ReminderDropReason.ALREADY_RESOLVED) else current
+    }
+
+    internal fun checkAtBroadcast(payload: ScheduledReminderPayload, task: TaskEntity?, received: Long): ReminderDeliveryDecision {
+        val decision = evaluateForDelivery(payload, task)
+        return if (decision is ReminderDeliveryDecision.Deliver && received < payload.expectedRemindAtMillis)
+            ReminderDeliveryDecision.Drop(ReminderDropReason.TOO_EARLY) else decision
     }
 
     fun buildNotificationBody(task: TaskEntity): String {
