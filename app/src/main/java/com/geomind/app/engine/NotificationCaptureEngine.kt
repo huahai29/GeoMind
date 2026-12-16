@@ -215,6 +215,18 @@ private val qqMessageCount = Regex("""\d+\s*条新消息""")
 private val sensitiveVerification = Regex("""验证码|动态密码|校验码|动态口令|登录密码|支付密码""")
 private val bareCode = Regex("""^[\s\d零一二三四五六七八九]{4,12}$""")
 
+// 仅在末条消息有明确截断痕迹、且展开字段逐字延续同一前缀时恢复正文。
+private val clippedSuffix = Regex("""(?:\.{3,}|…+|点击查看详情|查看全文|展开查看|[\[【](?:长消息|消息过长)[\]】])\s*$""")
+
+internal fun expandedContinuation(preview: String, expanded: String?): String? {
+    val prefix = preview.trim().replace(clippedSuffix, "").trimEnd().trimEnd('.', '…').trimEnd()
+    if (prefix.length < 6 || prefix == preview.trim()) return null
+    return expanded?.trim()?.takeIf {
+        it.length > prefix.length && it.startsWith(prefix) && '\n' !in it && '\r' !in it &&
+            !clippedSuffix.containsMatchIn(it)
+    }
+}
+
 internal fun FourFieldNotificationInput.splitMessages(messagesWithTimes: List<Pair<String, Long>>): List<FourFieldNotificationInput> {
     if (messagesWithTimes.isNotEmpty()) {
         // 一些聊天 App 更新通知预览时会暂时沿用旧的 MessagingStyle 消息列表。
@@ -224,16 +236,21 @@ internal fun FourFieldNotificationInput.splitMessages(messagesWithTimes: List<Pa
             return if (chat == FollowedChatApp.QQ) CampusNotice.cleanEnvelope(unwrapped, qq = true) else unwrapped
         }
         val preview = (text?.takeIf(String::isNotBlank) ?: bigText)?.trim()
+        val latest = messagesWithTimes.last().first
+        val continuation = if (chat != null && (preview == null || preview == latest || preview == bigText)) {
+            expandedContinuation(latest, bigText)
+        } else null
         val candidate = preview?.let(::comparable).orEmpty()
         val known = messagesWithTimes.map { comparable(it.first) }.filter(String::isNotBlank)
-        val appendPreview = chat != null && messagesWithTimes.all { it.second in 1 until postTimeMillis } &&
+        val appendPreview = continuation == null && chat != null && messagesWithTimes.all { it.second in 1 until postTimeMillis } &&
             preview != null && candidate.length >= 4 &&
             !preview.contains('\n') && !sensitiveVerification.containsMatchIn(preview) && !bareCode.matches(candidate) &&
             known.none { it.contains(candidate) || candidate.contains(it) }
         val count = messagesWithTimes.size + if (appendPreview) 1 else 0
         val structured = messagesWithTimes.mapIndexed { index, (body, timestamp) ->
             copy(
-                messages = listOf(body), messageTimestampMillis = timestamp.takeIf { it in 1..postTimeMillis },
+                messages = listOf(if (index == messagesWithTimes.lastIndex) continuation ?: body else body),
+                messageTimestampMillis = timestamp.takeIf { it in 1..postTimeMillis },
                 visibleMessageCount = count, isLatest = !appendPreview && index == messagesWithTimes.lastIndex
             )
         }

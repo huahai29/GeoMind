@@ -8,6 +8,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AlarmTraceTest {
+    @Test fun timeoutOrDismissalCannotBeOverriddenByLatePlayback() = kotlinx.coroutines.runBlocking {
+        val timedOut = AlarmPlaybackAttempt()
+        assertEquals(AlarmPlayback.SYSTEM, timedOut.await(0))
+        assertFalse(timedOut.finish(AlarmPlayback.PLAYING))
+        for (first in AlarmPlayback.entries) {
+            val attempt = AlarmPlaybackAttempt()
+            assertTrue(attempt.finish(first))
+            assertFalse(attempt.finish(AlarmPlayback.SYSTEM))
+            assertEquals(first, attempt.await())
+        }
+    }
+
     @Test fun fullscreenDoesNotGateDelivery() {
         val status = AlarmCapabilities(true, false, true, true, true)
         assertTrue(status.exact && status.canPost && !status.useFullScreen)

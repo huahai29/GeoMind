@@ -379,8 +379,6 @@ private fun AppDialogRowBlock(
 ) {
     var activeExpanded by remember(app.id) { mutableStateOf(true) }
     var pendingExpanded by remember(app.id) { mutableStateOf(pendingDialogs.isNotEmpty()) }
-    var manualInput by remember(app.id) { mutableStateOf("") }
-    var matchMode by remember(app.id) { mutableStateOf(ConversationMatch.EXACT) }
 
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         // 第二级：单个 App 行（Checkbox + 名称/摘要 + 「对话框」旋转箭头按钮）
@@ -445,7 +443,7 @@ private fun AppDialogRowBlock(
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
-                        text = "对话框",
+                        text = "对话框 / 关键词",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (expanded) BrandBlue else Color(0xFF475569)
@@ -474,6 +472,10 @@ private fun AppDialogRowBlock(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    ConversationEditor(app.id, activeDialogs) { entry ->
+                        activeExpanded = true
+                        onAddDialog(entry)
+                    }
                     // 子分组 1：已加入监听的对话框 (N)
                     Surface(
                         color = Color(0xFFF8FAFC),
@@ -501,7 +503,7 @@ private fun AppDialogRowBlock(
                             if (activeExpanded) {
                                 if (activeDialogs.isEmpty()) {
                                     Text(
-                                        text = "暂未加入任何对话框，可从下方一键加入或手动输入",
+                                        text = "暂未加入任何对话框，可在上方输入或从下方候选加入",
                                         fontSize = 11.sp,
                                         color = Color(0xFF64748B)
                                     )
@@ -544,49 +546,6 @@ private fun AppDialogRowBlock(
                                                 }
                                             }
                                         }
-                                    }
-                                }
-
-                                // 底部手动添加对话框名称/关键词
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    FilterChip(
-                                        selected = matchMode == ConversationMatch.EXACT,
-                                        onClick = { matchMode = ConversationMatch.EXACT },
-                                        label = { Text("完整名称", fontSize = 11.sp) }
-                                    )
-                                    FilterChip(
-                                        selected = matchMode == ConversationMatch.KEYWORD,
-                                        onClick = { matchMode = ConversationMatch.KEYWORD },
-                                        label = { Text("关键词", fontSize = 11.sp) }
-                                    )
-                                }
-                                val cleanedManual = if (matchMode == ConversationMatch.EXACT) {
-                                    cleanConversationTitle(manualInput)
-                                } else {
-                                    manualInput.trim()
-                                }
-                                val candidateEntry = FollowedConversation(cleanedManual, matchMode)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    OutlinedTextField(
-                                        value = manualInput,
-                                        onValueChange = { manualInput = it },
-                                        placeholder = { Text("手动输入群名或联系人名称…", fontSize = 11.sp) },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Button(
-                                        enabled = cleanedManual.isNotEmpty() && candidateEntry !in activeDialogs,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                        onClick = {
-                                            onAddDialog(candidateEntry)
-                                            manualInput = ""
-                                        }
-                                    ) {
-                                        Text("+ 添加", fontSize = 11.sp)
                                     }
                                 }
                             }
@@ -763,5 +722,57 @@ internal fun ExpandableNotificationBody(body: String) {
     )
     if (hasMore || expanded) {
         TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起正文" else "展开正文"); RotatingChevron(expanded) }
+    }
+}
+
+@Composable
+private fun ConversationEditor(
+    appId: String,
+    activeDialogs: Set<FollowedConversation>,
+    onAddDialog: (FollowedConversation) -> Unit
+) {
+    var manualInput by remember(appId) { mutableStateOf("") }
+    var matchMode by remember(appId) { mutableStateOf(ConversationMatch.EXACT) }
+    Text("关键词匹配群名或联系人名称，不匹配消息正文。", fontSize = 11.sp)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(
+            selected = matchMode == ConversationMatch.EXACT,
+            onClick = { matchMode = ConversationMatch.EXACT },
+            label = { Text("完整名称", fontSize = 11.sp) }
+        )
+        FilterChip(
+            selected = matchMode == ConversationMatch.KEYWORD,
+            onClick = { matchMode = ConversationMatch.KEYWORD },
+            label = { Text("关键词", fontSize = 11.sp) }
+        )
+    }
+    val cleanedManual = if (matchMode == ConversationMatch.EXACT) {
+        cleanConversationTitle(manualInput)
+    } else {
+        manualInput.trim()
+    }
+    val candidateEntry = FollowedConversation(cleanedManual, matchMode)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        OutlinedTextField(
+            value = manualInput,
+            onValueChange = { manualInput = it },
+            placeholder = { Text(if (matchMode == ConversationMatch.KEYWORD) "例如：班级" else "群名或联系人名称", fontSize = 11.sp) },
+            singleLine = true,
+            modifier = Modifier.weight(1f)
+        )
+        Button(
+            enabled = cleanedManual.isNotEmpty() && candidateEntry !in activeDialogs,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            onClick = {
+                onAddDialog(candidateEntry)
+                manualInput = ""
+            }
+        ) {
+            Text("+ 添加", fontSize = 11.sp)
+        }
     }
 }

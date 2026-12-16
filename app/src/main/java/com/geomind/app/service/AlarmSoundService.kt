@@ -12,13 +12,13 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.geomind.app.data.GeoMindDatabase
 import com.geomind.app.engine.ReminderDeliveryDecision
 import com.geomind.app.engine.ReminderDeliveryGuard
 import com.geomind.app.engine.ScheduledReminderPayload
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +27,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Sound is owned by the service so it can play with the display off. */
@@ -34,6 +35,7 @@ internal class AlarmSoundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val ringing = linkedMapOf<ScheduledReminderPayload, Job>()
     private var player: MediaPlayer? = null
+    private var prepared: CompletableDeferred<Boolean>? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -51,8 +53,17 @@ internal class AlarmSoundService : Service() {
             if (ringing.isEmpty()) stopSelf()
             return START_NOT_STICKY
         }
-        startForeground(STATUS_ID, status(payload))
-        if (mutedUntil[payload.taskId to payload.expectedRequestCode]?.let { it > SystemClock.elapsedRealtime() } == true) {
+        val ack = pending[payload]
+        try {
+            startForeground(STATUS_ID, status(payload))
+        } catch (failure: RuntimeException) {
+            ack?.finish(AlarmPlayback.SYSTEM)
+            AlarmJournal.mark(this, payload, "响铃", "前台服务失败 " + failure.javaClass.simpleName)
+            if (ringing.isEmpty()) stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        // 广播已经超时并交给系统响铃时，迟到的服务不能再启动播放器。
+        if (ack == null || ack.finished) {
             updateStatus()
             return START_NOT_STICKY
         }
@@ -66,7 +77,10 @@ internal class AlarmSoundService : Service() {
                             val valid = ReminderDeliveryGuard.evaluate(payload, it) is ReminderDeliveryDecision.Deliver
                             if (valid && !accepted) {
                                 accepted = true
-                                startSound()
+                                if (pending[payload] !== ack || ack.finished) return@first true
+                                val started = startSound().await()
+                                val outcome = if (started) AlarmPlayback.PLAYING else AlarmPlayback.SYSTEM
+                                if (!ack.finish(outcome) || !started) return@first true
                             }
                             !valid
                         }
@@ -76,6 +90,7 @@ internal class AlarmSoundService : Service() {
                 } catch (error: Exception) {
                     Log.e("GeoMindAlarm", "Foreground alarm playback failed", error)
                 } finally {
+                    ack.finish(AlarmPlayback.SYSTEM)
                     if (ringing.remove(payload) != null) updateStatus()
                 }
             }
@@ -101,10 +116,15 @@ internal class AlarmSoundService : Service() {
             .build()
     }
 
-    private fun startSound() {
-        if (player != null) return
+    private fun startSound(): CompletableDeferred<Boolean> {
+        prepared?.let { return it }
+        val ready = CompletableDeferred<Boolean>()
+        prepared = ready
         val manager = getSystemService(NotificationManager::class.java)
-        val sound = manager.getNotificationChannel(TaskReminderScheduler.CHANNEL_REMINDER)?.sound ?: return
+        val sound = manager.getNotificationChannel(TaskReminderScheduler.CHANNEL_REMINDER)?.sound ?: run {
+            releasePlayer()
+            return ready
+        }
         val media = MediaPlayer()
         player = media
         try {
@@ -117,13 +137,15 @@ internal class AlarmSoundService : Service() {
                 if (player === it) {
                     try {
                         it.start()
-                    } catch (error: IllegalStateException) {
+                        ready.complete(it.isPlaying)
+                    } catch (error: RuntimeException) {
                         Log.e("GeoMindAlarm", "Could not start prepared alarm sound", error)
                         releasePlayer()
                     }
                 }
             }
-            media.setOnErrorListener { _, what, extra ->
+            media.setOnErrorListener { failed, what, extra ->
+                if (player !== failed) return@setOnErrorListener true
                 Log.w("GeoMindAlarm", "Alarm sound failed: $what/$extra")
                 releasePlayer()
                 true
@@ -133,6 +155,7 @@ internal class AlarmSoundService : Service() {
             releasePlayer()
             throw error
         }
+        return ready
     }
 
     private fun updateStatus() {
@@ -147,6 +170,8 @@ internal class AlarmSoundService : Service() {
     }
 
     private fun releasePlayer() {
+        prepared?.complete(false)
+        prepared = null
         val media = player
         player = null
         media?.release()
@@ -165,33 +190,54 @@ internal class AlarmSoundService : Service() {
         private const val STATUS_CHANNEL = "geomind_alarm_playback_status"
         private const val STATUS_ID = 101
         private val main = Handler(Looper.getMainLooper())
-        private val mutedUntil = linkedMapOf<Pair<Long, Int>, Long>()
+        private val pending = mutableMapOf<ScheduledReminderPayload, AlarmPlaybackAttempt>()
         private var current: AlarmSoundService? = null
 
-        fun request(context: Context, payload: ScheduledReminderPayload): Boolean {
+        // 与 Service 回调同在主线程管理交接，等待期间不得持有 Room 事务。
+        suspend fun request(context: Context, payload: ScheduledReminderPayload): AlarmPlayback = withContext(Dispatchers.Main) {
+            pending[payload]?.let { return@withContext it.await() }
+            if (current?.ringing?.containsKey(payload) == true && current?.player?.isPlaying == true) {
+                return@withContext AlarmPlayback.PLAYING
+            }
             val manager = context.getSystemService(NotificationManager::class.java)
             val channel = manager.getNotificationChannel(TaskReminderScheduler.CHANNEL_REMINDER)
             if (!manager.areNotificationsEnabled() || channel == null ||
                 channel.importance < NotificationManager.IMPORTANCE_DEFAULT || channel.sound == null
-            ) return false
+            ) return@withContext AlarmPlayback.SYSTEM
             val intent = Intent(context, AlarmSoundService::class.java).apply {
                 with(TaskReminderScheduler) { putReminderPayload(payload) }
             }
-            return try {
+            val ack = AlarmPlaybackAttempt()
+            var outcome = AlarmPlayback.SYSTEM
+            pending[payload] = ack
+            try {
                 context.startForegroundService(intent)
-                true
+                outcome = ack.await()
+                outcome
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: RuntimeException) {
                 Log.w("GeoMindAlarm", "Foreground playback unavailable: ${error.javaClass.simpleName}")
-                false
+                AlarmPlayback.SYSTEM
+            } finally {
+                pending.remove(payload)
+                if (outcome != AlarmPlayback.PLAYING) {
+                    ack.finish(AlarmPlayback.SYSTEM)
+                    current?.let { service ->
+                        service.ringing.remove(payload)?.let {
+                            it.cancel()
+                            service.updateStatus()
+                        }
+                    }
+                }
             }
         }
 
         fun silence(taskId: Long, requestCode: Int) {
             main.post {
-                val now = SystemClock.elapsedRealtime()
-                mutedUntil.entries.removeAll { it.value <= now }
-                mutedUntil[taskId to requestCode] = now + 120_000L
-                if (mutedUntil.size > 64) mutedUntil.remove(mutedUntil.keys.first())
+                pending.forEach { (payload, ack) ->
+                    if (payload.taskId == taskId && payload.expectedRequestCode == requestCode) ack.finish(AlarmPlayback.DISMISSED)
+                }
                 val service = current ?: return@post
                 val matches = service.ringing.keys.filter { it.taskId == taskId && it.expectedRequestCode == requestCode }
                 matches.forEach { service.ringing.remove(it)?.cancel() }

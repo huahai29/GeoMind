@@ -1,6 +1,5 @@
 package com.geomind.app.ui
 
-import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -25,7 +24,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -39,7 +37,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.geomind.app.data.entity.CaptureLogEntity
@@ -75,52 +72,20 @@ internal fun PrivacyCenterScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    LaunchedEffect(context) { NotificationCaptureStore.requestConnection(context) }
     val reconnect by NotificationCaptureStore.needsReconnect.collectAsState()
-    fun reminderSoundEnabled(): Boolean {
-        val channel = notificationManager.getNotificationChannel(TaskReminderScheduler.CHANNEL_REMINDER)
-        return notificationManager.areNotificationsEnabled() &&
-            channel != null && channel.importance >= NotificationManager.IMPORTANCE_DEFAULT &&
-            channel.sound != null
-    }
-
-    var fullScreenAlarmAllowed by remember {
-        mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
-            notificationManager.canUseFullScreenIntent())
-    }
-    var reminderEnabled by remember { mutableStateOf(reminderSoundEnabled()) }
-    var notifEnabled by remember {
-        mutableStateOf(
-            NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
-        )
-    }
-    var exactAlarmAllowed by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms()
-            } else {
-                true
-            }
-        )
-    }
+    val notifEnabled by NotificationCaptureStore.hasSystemAccess.collectAsState()
+    var alarm by remember(context) { mutableStateOf(TaskReminderScheduler.capabilities(context)) }
+    val reminderEnabled = alarm.canPost && alarm.sound
+    val fullScreenAlarmAllowed = alarm.fullScreen
+    val exactAlarmAllowed = alarm.exact
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                reminderEnabled = reminderSoundEnabled()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    fullScreenAlarmAllowed = notificationManager.canUseFullScreenIntent()
-                }
-                notifEnabled = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
-                val nowExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms()
-                } else {
-                    true
-                }
-                if (nowExact != exactAlarmAllowed) {
-                    exactAlarmAllowed = nowExact
-                    onRescheduleReminders()
-                }
+                NotificationCaptureStore.requestConnection(context)
+                val refreshed = TaskReminderScheduler.capabilities(context)
+                if (refreshed.exact != alarm.exact) onRescheduleReminders()
+                alarm = refreshed
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -160,18 +125,29 @@ internal fun PrivacyCenterScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
+            Text(when {
+                !notifEnabled -> "可先设置群名或联系人关键词。接收消息还需在下方授予通知使用权。"
+                !connected -> "通知使用权已授权，监听尚未连接。可先配置关键词，再到下方重新连接。"
+                else -> "通知监听已连接。请开启感知，选择 QQ 或微信，再添加群名或联系人关键词。"
+            }, fontSize = 12.sp)
+        }
+        item { NotificationWhitelistCard(whitelistConfig, onRemoved, onUpdateWhitelist) }
+        item {
             key(grants, connected, reconnect) {
                 Disclosure(if (ready) "系统权限已全部就绪（4/4）" else
-                "系统权限（" + grants.count { it } + "/4）" + if (!connected) " · 监听未连接" else "",
+                "系统权限（" + grants.count { it } + "/4）" + if (notifEnabled && !connected) " · 已授权，监听未连接" else "",
                     initiallyOpen = !ready, ready = ready) {
-                    if (reconnect) {
+                    if (notifEnabled && !connected) {
+                        TextButton(onClick = { NotificationCaptureStore.requestConnection(context, manual = true) }) { Text("重新连接通知监听") }
+                    }
+                    if (reconnect && notifEnabled && !connected) {
                         Text("系统连接已断开，请点「去管理」将知途开关关闭再重新打开即可恢复", color = BrandAmber)
                         TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
                             Text("去管理")
                         }
                     }
                     PermissionRow(
-                        title = "通知使用权（QQ/学习通/短信四字段感知）",
+                        title = "通知使用权（QQ、微信等）",
                         granted = notifEnabled,
                         onAction = {
                             context.openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -238,7 +214,6 @@ internal fun PrivacyCenterScreen(
                 }
             }
         }
-        item { NotificationWhitelistCard(whitelistConfig, onRemoved, onUpdateWhitelist) }
         item { PrivacyRecords { confirm = privacyData } }
         item {
             ReminderRecords(traces, tasks, hidden, onCheck = {

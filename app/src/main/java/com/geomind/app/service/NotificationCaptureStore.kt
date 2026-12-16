@@ -67,10 +67,10 @@ object NotificationCaptureStore {
     val needsReconnect = disconnected.asStateFlow()
 
     @Synchronized
-    fun requestConnection(context: Context) {
+    fun requestConnection(context: Context, manual: Boolean = false) {
         val granted = refreshSystemAccess(context)
         if (!granted || isListenerConnected.value) disconnected.value = false
-        if (!rebindThrottle.request(android.os.SystemClock.elapsedRealtime(), granted, isListenerConnected.value)) return
+        if (!rebindThrottle.request(android.os.SystemClock.elapsedRealtime(), granted, isListenerConnected.value, manual)) return
         disconnected.value = false
         val component = android.content.ComponentName(context, GeoMindNotificationListener::class.java)
         runCatching { android.service.notification.NotificationListenerService.requestRebind(component) }
@@ -132,7 +132,14 @@ object NotificationCaptureStore {
 
     @Synchronized
     fun refreshSystemAccess(context: Context): Boolean {
-        val granted = context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+        val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            val manager = context.getSystemService(android.app.NotificationManager::class.java)
+            val component = android.content.ComponentName(context, GeoMindNotificationListener::class.java)
+            runCatching { manager.isNotificationListenerAccessGranted(component) }
+                .getOrElse { context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context) }
+        } else {
+            context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+        }
         if (!granted && _hasSystemAccess.value) {
             _generation.value++
             _incompleteCards.value = emptyList()
@@ -214,6 +221,8 @@ object NotificationCaptureStore {
 
     @Synchronized
     fun mergeActiveTitlesForApp(context: Context, appId: String, packages: Set<String>) {
+        if (!hasSystemAccess.value || !isListenerConnected.value || !config.value.masterListenEnabled ||
+            appId !in config.value.enabledAppIds) return
         val activeTitles = currentConversationTitlesForPackages(packages)
         activeTitles.forEach { raw -> recordObservedDialogTitle(context, appId, raw) }
     }
