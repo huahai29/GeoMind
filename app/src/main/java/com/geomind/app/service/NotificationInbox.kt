@@ -18,8 +18,10 @@ import java.security.MessageDigest
 internal object NotificationInbox {
     const val RETENTION_MS = 7 * 24 * 60 * 60 * 1000L
 
-    fun fingerprint(packageName: String, text: String, receivedAt: Long): String {
-        val key = JSONArray().put(packageName).put(text).put(receivedAt).toString()
+    fun fingerprint(packageName: String, text: String, receivedAt: Long, conversationKey: String? = null): String {
+        val parts = JSONArray().put(packageName).put(text).put(receivedAt)
+        if (conversationKey != null) parts.put(conversationKey)
+        val key = parts.toString()
         return MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
             .joinToString("") { "%02x".format(it) }
     }
@@ -51,8 +53,9 @@ internal object NotificationInbox {
     }
 
     fun entry(
-        id: String, packageName: String, title: String, receivedAt: Long, proposal: ParsedProposalItem
-    ): NotificationInboxEntry = NotificationInboxEntry(id, packageName, title, receivedAt, encode(proposal))
+        id: String, packageName: String, title: String, receivedAt: Long, proposal: ParsedProposalItem,
+        conversationKey: String? = null
+    ): NotificationInboxEntry = NotificationInboxEntry(id, packageName, title, receivedAt, encode(proposal), conversationKey)
 
     internal fun encode(proposal: ParsedProposalItem, keepEvidence: Boolean = false): String {
         val patch = proposal.patch
@@ -89,7 +92,8 @@ internal object NotificationInbox {
         return decode(db, entry.id, raw).copy(
             sourceType = SourceType.NOTIFICATION,
             notificationPackage = entry.packageName,
-            notificationTitle = entry.notificationTitle
+            notificationTitle = entry.notificationTitle,
+            notificationConversationKey = entry.conversationKey
         )
     }
 

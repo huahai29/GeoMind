@@ -171,7 +171,7 @@ interface NotificationInboxDao {
     @Query("SELECT EXISTS(SELECT 1 FROM notification_inbox WHERE id = :id AND payload IS NOT NULL)")
     suspend fun containsPending(id: String): Boolean
 
-    @Query("UPDATE notification_inbox SET payload = NULL, notificationTitle = '' WHERE id = :id")
+    @Query("UPDATE notification_inbox SET payload = NULL, notificationTitle = '', conversationKey = NULL WHERE id = :id")
     suspend fun consume(id: String)
 
     @Query("DELETE FROM notification_inbox WHERE id = :id")

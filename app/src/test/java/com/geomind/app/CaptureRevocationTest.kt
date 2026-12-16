@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicReference
 class CaptureRevocationTest {
     private val qq = "com.tencent.mobileqq"
     private val selected = "项目组"
-    private val rule = FollowedConversation(selected, ConversationMatch.EXACT)
+    private val rule = FollowedConversation(selected, ConversationMatch.EXACT, "fixture-allow")
     private val config = NotificationWhitelistConfig(enabledAppIds = setOf("qq", "wechat", "dingtalk"))
 
     @Test fun otherDialogAndEmptyRulesNeverReadOrSendForEveryChatPackage() = runBlocking {
@@ -49,7 +49,7 @@ class CaptureRevocationTest {
                         }
                         if (body != null) parser.parse(body, app.label, null, emptyList())
                     }
-                    assertEquals("允许", guard.read(CaptureMetadata(pkg, false), selected, followed, {}) { "允许" })
+                    assertEquals("允许", guard.read(CaptureMetadata(pkg, false), selected, followed, {}, "fixture-allow") { "允许" })
                 }
             }
             assertEquals(0, reads)
@@ -141,7 +141,7 @@ class CaptureRevocationTest {
             val parser = DeepSeekL2Parser(DeepSeekConfig("test", endpointUrl = server.url("/").toString()), client = client)
             val epoch = CaptureEpoch()
             val allowed = config.withAppConversations("qq", setOf(rule))
-            val ticket = CaptureTicket(epoch.current, qq, selected)
+            val ticket = CaptureTicket(epoch.current, qq, "fixture-allow")
             var published = false
             val worker = launch(Dispatchers.IO) {
                 epoch.process(ticket.generation) {

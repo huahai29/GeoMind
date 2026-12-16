@@ -3,6 +3,9 @@ package com.geomind.app.service
 import android.app.Notification
 import android.app.PendingIntent
 import android.content.ComponentName
+import android.os.UserManager
+import com.geomind.app.engine.ConversationMatch
+import com.geomind.app.engine.FollowedConversation
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -71,7 +74,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
         rebind?.cancel()
         NotificationCaptureStore.ensureLoaded(applicationContext)
         NotificationCaptureStore.refreshSystemAccess(applicationContext)
-        NotificationCaptureStore.setListenerConnected(true, ::readActiveConversationTitles)
+        NotificationCaptureStore.setListenerConnected(true, ::readActiveConversationCandidates)
     }
 
     override fun onListenerDisconnected() {
@@ -104,7 +107,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
         captureQueue.cancel()
     }
 
-    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+    override fun onNotificationPosted(sbn: StatusBarNotification?, rankings: RankingMap?) {
         val pkg = sbn?.packageName ?: return
         NotificationCaptureStore.ensureLoaded(applicationContext)
         if (!NotificationCaptureStore.isListenerConnected.value || !NotificationCaptureStore.hasSystemAccess.value) return
@@ -115,10 +118,13 @@ class GeoMindNotificationListener : NotificationListenerService() {
         val inputs = try {
             synchronized(store) {
                 val config = store.config.value
-                if (!store.isListenerConnected.value || !store.hasSystemAccess.value ||
+                if (store.isClearing || !store.isListenerConnected.value || !store.hasSystemAccess.value ||
                     generation != store.generation || !config.isPackageAllowed(pkg)) return
-                AndroidCaptureReader.read(notification, pkg, sbn.postTime, config, store.guard) { raw ->
-                    config.findAppByPackage(pkg)?.let { store.recordObservedDialogTitle(applicationContext, it.id, raw) }
+                val key = verifiedConversationKey(sbn, rankings, getSystemService(UserManager::class.java))
+                AndroidCaptureReader.read(notification, pkg, sbn.postTime, config, store.guard, key) { raw ->
+                    if (key != null && raw != null) config.findAppByPackage(pkg)?.let {
+                        store.recordVerifiedCandidate(it.id, FollowedConversation(raw, ConversationMatch.EXACT, key))
+                    }
                 }
             }
         } catch (e: RuntimeException) {
@@ -134,9 +140,9 @@ class GeoMindNotificationListener : NotificationListenerService() {
     private fun processMessage(input: FourFieldNotificationInput, notification: Notification, generation: Long, startNs: Long) {
         val pkg = input.packageName
         val config = NotificationCaptureStore.config.value
-        val extracted = NotificationFourFieldExtractor.extract(input, config) ?: return
+        val extracted = NotificationFourFieldExtractor.extract(input, config, androidEnvelope = true) ?: return
         val metricsGeneration = NotificationCaptureStore.metricsGeneration
-        val fingerprint = "$generation|$pkg|${cleanConversationTitle(extracted.title)}"
+        val fingerprint = "$generation|$pkg|${input.conversationKey ?: cleanConversationTitle(extracted.title)}"
         val sourceMetricName = config.findAppByPackage(pkg)
             ?.displayName?.substringBefore("（") ?: pkg
 
@@ -184,7 +190,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
 
     private suspend fun parseCapture(capture: QueuedCapture) {
         val (input, extracted, generation, metricsGeneration, source, startNs, contentIntent) = capture
-        val ticket = CaptureTicket(generation, input.packageName, extracted.title)
+        val ticket = CaptureTicket(generation, input.packageName, input.conversationKey)
         if (!NotificationCaptureStore.canContinueParsing(ticket)) return
         try {
             val db = GeoMindDatabase.getInstance(applicationContext)
@@ -242,10 +248,10 @@ class GeoMindNotificationListener : NotificationListenerService() {
         val pkg = capture.input.packageName
         val title = capture.extracted.title
         val stamp = capture.input.messageTimestampMillis ?: capture.input.postTimeMillis
-        val baseId = NotificationInbox.fingerprint(pkg, capture.extracted.parsingText, stamp)
+        val baseId = NotificationInbox.fingerprint(pkg, capture.extracted.parsingText, stamp, capture.input.conversationKey)
         val now = System.currentTimeMillis()
         val entries = proposals.mapIndexed { index, proposal ->
-            NotificationInbox.entry("$baseId-$index", pkg, title, now, proposal)
+            NotificationInbox.entry("$baseId-$index", pkg, title, now, proposal, capture.input.conversationKey)
         }
         val store = NotificationCaptureStore
         NotificationInbox.publish(
@@ -254,7 +260,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
                 store.rememberPreview(inserted, capture.extracted.mergedText, capture.generation)
             }
         ) {
-            store.canContinueParsing(CaptureTicket(capture.generation, pkg, title), connectionCurrent())
+            store.canContinueParsing(CaptureTicket(capture.generation, pkg, capture.input.conversationKey), connectionCurrent())
         }
     }
 
@@ -271,21 +277,25 @@ class GeoMindNotificationListener : NotificationListenerService() {
                 snippet = extracted.mergedText, contentIntent = contentIntent,
                 receivedAtMillis = input.postTimeMillis, notificationTitle = extracted.title,
                 hiddenMessages = extracted.hasHiddenMessages, manualReview = manualReview,
-                truncated = extracted.outcome == ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION
+                truncated = extracted.outcome == ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION,
+                conversationKey = input.conversationKey
             ),
             expectedGeneration = generation
         )
     }
 
-    private fun readActiveConversationTitles(packages: Set<String>): List<String> {
+    private fun readActiveConversationCandidates(packages: Set<String>): List<FollowedConversation> {
         val active = runCatching { activeNotifications }.getOrNull() ?: return emptyList()
-        return active.asSequence()
-            .filter { it.packageName in packages && it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+        val rankings = runCatching { currentRanking }.getOrNull() ?: return emptyList()
+        val users = getSystemService(UserManager::class.java)
+        val config = NotificationCaptureStore.config.value
+        return active.asSequence().filter { it.packageName in packages }
             .mapNotNull { entry ->
                 runCatching {
-                    AndroidCaptureReader.candidate(entry.notification, entry.packageName, NotificationCaptureStore.config.value)
+                    val key = verifiedConversationKey(entry, rankings, users) ?: return@runCatching null
+                    val title = AndroidCaptureReader.candidate(entry.notification, entry.packageName, config)
+                    FollowedConversation(title ?: "系统会话", ConversationMatch.EXACT, key)
                 }.getOrNull()
-            }
-            .toList()
+            }.toList()
     }
 }

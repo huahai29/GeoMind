@@ -34,7 +34,8 @@ data class NotificationInboxEntry(
     val packageName: String,
     val notificationTitle: String,
     val receivedAt: Long,
-    val payload: String?
+    val payload: String?,
+    val conversationKey: String? = null
 )
 
 @Entity(tableName = "pending_reminder_changes")

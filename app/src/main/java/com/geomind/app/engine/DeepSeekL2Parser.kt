@@ -12,6 +12,8 @@ import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
@@ -26,6 +28,7 @@ import kotlin.coroutines.resumeWithException
 
 internal class CloudPermission(
     private val allowed: () -> Boolean,
+    val waitsForPermit: Boolean = true,
     val onSend: () -> Unit
 ) : () -> Boolean {
     override fun invoke() = allowed()
@@ -97,7 +100,7 @@ class DeepSeekL2Parser(
         if (requestBytes.size > MAX_REQUEST_BYTES) throw IOException("云解析请求过大")
         // Background notifications can wait within the existing total deadline.
         // Foreground imports keep the immediate offline fallback when the relay is busy.
-        if (allowRequest is CloudPermission) {
+        if ((allowRequest as? CloudPermission)?.waitsForPermit == true) {
             cloudCalls.acquire()
         } else if (!cloudCalls.tryAcquire()) throw IOException("已有云解析正在进行")
 
@@ -106,11 +109,22 @@ class DeepSeekL2Parser(
             if (!allowRequest()) throw IOException("云解析授权已撤销")
             val token = accessToken()
             if (token.isBlank()) throw IOException("云解析访问令牌未配置")
+            val body = requestBytes.toRequestBody(JSON_MEDIA_TYPE)
+            // Recheck again at the payload write boundary, not just during route/connection setup.
+            val guardedBody = object : RequestBody() {
+                override fun contentType() = body.contentType()
+                override fun contentLength() = body.contentLength()
+                override fun writeTo(sink: BufferedSink) {
+                    if (!allowRequest()) throw IOException("云解析授权已撤销")
+                    (allowRequest as? CloudPermission)?.onSend?.invoke()
+                    body.writeTo(sink)
+                }
+            }
             val request = Request.Builder()
                 .url(config.endpointUrl)
                 .header("Authorization", "Bearer $token")
                 .header("Content-Type", "application/json")
-                .post(requestBytes.toRequestBody(JSON_MEDIA_TYPE))
+                .post(guardedBody)
                 .build()
 
             currentCoroutineContext().ensureActive()
@@ -118,7 +132,6 @@ class DeepSeekL2Parser(
             // OkHttp 排队和建连期间可能撤权，在真正发送每次网络请求前再核对。
             val guarded = client.newBuilder().addNetworkInterceptor { chain ->
                 if (!allowRequest()) throw IOException("云解析授权已撤销")
-                (allowRequest as? CloudPermission)?.onSend?.invoke()
                 chain.proceed(chain.request())
             }.build()
             guarded.newCall(request).awaitBody()

@@ -172,7 +172,7 @@ data class NotificationWhitelistConfig(
     fun allowsProposal(item: ParsedProposalItem): Boolean {
         if (item.sourceType != SourceType.NOTIFICATION) return true
         val pkg = item.notificationPackage ?: return false
-        return allowsNotification(pkg, item.notificationTitle)
+        return allowsCapture(pkg, item.notificationConversationKey)
     }
 
     fun isPackageAllowed(packageName: String): Boolean {
@@ -181,7 +181,22 @@ data class NotificationWhitelistConfig(
         return desc.id in enabledAppIds
     }
 
-    fun allowsNotification(packageName: String, title: String?): Boolean =
+    /** Title rules are readable legacy data, not authorization for an Android envelope. */
+    internal fun allowsCapture(packageName: String, conversationKey: String?): Boolean {
+        if (!isPackageAllowed(packageName)) return false
+        val appId = findAppByPackage(packageName)?.id ?: return false
+        val scoped = FollowedChatApp.forPackage(packageName) != null ||
+            appId in appConversations || conversationsForApp(appId).isNotEmpty()
+        if (!scoped) return true
+        return conversationKey != null && conversationsForApp(appId).any {
+            it.conversationKey == conversationKey && it.match == ConversationMatch.EXACT
+        }
+    }
+
+    internal fun isAppWide(packageName: String): Boolean = allowsCapture(packageName, null)
+
+    // Used only for offline parsing and legacy-rule compatibility, never to open an Android body.
+    internal fun allowsNotification(packageName: String, title: String?): Boolean =
         isPackageAllowed(packageName) && matchesConversation(packageName, title)
 
     private fun matchesConversation(packageName: String, title: String?): Boolean {
@@ -216,7 +231,8 @@ data class FourFieldNotificationInput(
     val postTimeMillis: Long = System.currentTimeMillis(),
     val messageTimestampMillis: Long? = null,
     val visibleMessageCount: Int = 1,
-    val isLatest: Boolean = true
+    val isLatest: Boolean = true,
+    val conversationKey: String? = null
 )
 
 private val qqMessageCount = Regex("""\d+\s*条新消息""")
@@ -332,10 +348,13 @@ object NotificationFourFieldExtractor {
 
     fun extract(
         input: FourFieldNotificationInput,
-        config: NotificationWhitelistConfig
+        config: NotificationWhitelistConfig,
+        androidEnvelope: Boolean = false
     ): NotificationExtractionResult? {
         // 第 1 行硬守卫：未在白名单的 App 直接返回 null（零读取、零日志、零入库）
-        if (!config.allowsNotification(input.packageName, input.title)) return null
+        if (androidEnvelope) {
+            if (!config.allowsCapture(input.packageName, input.conversationKey)) return null
+        } else if (!config.allowsNotification(input.packageName, input.title)) return null
 
         val desc = config.findAppByPackage(input.packageName) ?: return null
         val chatApp = FollowedChatApp.forPackage(input.packageName)

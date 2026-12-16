@@ -38,10 +38,20 @@ internal object NotificationCloudSettings {
         return if (prefs.contains(IMPORT_CONSENT)) prefs.getBoolean(IMPORT_CONSENT, false) else null
     }
 
+    @Synchronized
     fun setImportConsent(context: Context, allowed: Boolean) {
+        if (_imports.value != allowed) importGate.invalidate()
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(IMPORT_CONSENT, allowed).apply()
         _imports.value = allowed
     }
+
+    internal val importGate = ImportCaptureGate()
+
+    internal fun importTicket(allowCloud: Boolean = true) = importGate.snapshot { allowCloud && _imports.value == true }
+
+    @Synchronized
+    internal fun isImportConnectionCurrent(ticket: ImportCaptureGate.Ticket, connection: Connection) =
+        _imports.value == true && active === connection && importGate.allowsCloud(ticket)
 
     private const val MANAGED_ENABLED = "managed_enabled"
 
@@ -92,6 +102,7 @@ internal object NotificationCloudSettings {
             connection.close()
             throw error
         }
+        importGate.invalidate()
         _savedCustom.value = null
         _imports.value = false
         activate(connection)
@@ -114,6 +125,7 @@ internal object NotificationCloudSettings {
         val encrypted = encrypt(endpoint, token)
         check(prefs.edit().remove(MANAGED_ENABLED).remove(PAUSED).putBoolean(IMPORT_CONSENT, false)
             .putString(ENDPOINT, endpoint).putString(TOKEN, encrypted).commit()) { "无法保存代理配置" }
+        importGate.invalidate()
         _savedCustom.value = endpoint
         _imports.value = false
         activate(makeConnection(endpoint, token))
@@ -122,6 +134,7 @@ internal object NotificationCloudSettings {
 
     @Synchronized
     fun disable(context: Context, retainCustom: Boolean = false) {
+        importGate.invalidate()
         activate(null)
         initialized = true
         _imports.value = false

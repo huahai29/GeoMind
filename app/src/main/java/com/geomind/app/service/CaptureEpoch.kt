@@ -3,7 +3,10 @@ package com.geomind.app.service
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * A revocation must cancel the actual HTTP continuation, not just notify an asynchronous
@@ -20,13 +23,21 @@ internal class CaptureEpoch(private val monitor: Any = Any()) {
         active.toList().forEach { it.cancel() }
     }
 
-    suspend fun process(expected: Long, parse: suspend () -> Unit) = coroutineScope {
-        val child = launch(start = CoroutineStart.LAZY) { parse() }
+    suspend fun process(expected: Long, parse: suspend () -> Unit) {
+        runIfCurrent(expected, parse)
+    }
+
+    suspend fun <T> runIfCurrent(expected: Long, parse: suspend () -> T): T? = coroutineScope {
+        val child = async(start = CoroutineStart.LAZY) { parse() }
         synchronized(monitor) {
             if (expected == current) active.add(child) else child.cancel()
         }
         try {
-            child.join() // starts a lazy child only if its generation is still current
+            child.await() // starts a lazy child only if its generation is still current
+        } catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            if (current == expected) throw e
+            null
         } finally {
             synchronized(monitor) { active.remove(child) }
         }

@@ -26,7 +26,7 @@ class AndroidCaptureReaderTest {
             val pkg = app.packages.first()
             val guard = CaptureGuard().apply { diagnostics(true) }
             val config = NotificationWhitelistConfig(enabledAppIds = setOf(app.appId))
-                .withAppConversations(app.appId, setOf(FollowedConversation("项目组", ConversationMatch.EXACT)))
+                .withAppConversations(app.appId, setOf(FollowedConversation("项目组", ConversationMatch.EXACT, "fixture-allowed")))
             val sentinel = ObservedText("合成正文")
             val notification = Notification().apply {
                 extras = Bundle().apply {
@@ -44,9 +44,13 @@ class AndroidCaptureReaderTest {
                 }
             }
             val discovered = mutableListOf<String?>()
-            fun read() = AndroidCaptureReader.read(notification, pkg, 1000L, config, guard) { discovered += it }
+            fun read(key: String? = null) = AndroidCaptureReader.read(notification, pkg, 1000L, config, guard, key) { discovered += it }
             assertNull(read())
-            assertEquals(listOf("其他群"), discovered)
+            assertTrue(discovered.isEmpty())
+            // Even a verified envelope with an identical display title needs its own grant.
+            notification.extras.putString(Notification.EXTRA_CONVERSATION_TITLE, "项目组")
+            assertNull(read("fixture-same-name-different-id"))
+            assertEquals(listOf("项目组"), discovered)
             notification.flags = Notification.FLAG_GROUP_SUMMARY
             notification.extras.putString(Notification.EXTRA_CONVERSATION_TITLE, "项目组")
             assertNull(AndroidCaptureReader.candidate(notification, pkg, config))
@@ -63,7 +67,7 @@ class AndroidCaptureReaderTest {
 
             // Positive control: the same reader really reaches the body when authorized.
             notification.extras.remove(Notification.EXTRA_MESSAGES)
-            assertNotNull(read())
+            assertNotNull(read("fixture-allowed"))
             assertTrue(sentinel.conversions > 0)
             assertEquals(1, guard.counts.value.reads)
         }

@@ -46,6 +46,7 @@ import com.geomind.app.service.IncompleteNotificationCard
 import com.geomind.app.service.NotificationCaptureStore
 import com.geomind.app.service.NotificationInbox
 import com.geomind.app.service.ShareImports
+import com.geomind.app.service.ImportCaptureGate
 import com.geomind.app.data.entity.ShareImportSession
 import org.json.JSONArray
 import com.geomind.app.service.NotificationCloudSettings
@@ -92,6 +93,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     private val inbox = db.notificationInboxDao()
     private val shareImports = db.shareImportDao()
     private var shareProcessingAllowed = false
+    private var clearingLocalData = false
+    private val importGate get() = NotificationCloudSettings.importGate
 
     private val masker = PrivacyMasker()
     private val localParser = LocalTaskParser(masker)
@@ -246,7 +249,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     val cutoff = System.currentTimeMillis() - NotificationInbox.RETENTION_MS
                     val persisted = if (!store.hasSystemAccess.value) emptyList() else inbox.pending()
                         .asSequence()
-                        .filter { it.receivedAt >= cutoff && store.config.value.allowsNotification(it.packageName, it.notificationTitle) }
+                        .filter { it.receivedAt >= cutoff && store.config.value.allowsCapture(it.packageName, it.conversationKey) }
                         .sortedWith(compareBy({ it.receivedAt }, { it.id }))
                         .toList()
                         .mapNotNull { entry ->
@@ -320,10 +323,16 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         if (items.size < uris.size) _toastMessage.value = "单次最多接收 9 张截图，已取前 9 张"
         val source = if (text != null) "系统分享文本" else "系统分享截屏"
         val encodedUris = if (items.isEmpty()) null else JSONArray(items.map(Uri::toString)).toString()
+        if (clearingLocalData) return
+        val ticket = NotificationCloudSettings.importTicket(allowCloud = authorized)
         viewModelScope.launch {
             try {
-                shareImports.insert(ShareImportSession(id, source, text, encodedUris, System.currentTimeMillis()))
-                if (authorized) imports.withLock { drainShareImports() }
+                importGate.run(ticket) {
+                    imports.withLock {
+                        shareImports.insert(ShareImportSession(id, source, text, encodedUris, System.currentTimeMillis()))
+                        if (authorized) drainShareImports(ticket, cloudSessionId = id)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -334,9 +343,12 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
 
     internal fun resumeShares() {
         shareProcessingAllowed = true
+        if (clearingLocalData) return
+        // A disk-restored session never inherits a new grant by reopening the app.
+        val ticket = NotificationCloudSettings.importTicket(allowCloud = false)
         viewModelScope.launch {
             try {
-                imports.withLock { drainShareImports() }
+                importGate.run(ticket) { imports.withLock { drainShareImports(ticket) } }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -347,13 +359,17 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
 
     internal fun pauseShares() {
         shareProcessingAllowed = false
+        importGate.invalidate()
     }
 
-    private suspend fun drainShareImports() {
-        while (shareProcessingAllowed) {
+    private suspend fun drainShareImports(ticket: ImportCaptureGate.Ticket, cloudSessionId: String? = null) {
+        while (shareProcessingAllowed && importGate.isCurrent(ticket)) {
             val share = shareImports.next() ?: return
-            if (!shareProcessingAllowed) return
-            val deliver: suspend (List<ParsedProposalItem>) -> Unit = { ShareImports.finish(db, share.id, it) }
+            if (!shareProcessingAllowed || !importGate.isCurrent(ticket)) return
+            val perShare = if (share.id == cloudSessionId) ticket else ticket.copy(permittedAtEntry = false)
+            val deliver: suspend (List<ParsedProposalItem>) -> Unit = {
+                ShareImports.finish(db, share.id, it) { shareProcessingAllowed && importGate.isCurrent(ticket) }
+            }
             if (ShareImports.isExpired(share)) {
                 deliver(emptyList())
                 _toastMessage.value = "分享已过期，请重新分享"
@@ -361,7 +377,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             }
             val text = share.sharedText
             val parsed = if (text != null) {
-                parseIncomingText(text, share.source, null, deliver)
+                parseIncomingText(text, share.source, null, perShare, deliver)
             } else {
                 val requested = ShareImports.imageUris(share)
                 val readable = withContext(Dispatchers.IO) {
@@ -374,15 +390,18 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                     _toastMessage.value = "共享图片已失效，请在相册重新选择或从来源应用重新分享"
                     continue
                 }
-                if (!shareProcessingAllowed) return
-                parseScreenshots(readable.map(Uri::parse), share.source, deliver)
+                if (!shareProcessingAllowed || !importGate.isCurrent(ticket)) return
+                parseScreenshots(readable.map(Uri::parse), share.source, perShare, deliver)
             }
             if (!parsed) return
         }
     }
 
-    private suspend fun enqueueProposals(proposals: List<ParsedProposalItem>) = taskWrites.withLock {
+    private suspend fun enqueueProposals(
+        ticket: ImportCaptureGate.Ticket, proposals: List<ParsedProposalItem>
+    ) = taskWrites.withLock {
         currentCoroutineContext().ensureActive()
+        if (!importGate.isCurrent(ticket)) return@withLock
         val config = NotificationCaptureStore.config.value
         _pendingProposals.value = (_pendingProposals.value + proposals.filter(config::allowsProposal)).distinctProposals()
     }
@@ -728,29 +747,34 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         sourceApp: String,
         messageTimestampMillis: Long? = null
     ) {
+        if (clearingLocalData) return
+        val ticket = NotificationCloudSettings.importTicket()
         viewModelScope.launch {
-            imports.withLock { parseIncomingText(rawText, sourceApp, messageTimestampMillis) }
+            importGate.run(ticket) {
+                imports.withLock { parseIncomingText(rawText, sourceApp, messageTimestampMillis, ticket) }
+            }
         }
     }
 
     private suspend fun parseImport(
         rawText: String, sourceApp: String, messageTimestampMillis: Long?, activeTasks: List<TaskEntity>,
-        knownPlaces: List<PlaceEntity>, referenceTimestampMillis: Long?
+        knownPlaces: List<PlaceEntity>, referenceTimestampMillis: Long?, ticket: ImportCaptureGate.Ticket
     ): List<ParsedProposalItem> {
         val ctx = getApplication<GeoMindApplication>()
-        val connection = if (NotificationCloudSettings.importConsent(ctx) == true)
-            NotificationCloudSettings.connection(ctx) else null
+        currentCoroutineContext().ensureActive()
+        val connection = if (importGate.allowsCloud(ticket)) NotificationCloudSettings.connection(ctx) else null
         val router = connection?.router ?: HybridTaskParseRouter(localParser)
         return router.parse(rawText, sourceApp, messageTimestampMillis, activeTasks, knownPlaces,
-            referenceTimestampMillis = referenceTimestampMillis) {
-            connection != null && NotificationCloudSettings.isCurrent(connection) &&
-                NotificationCloudSettings.importConsent(ctx) == true
-        }.proposals
+            referenceTimestampMillis = referenceTimestampMillis,
+            allowCloud = importGate.permission(ticket) {
+                connection != null && NotificationCloudSettings.isImportConnectionCurrent(ticket, connection)
+            }).proposals
     }
 
     private suspend fun parseIncomingText(
         rawText: String, sourceApp: String, messageTimestampMillis: Long?,
-        deliver: suspend (List<ParsedProposalItem>) -> Unit = ::enqueueProposals
+        ticket: ImportCaptureGate.Ticket,
+        deliver: suspend (List<ParsedProposalItem>) -> Unit = { enqueueProposals(ticket, it) }
     ): Boolean {
         _isParsing.value = true
         _parsingStatusText.value = "端侧解析中…"
@@ -759,7 +783,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             val allPlaces = placeDao.getAllPlaces()
             val proposals = withContext(Dispatchers.Default) {
                 localParser.pastedSegments(rawText, messageTimestampMillis).flatMap { segment ->
-                    parseImport(segment.text, sourceApp, segment.sent, active, allPlaces, segment.reference)
+                    parseImport(segment.text, sourceApp, segment.sent, active, allPlaces, segment.reference, ticket)
                         .map { it.copy(sourceType = SourceType.SHARE_TEXT) }
                 }.distinctProposals()
             }
@@ -787,8 +811,9 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         uris: List<Uri>,
         sourcePrefix: String = "截屏离线OCR"
     ) {
-        if (uris.isEmpty()) return
-        ocrImports.submit { parseScreenshots(uris, sourcePrefix) }
+        if (uris.isEmpty() || clearingLocalData) return
+        val ticket = NotificationCloudSettings.importTicket()
+        ocrImports.submit { importGate.run(ticket) { parseScreenshots(uris, sourcePrefix, ticket) } }
     }
 
     fun cancelScreenshotImport() {
@@ -797,7 +822,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun parseScreenshots(
-        uris: List<Uri>, sourcePrefix: String, deliver: suspend (List<ParsedProposalItem>) -> Unit = ::enqueueProposals
+        uris: List<Uri>, sourcePrefix: String, ticket: ImportCaptureGate.Ticket,
+        deliver: suspend (List<ParsedProposalItem>) -> Unit = { enqueueProposals(ticket, it) }
     ): Boolean {
         _isParsing.value = true
         val ctx = getApplication<GeoMindApplication>()
@@ -827,7 +853,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                         messageTimestampMillis = segment.extractedMessageTimestampMillis,
                         activeTasks = active,
                         knownPlaces = allPlaces,
-                        referenceTimestampMillis = segment.referenceTimestampMillis
+                        referenceTimestampMillis = segment.referenceTimestampMillis,
+                        ticket = ticket
                     )
                 }
                 allProposals.addAll(proposals)
@@ -1454,30 +1481,39 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearAllLocalData() {
+        if (clearingLocalData) return
+        clearingLocalData = true
+        NotificationCaptureStore.setClearing(true)
+        importGate.invalidate()
         ocrImports.cancel()
         viewModelScope.launch {
-            imports.withLock {
-                taskWrites.withLock {
-                    db.withTransaction {
-                        NotificationCaptureStore.clearLocalSettings(getApplication())
-                        inbox.clear()
-                        shareImports.clear()
-                        taskDao.getActiveTasks().forEach { db.recordReminderChange(it, null) }
-                        taskDao.clearAll()
-                        placeDao.clearAll()
-                        revisionDao.clearAll()
-                        db.openHelper.writableDatabase.execSQL("DELETE FROM legacy_task_revisions")
-                        logDao.clearAll()
-                        receiptDao.clearAll()
+            try {
+                imports.withLock {
+                    taskWrites.withLock {
+                        db.withTransaction {
+                            NotificationCaptureStore.clearLocalSettings(getApplication())
+                            inbox.clear()
+                            shareImports.clear()
+                            taskDao.getActiveTasks().forEach { db.recordReminderChange(it, null) }
+                            taskDao.clearAll()
+                            placeDao.clearAll()
+                            revisionDao.clearAll()
+                            db.openHelper.writableDatabase.execSQL("DELETE FROM legacy_task_revisions")
+                            logDao.clearAll()
+                            receiptDao.clearAll()
+                        }
+                        _pendingProposals.value = emptyList()
+                        _selectedTaskIds.value = emptySet()
+                        _selectedDestinationId.value = null
+                        reconcileTaskReminders()
+                        clearReminderTraces()
+                        withContext(Dispatchers.IO) { NotificationCloudSettings.disable(getApplication()) }
+                        _toastMessage.value = "已清空本机事项、地点、待核对提议、历史记录与诊断日志"
                     }
-                    _pendingProposals.value = emptyList()
-                    _selectedTaskIds.value = emptySet()
-                    _selectedDestinationId.value = null
-                    reconcileTaskReminders()
-                    clearReminderTraces()
-                    withContext(Dispatchers.IO) { NotificationCloudSettings.disable(getApplication()) }
-                    _toastMessage.value = "已清空本机事项、地点、待核对提议、历史记录与诊断日志"
                 }
+            } finally {
+                NotificationCaptureStore.setClearing(false)
+                clearingLocalData = false
             }
         }
     }

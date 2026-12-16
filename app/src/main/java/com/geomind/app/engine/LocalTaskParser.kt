@@ -48,6 +48,7 @@ data class ParsedProposalItem(
     val candidates: List<TaskEntity> = emptyList(),
     val notificationPackage: String? = null,
     val notificationTitle: String = "",
+    val notificationConversationKey: String? = null,
     val referenceTimestampMillis: Long? = sourceTimestampMillis,
     val operationId: String = UUID.randomUUID().toString(),
     val importSessionId: String? = null,

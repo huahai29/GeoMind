@@ -59,14 +59,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.geomind.app.engine.AppGroup
-import com.geomind.app.engine.ConversationMatch
 import com.geomind.app.engine.CustomMonitoredApp
-import com.geomind.app.engine.FollowedChatApp
 import com.geomind.app.engine.FollowedConversation
 import com.geomind.app.engine.MonitoredAppDescriptor
 import com.geomind.app.engine.NotificationWhitelistConfig
-import com.geomind.app.engine.availableConversationTitles
-import com.geomind.app.engine.cleanConversationTitle
 import com.geomind.app.service.NotificationCaptureStore
 import com.geomind.app.ui.theme.BrandBlue
 import com.geomind.app.ui.theme.BrandBlueSoft
@@ -152,7 +148,7 @@ internal fun NotificationWhitelistCard(
     update: ((NotificationWhitelistConfig) -> NotificationWhitelistConfig) -> Unit
 ) {
     val context = LocalContext.current
-    val observedTitlesMap by NotificationCaptureStore.observedDialogTitles.collectAsState()
+    val candidates by NotificationCaptureStore.verifiedCandidates.collectAsState()
     var expandedGroups by remember { mutableStateOf(setOf(AppGroup.SOCIAL_GROUP)) }
     var expandedApps by remember { mutableStateOf(emptySet<String>()) }
     var activePickerGroup by remember { mutableStateOf<AppGroup?>(null) }
@@ -247,9 +243,10 @@ internal fun NotificationWhitelistCard(
                             key(app.id) {
                                 val isEnabled = app.id in config.enabledAppIds
                                 val isAppExpanded = app.id in expandedApps
-                                val activeDialogs = config.conversationsForApp(app.id)
-                                val observedForApp = observedTitlesMap[app.id].orEmpty()
-                                val pendingDialogs = availableConversationTitles(observedForApp, activeDialogs)
+                                val activeDialogs = config.conversationsForApp(app.id).filter { it.conversationKey != null }.toSet()
+                                val pendingDialogs = candidates[app.id].orEmpty().filter { candidate ->
+                                    activeDialogs.none { it.conversationKey == candidate.conversationKey }
+                                }
                                 val isCustomApp = app.id.startsWith("custom:")
 
                                 AppDialogRowBlock(
@@ -257,8 +254,7 @@ internal fun NotificationWhitelistCard(
                                     enabled = isEnabled,
                                     expanded = isAppExpanded,
                                     isCustomApp = isCustomApp,
-                                    wholeApp = app.id !in config.appConversations &&
-                                        FollowedChatApp.entries.none { it.appId == app.id } && activeDialogs.isEmpty(),
+                                    wholeApp = config.isAppWide(app.packages.first()),
                                     activeDialogs = activeDialogs,
                                     pendingDialogs = pendingDialogs,
                                     onToggleApp = {
@@ -280,11 +276,11 @@ internal fun NotificationWhitelistCard(
                                         val next = !isAppExpanded
                                         expandedApps = if (next) expandedApps + app.id else expandedApps - app.id
                                         if (next) {
-                                            NotificationCaptureStore.mergeActiveTitlesForApp(context, app.id, app.packages)
+                                            NotificationCaptureStore.mergeActiveTitlesForApp(app.id, app.packages)
                                         }
                                     },
                                     onRefreshPending = {
-                                        NotificationCaptureStore.mergeActiveTitlesForApp(context, app.id, app.packages)
+                                        NotificationCaptureStore.mergeActiveTitlesForApp(app.id, app.packages)
                                     },
                                     onAddDialog = { entry ->
                                         update { current ->
@@ -297,9 +293,6 @@ internal fun NotificationWhitelistCard(
                                         update { current ->
                                             val nextSet = current.conversationsForApp(app.id) - entry
                                             current.withAppConversations(app.id, nextSet)
-                                        }
-                                        if (entry.match == ConversationMatch.EXACT) {
-                                            NotificationCaptureStore.recordObservedDialogTitle(context, app.id, entry.name)
                                         }
                                         onRemoved(app.id, entry)
                                     },
@@ -375,7 +368,7 @@ private fun AppDialogRowBlock(
     isCustomApp: Boolean,
     wholeApp: Boolean,
     activeDialogs: Set<FollowedConversation>,
-    pendingDialogs: List<String>,
+    pendingDialogs: List<FollowedConversation>,
     onToggleApp: () -> Unit,
     onToggleExpand: () -> Unit,
     onRefreshPending: () -> Unit,
@@ -385,8 +378,6 @@ private fun AppDialogRowBlock(
 ) {
     var activeExpanded by remember(app.id) { mutableStateOf(true) }
     var pendingExpanded by remember(app.id) { mutableStateOf(pendingDialogs.isNotEmpty()) }
-    var manualInput by remember(app.id) { mutableStateOf("") }
-    var matchMode by remember(app.id) { mutableStateOf(ConversationMatch.EXACT) }
 
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         // 第二级：单个 App 行（Checkbox + 名称/摘要 + 「对话框」旋转箭头按钮）
@@ -508,7 +499,7 @@ private fun AppDialogRowBlock(
                             if (activeExpanded) {
                                 if (activeDialogs.isEmpty()) {
                                     Text(
-                                        text = "暂未加入任何对话框，可从下方一键加入或手动输入",
+                                        text = "尚未授权系统会话。旧名称和关键词规则不再授权正文。",
                                         fontSize = 11.sp,
                                         color = Color(0xFF64748B)
                                     )
@@ -529,7 +520,7 @@ private fun AppDialogRowBlock(
                                                 Column(Modifier.weight(1f)) {
                                                     Text(entry.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                                     Text(
-                                                        text = if (entry.match == ConversationMatch.KEYWORD) "关键词匹配" else "精确对话框名称",
+                                                        text = "系统会话 · " + entry.conversationKey.orEmpty().takeLast(6),
                                                         fontSize = 10.sp,
                                                         color = Color(0xFF64748B)
                                                     )
@@ -554,51 +545,6 @@ private fun AppDialogRowBlock(
                                     }
                                 }
 
-                                // 底部手动添加对话框名称/关键词
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    FilterChip(
-                                        selected = matchMode == ConversationMatch.EXACT,
-                                        onClick = { matchMode = ConversationMatch.EXACT },
-                                        label = { Text("完整名称", fontSize = 11.sp) }
-                                    )
-                                    FilterChip(
-                                        selected = matchMode == ConversationMatch.KEYWORD,
-                                        onClick = { matchMode = ConversationMatch.KEYWORD },
-                                        label = { Text("关键词", fontSize = 11.sp) }
-                                    )
-                                }
-                                if (matchMode == ConversationMatch.KEYWORD) {
-                                    Text("允许标题包含此词的对话；已移出的对话需按完整名称重新加入。", fontSize = 11.sp)
-                                }
-                                val cleanedManual = if (matchMode == ConversationMatch.EXACT) {
-                                    cleanConversationTitle(manualInput)
-                                } else {
-                                    manualInput.trim()
-                                }
-                                val candidateEntry = FollowedConversation(cleanedManual, matchMode)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    OutlinedTextField(
-                                        value = manualInput,
-                                        onValueChange = { manualInput = it },
-                                        placeholder = { Text("手动输入群名或联系人名称…", fontSize = 11.sp) },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Button(
-                                        enabled = cleanedManual.isNotEmpty() && candidateEntry !in activeDialogs,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                        onClick = {
-                                            onAddDialog(candidateEntry)
-                                            manualInput = ""
-                                        }
-                                    ) {
-                                        Text("+ 添加", fontSize = 11.sp)
-                                    }
-                                }
                             }
                         }
                     }
@@ -638,12 +584,12 @@ private fun AppDialogRowBlock(
                             if (pendingExpanded) {
                                 if (pendingDialogs.isEmpty()) {
                                     Text(
-                                        text = "暂无新的未加入对话框（收到通知后将自动出现在此，仅记录标题）",
+                                        text = "目标对话收到通知后点刷新。没有可核验的系统会话时，不读正文，请手动粘贴或导入截图。",
                                         fontSize = 11.sp,
                                         color = Color(0xFF64748B)
                                     )
                                 } else {
-                                    pendingDialogs.forEach { title ->
+                                    pendingDialogs.forEach { candidate ->
                                         Surface(
                                             color = Color.White,
                                             shape = RoundedCornerShape(10.dp),
@@ -657,9 +603,9 @@ private fun AppDialogRowBlock(
                                                 horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
                                                 Column(Modifier.weight(1f)) {
-                                                    Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                    Text(candidate.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                                     Text(
-                                                        text = "通知栏已发现 · 未存正文",
+                                                        text = "系统会话 · " + candidate.conversationKey.orEmpty().takeLast(6),
                                                         fontSize = 10.sp,
                                                         color = Color(0xFF64748B)
                                                     )
@@ -669,9 +615,9 @@ private fun AppDialogRowBlock(
                                                     shape = RoundedCornerShape(8.dp),
                                                     modifier = Modifier
                                                         .clickable {
-                                                            onAddDialog(FollowedConversation(title, ConversationMatch.EXACT))
+                                                            onAddDialog(candidate)
                                                         }
-                                                        .semantics { contentDescription = "加入监听对话框 $title" }
+                                                        .semantics { contentDescription = "加入监听对话框 ${candidate.name}" }
                                                 ) {
                                                     Text(
                                                         text = "+ 加入",

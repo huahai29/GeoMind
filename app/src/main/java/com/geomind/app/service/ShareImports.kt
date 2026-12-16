@@ -6,6 +6,9 @@ import com.geomind.app.data.entity.ShareImportDraft
 import com.geomind.app.data.entity.ShareImportSession
 import com.geomind.app.engine.ParsedProposalItem
 import org.json.JSONArray
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 internal object ShareImports {
     private const val MAX_PENDING_AGE = 24 * 60 * 60 * 1000L
@@ -33,14 +36,19 @@ internal object ShareImports {
     fun isExpired(session: ShareImportSession, now: Long = System.currentTimeMillis()): Boolean =
         now - session.createdAt >= MAX_PENDING_AGE
 
-    suspend fun finish(db: GeoMindDatabase, sessionId: String, proposals: List<ParsedProposalItem>) {
+    suspend fun finish(
+        db: GeoMindDatabase, sessionId: String, proposals: List<ParsedProposalItem>, allowed: () -> Boolean = { true }
+    ) {
         db.withTransaction {
+            if (!allowed()) throw CancellationException("分享授权已撤销")
             val dao = db.shareImportDao()
             if (dao.complete(sessionId) != 1) return@withTransaction
             dao.insertDrafts(proposals.mapIndexed { index, proposal ->
                 ShareImportDraft("$sessionId:$index", sessionId, NotificationInbox.encode(proposal, keepEvidence = true))
             })
             dao.trimCompleted()
+            currentCoroutineContext().ensureActive()
+            if (!allowed()) throw CancellationException("分享授权已撤销")
         }
     }
 

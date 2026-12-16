@@ -37,7 +37,8 @@ data class IncompleteNotificationCard(
     val notificationTitle: String = "",
     val hiddenMessages: Boolean = false,
     val manualReview: Boolean = false,
-    val truncated: Boolean = false
+    val truncated: Boolean = false,
+    val conversationKey: String? = null
 )
 
 /**
@@ -84,9 +85,19 @@ object NotificationCaptureStore {
         }, 6_000)
     }
 
+    @Volatile
+    internal var isClearing: Boolean = false
+        private set
+
+    @Synchronized
+    internal fun setClearing(clearing: Boolean) {
+        isClearing = clearing
+        if (clearing) invalidateCaptures()
+    }
+
     @Synchronized
     internal fun canContinueParsing(ticket: CaptureTicket, current: Boolean = true): Boolean =
-        ticket.valid(generation, hasSystemAccess.value, config.value, current)
+        !isClearing && ticket.valid(generation, hasSystemAccess.value, config.value, current)
 
 
     private const val PREF_NAME = "geomind_notification_whitelist"
@@ -103,7 +114,7 @@ object NotificationCaptureStore {
     private val _config = MutableStateFlow(NotificationWhitelistConfig())
     val config: StateFlow<NotificationWhitelistConfig> = _config.asStateFlow()
 
-    private data class BodyPreview(val packageName: String, val title: String, val body: String)
+    private data class BodyPreview(val packageName: String, val conversationKey: String?, val body: String)
 
     // The inbox stores masked evidence. The full notification is available while this process lives.
     private val previews = LinkedHashMap<String, BodyPreview>()
@@ -111,7 +122,7 @@ object NotificationCaptureStore {
     @Synchronized
     internal fun rememberPreview(entries: List<NotificationInboxEntry>, body: String, expectedGeneration: Long) {
         if (generation != expectedGeneration) return
-        entries.forEach { previews[it.id] = BodyPreview(it.packageName, it.notificationTitle, body) }
+        entries.forEach { previews[it.id] = BodyPreview(it.packageName, it.conversationKey, body) }
         while (previews.size > 200) previews.remove(previews.keys.first())
     }
 
@@ -143,6 +154,7 @@ object NotificationCaptureStore {
             invalidateCaptures()
             _incompleteCards.value = emptyList()
             _observedDialogTitles.value = emptyMap()
+            _verifiedCandidates.value = emptyMap()
             previews.clear()
         }
         if (!granted) {
@@ -163,7 +175,7 @@ object NotificationCaptureStore {
                 inbox.clear()
             } else {
                 for (entry in inbox.pending()) {
-                    if (!snapshot.allowsNotification(entry.packageName, entry.notificationTitle)) {
+                    if (!snapshot.allowsCapture(entry.packageName, entry.conversationKey)) {
                         inbox.consume(entry.id)
                     }
                 }
@@ -174,7 +186,7 @@ object NotificationCaptureStore {
         }
     }
 
-    @Volatile private var activeTitleReader: ((Set<String>) -> List<String>)? = null
+    @Volatile private var activeTitleReader: ((Set<String>) -> List<FollowedConversation>)? = null
     @Volatile private var initialized = false
     private val captures = CaptureEpoch(this)
     val generation: Long get() = captures.current
@@ -193,7 +205,7 @@ object NotificationCaptureStore {
     @Synchronized
     fun setListenerConnected(
         connected: Boolean,
-        titleReader: ((Set<String>) -> List<String>)? = null
+        titleReader: ((Set<String>) -> List<FollowedConversation>)? = null
     ) {
         activeTitleReader = if (connected) titleReader else null
         if (!connected && _isListenerConnected.value) invalidateCaptures()
@@ -204,12 +216,17 @@ object NotificationCaptureStore {
         }
     }
 
-    fun currentConversationTitles(app: FollowedChatApp): List<String> =
-        currentConversationTitlesForPackages(app.packages)
+    private val _verifiedCandidates = MutableStateFlow<Map<String, List<FollowedConversation>>>(emptyMap())
+    internal val verifiedCandidates = _verifiedCandidates.asStateFlow()
 
-    fun currentConversationTitlesForPackages(packages: Set<String>): List<String> {
-        if (packages.isEmpty()) return emptyList()
-        return activeTitleReader?.invoke(packages).orEmpty()
+    @Synchronized
+    internal fun recordVerifiedCandidate(appId: String, candidate: FollowedConversation) {
+        val key = candidate.conversationKey ?: return
+        val map = _verifiedCandidates.value
+        val previous = map[appId].orEmpty().filterNot { it.conversationKey == key }
+        _verifiedCandidates.value = map + (appId to (listOf(candidate.copy(
+            name = cleanConversationTitle(candidate.name).ifBlank { "系统会话" })) + previous)
+            .take(MAX_OBSERVED_TITLES_PER_APP))
     }
 
     /**
@@ -229,9 +246,10 @@ object NotificationCaptureStore {
     }
 
     @Synchronized
-    fun mergeActiveTitlesForApp(context: Context, appId: String, packages: Set<String>) {
-        val activeTitles = currentConversationTitlesForPackages(packages)
-        activeTitles.forEach { raw -> recordObservedDialogTitle(context, appId, raw) }
+    fun mergeActiveTitlesForApp(appId: String, packages: Set<String>) {
+        if (!hasSystemAccess.value || !config.value.masterListenEnabled) return
+        activeTitleReader?.invoke(packages).orEmpty().asReversed()
+            .forEach { candidate -> recordVerifiedCandidate(appId, candidate) }
     }
 
     fun ensureLoaded(context: Context) {
@@ -288,9 +306,9 @@ object NotificationCaptureStore {
         if (updated == _config.value) return
         invalidateCaptures()
         _config.value = updated
-        previews.entries.removeAll { (_, preview) -> !updated.allowsNotification(preview.packageName, preview.title) }
+        previews.entries.removeAll { (_, preview) -> !updated.allowsCapture(preview.packageName, preview.conversationKey) }
         _incompleteCards.update { cards ->
-            cards.filter { updated.allowsNotification(it.packageName, it.notificationTitle) }
+            cards.filter { updated.allowsCapture(it.packageName, it.conversationKey) }
         }
         val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         prefs.edit()
@@ -317,7 +335,7 @@ object NotificationCaptureStore {
 
     @Synchronized
     fun addIncompleteCard(card: IncompleteNotificationCard, expectedGeneration: Long) {
-        if (generation != expectedGeneration) return
+        if (isClearing || generation != expectedGeneration) return
         _incompleteCards.update { (listOf(card) + it).take(5) }
     }
 
@@ -373,6 +391,7 @@ object NotificationCaptureStore {
         clearMetrics()
         _incompleteCards.value = emptyList()
         _observedDialogTitles.value = emptyMap()
+        _verifiedCandidates.value = emptyMap()
         previews.clear()
     }
 
@@ -417,6 +436,7 @@ object NotificationCaptureStore {
                     JSONObject().apply {
                         put("name", entry.name)
                         put("match", entry.match.name)
+                        put("conversationKey", entry.conversationKey)
                     }
                 )
             }
@@ -440,7 +460,8 @@ object NotificationCaptureStore {
                         val name = obj.optString("name").trim()
                         val match = runCatching { ConversationMatch.valueOf(obj.optString("match")) }
                             .getOrDefault(ConversationMatch.EXACT)
-                        if (name.isNotEmpty()) set.add(FollowedConversation(name, match))
+                        val key = obj.optString("conversationKey").takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+                        if (name.isNotEmpty()) set.add(FollowedConversation(name, match, key))
                     }
                     put(appId, set)
                 }

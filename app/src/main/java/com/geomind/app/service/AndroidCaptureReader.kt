@@ -21,6 +21,7 @@ internal object AndroidCaptureReader {
         postTimeMillis: Long,
         config: NotificationWhitelistConfig,
         guard: CaptureGuard,
+        conversationKey: String? = null,
         discover: (String?) -> Unit
     ): List<FourFieldNotificationInput>? {
         if (!config.isPackageAllowed(pkg)) return null
@@ -33,8 +34,8 @@ internal object AndroidCaptureReader {
             extras.containsKey(Notification.EXTRA_TITLE_BIG), isMessagingStyle(extras) && (conversation || hidden),
             extras.containsKey(Notification.EXTRA_SUB_TEXT))
         val title = candidate(notification, pkg, config)
-        return guard.read(fields, title, config, discover) {
-            readNotificationInput(notification, pkg, title, postTimeMillis)
+        return guard.read(fields, title, config, discover, conversationKey) {
+            readNotificationInput(notification, pkg, title, postTimeMillis, conversationKey)
         }
     }
 
@@ -47,7 +48,7 @@ internal object AndroidCaptureReader {
         val hidden = extras.getCharSequence("android.hiddenConversationTitle")?.toString()
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         // Preserve title information for app-wide captures, including ordinary SMS.
-        if (FollowedChatApp.forPackage(pkg) == null && config.allowsNotification(pkg, null)) {
+        if (FollowedChatApp.forPackage(pkg) == null && config.isAppWide(pkg)) {
             return conversation ?: hidden ?: title
         }
         return trustedConversationTitle(conversation, hidden, title, isMessagingStyle(extras))
@@ -57,7 +58,8 @@ internal object AndroidCaptureReader {
         notification: Notification,
         packageName: String,
         title: String?,
-        postTimeMillis: Long
+        postTimeMillis: Long,
+        conversationKey: String?
     ): List<FourFieldNotificationInput>? {
         val extras = notification.extras ?: return null
 
@@ -76,7 +78,7 @@ internal object AndroidCaptureReader {
 
         val base = FourFieldNotificationInput(
             packageName = packageName, title = title, text = text, bigText = bigText,
-            textLines = textLines, postTimeMillis = postTimeMillis
+            textLines = textLines, postTimeMillis = postTimeMillis, conversationKey = conversationKey
         )
         return base.splitMessages(messageList)
     }
