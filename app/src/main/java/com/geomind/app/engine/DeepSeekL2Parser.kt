@@ -33,7 +33,7 @@ internal class CloudPermission(
 
 data class DeepSeekConfig(
     val apiKey: String,
-    val model: String = "deepseek-chat",
+    val model: String = DEFAULT_MODEL,
     val endpointUrl: String = DEFAULT_ENDPOINT,
     val timeoutSeconds: Long = 20L
 ) {
@@ -41,6 +41,7 @@ data class DeepSeekConfig(
         get() = apiKey.isNotBlank()
 
     companion object {
+        const val DEFAULT_MODEL = "deepseek-flash"
         const val DEFAULT_ENDPOINT = "https://api.deepseek.com/chat/completions"
     }
 }

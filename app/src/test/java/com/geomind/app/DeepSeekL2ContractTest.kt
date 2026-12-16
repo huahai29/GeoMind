@@ -109,7 +109,6 @@ class DeepSeekL2ContractTest {
         val parser = DeepSeekL2Parser(
             config = DeepSeekConfig(
                 apiKey = "test-only-key",
-                model = "deepseek-chat",
                 endpointUrl = server.url("/chat/completions").toString()
             )
         )
@@ -145,7 +144,7 @@ class DeepSeekL2ContractTest {
         assertTrue(serializedBody.contains("SOCIAL_GROUP"))
         assertTrue(serializedBody.contains("<CODE_1>"))
         assertFalse(serializedBody.contains("T1"))
-        assertTrue(serializedBody.contains("\"deepseek-chat\""))
+        assertEquals("deepseek-flash", JSONObject(serializedBody).getString("model"))
 
         // 验证本地无损还原 + detail_replace 替换旧码同时保留柜号
         assertEquals(1, proposals.size)
