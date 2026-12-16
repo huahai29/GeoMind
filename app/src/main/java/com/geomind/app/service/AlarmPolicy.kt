@@ -27,6 +27,7 @@ internal fun ReminderDeliveryDecision.guardResult(task: TaskEntity?): String =
             reason == ReminderDropReason.TASK_COMPLETED -> "已完成"
             reason == ReminderDropReason.VERSION_MISMATCH -> "旧版本拦截"
             reason == ReminderDropReason.REMIND_TIME_MISMATCH -> "提醒时间不符"
+            reason == ReminderDropReason.ALREADY_RESOLVED -> "实例已处理"
             else -> "请求码不符"
         }
     }

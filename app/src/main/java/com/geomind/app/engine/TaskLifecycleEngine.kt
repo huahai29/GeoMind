@@ -25,7 +25,8 @@ enum class ReminderDropReason {
     TASK_COMPLETED,
     VERSION_MISMATCH,
     REMIND_TIME_MISMATCH,
-    REQUEST_CODE_MISMATCH
+    REQUEST_CODE_MISMATCH,
+    ALREADY_RESOLVED
 }
 
 sealed interface ReminderDeliveryDecision {
@@ -77,6 +78,13 @@ object ReminderDeliveryGuard {
         )
     }
 
+    /** 提交后仍允许用户在当前通知上操作，但同一广播不能再次提交。 */
+    internal fun evaluateForDelivery(payload: ScheduledReminderPayload, task: TaskEntity?): ReminderDeliveryDecision {
+        val current = evaluate(payload, task)
+        return if (current is ReminderDeliveryDecision.Deliver && task?.reminderResolution != null)
+            ReminderDeliveryDecision.Drop(ReminderDropReason.ALREADY_RESOLVED) else current
+    }
+
     fun buildNotificationBody(task: TaskEntity): String {
         val parts = mutableListOf<String>()
         task.placeKeyword?.takeIf { it.isNotBlank() }?.let { parts.add("地点：$it") }
@@ -107,13 +115,32 @@ internal enum class AlarmMode(val label: String) {
     ORDINARY("普通提醒，可能延迟")
 }
 
+// 只对已存在且尚未提交的实例补偿，不能拿此窗口接受用户新建的过期提醒。
+internal const val REMINDER_GRACE_MS = 15 * 60_000L
+internal enum class ReminderWindow { INACTIVE, FUTURE, CATCH_UP, MISSED }
+
+internal fun TaskEntity.reminderWindow(now: Long): ReminderWindow {
+    val at = remindAtMillis
+    return when {
+        isCompleted || at == null || reminderResolution != null -> ReminderWindow.INACTIVE
+        at > now -> ReminderWindow.FUTURE
+        at >= now - REMINDER_GRACE_MS -> ReminderWindow.CATCH_UP
+        else -> ReminderWindow.MISSED
+    }
+}
+
 internal class ExactPermissionRequired : IllegalStateException("未调度，待授权精确闹钟")
 
 /** 全屏权限不参与调度；拒绝精确且未明确选择普通提醒时，调用方不得确认待办队列。 */
 internal fun scheduleCurrent(
-    task: TaskEntity, now: Long, gateway: AlarmGateway, ordinaryAccepted: Boolean
+    task: TaskEntity, now: Long, gateway: AlarmGateway, ordinaryAccepted: Boolean,
+    recoverDue: Boolean = false
 ): AlarmMode? {
-    if (task.isCompleted || (task.remindAtMillis ?: 0L) <= now) return null
+    when (task.reminderWindow(now)) {
+        ReminderWindow.INACTIVE, ReminderWindow.MISSED -> return null
+        ReminderWindow.CATCH_UP -> if (!recoverDue) return null
+        ReminderWindow.FUTURE -> Unit
+    }
     if (gateway.canScheduleExactAlarms()) {
         try {
             gateway.scheduleExact(task)
@@ -205,13 +232,26 @@ object TaskUpdateEngine {
         )
     }
 
+    internal fun snooze(old: TaskEntity, nowMillis: Long): TaskEntity {
+        require(!old.isCompleted && old.remindAtMillis != null)
+        val version = old.version + 1
+        return old.copy(
+            snoozedFromMillis = old.snoozedFromMillis ?: old.remindAtMillis,
+            remindAtMillis = nowMillis + 5 * 60_000L,
+            reminderResolution = null,
+            alarmRequestCode = nextAlarmRequestCode(old.alarmRequestCode, old.id, version, nowMillis),
+            version = version,
+            updatedAtMillis = nowMillis
+        )
+    }
+
     fun previewReminder(old: TaskEntity, patch: TaskPatch, nowMillis: Long): Long? {
         val deadline = patch.change(PatchField.DEADLINE, patch.deadlineMillis).applyTo(old.deadlineMillis)
         val offset = patch.change(PatchField.REMINDER_OFFSET, patch.reminderOffsetMillis)
         if (offset == FieldChange.Clear || PatchField.DEADLINE in patch.clear) return null
         if (deadline == old.deadlineMillis && offset == FieldChange.Keep)
-            return old.remindAtMillis?.takeIf { it > nowMillis }
-        val previous = old.remindAtMillis?.let { old.deadlineMillis?.minus(it) }
+            return old.remindAtMillis?.takeIf { old.reminderResolution == null && it >= nowMillis - REMINDER_GRACE_MS }
+        val previous = (old.snoozedFromMillis ?: old.remindAtMillis)?.let { old.deadlineMillis?.minus(it) }
         val lead = offset.applyTo(previous)
         if (lead != null && deadline != null) return (deadline - lead).takeIf { it > nowMillis }
         return if (old.remindAtMillis != null) computeDefaultRemindAt(deadline, nowMillis) else null
@@ -301,6 +341,12 @@ object TaskUpdateEngine {
             detail = mergedDetail,
             deadlineMillis = newDeadline,
             remindAtMillis = newRemindAt,
+            snoozedFromMillis = old.snoozedFromMillis.takeIf {
+                !cancelled && !useOverrideRemindAt && newDeadline == old.deadlineMillis && newRemindAt == old.remindAtMillis
+            },
+            reminderResolution = old.reminderResolution.takeIf {
+                !cancelled && newDeadline == old.deadlineMillis && newRemindAt == old.remindAtMillis
+            },
             alarmRequestCode = newReqCode,
             placeId = newPlaceId,
             placeKeyword = newPlaceKeyword,
@@ -312,9 +358,8 @@ object TaskUpdateEngine {
             updatedAtMillis = nowMillis
         )
 
-        val shouldScheduleNew = !updated.isCompleted &&
-            updated.remindAtMillis != null &&
-            updated.remindAtMillis > nowMillis
+        val shouldScheduleNew = updated.reminderWindow(nowMillis) in
+            setOf(ReminderWindow.FUTURE, ReminderWindow.CATCH_UP)
 
         return TaskUpdateResult(
             updatedTask = updated,
@@ -362,6 +407,12 @@ object TaskUpdateEngine {
             detail = newDetail.trim(),
             deadlineMillis = newDeadlineMillis,
             remindAtMillis = newRemindAtMillis,
+            snoozedFromMillis = old.snoozedFromMillis.takeIf {
+                newDeadlineMillis == old.deadlineMillis && newRemindAtMillis == old.remindAtMillis
+            },
+            reminderResolution = old.reminderResolution.takeIf {
+                newDeadlineMillis == old.deadlineMillis && newRemindAtMillis == old.remindAtMillis
+            },
             alarmRequestCode = newReqCode,
             placeId = resolvedPlaceId,
             placeKeyword = resolvedPlaceKeyword,
@@ -369,9 +420,8 @@ object TaskUpdateEngine {
             updatedAtMillis = nowMillis
         )
 
-        val shouldScheduleNew = !updated.isCompleted &&
-            updated.remindAtMillis != null &&
-            updated.remindAtMillis > nowMillis
+        val shouldScheduleNew = updated.reminderWindow(nowMillis) in
+            setOf(ReminderWindow.FUTURE, ReminderWindow.CATCH_UP)
 
         return TaskUpdateResult(
             updatedTask = updated,

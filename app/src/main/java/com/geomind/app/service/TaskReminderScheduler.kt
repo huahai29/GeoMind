@@ -163,12 +163,7 @@ object TaskReminderScheduler {
             val now = System.currentTimeMillis()
             val version = task.version + 1
             val result = if (snooze) {
-                task.copy(
-                    remindAtMillis = now + 5 * 60_000L,
-                    alarmRequestCode = TaskUpdateEngine.nextAlarmRequestCode(task.alarmRequestCode, task.id, version, now),
-                    version = version,
-                    updatedAtMillis = now
-                )
+                TaskUpdateEngine.snooze(task, now)
             } else {
                 task.copy(isCompleted = true, version = version, updatedAtMillis = now)
             }
