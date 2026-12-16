@@ -69,41 +69,55 @@ import com.geomind.app.service.TaskReminderScheduler
 import com.geomind.app.ui.theme.BrandBlue
 import com.geomind.app.ui.theme.BrandRed
 import com.geomind.app.ui.theme.SurfaceBg
-import com.geomind.app.viewmodel.GeoMindViewModel
+import com.geomind.app.viewmodel.AppViewModel
+import com.geomind.app.viewmodel.TaskViewModel
+import com.geomind.app.viewmodel.ImportViewModel
+import com.geomind.app.viewmodel.ProposalViewModel
+import com.geomind.app.viewmodel.PrivacyViewModel
+import com.geomind.app.viewmodel.RouteViewModel
+import com.geomind.app.viewmodel.PlaceViewModel
 import java.util.UUID
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: (Boolean) -> Unit) {
-    val tasks by viewModel.tasks.collectAsState()
-    val places by viewModel.places.collectAsState()
-    val revisions by viewModel.recentRevisions.collectAsState()
-    val logs by viewModel.captureLogs.collectAsState()
-    val proposals by viewModel.pendingProposals.collectAsState()
-    val isConfirming by viewModel.isConfirming.collectAsState()
-    val selectedTaskIds by viewModel.selectedTaskIds.collectAsState()
-    val selectedDestId by viewModel.selectedDestinationId.collectAsState()
-    val routePlan by viewModel.routePlan.collectAsState()
-    val privacyState by viewModel.privacyState.collectAsState()
-    val whitelistConfig by viewModel.whitelistConfig.collectAsState()
-    val incompleteNotifications by viewModel.incompleteNotifications.collectAsState()
-    val notificationMetrics by viewModel.notificationMetrics.collectAsState()
-    val notificationRelay by viewModel.notificationRelay.collectAsState()
-    val toastMsg by viewModel.toastMessage.collectAsState()
-    val isParsing by viewModel.isParsing.collectAsState()
-    val isOcrImportActive by viewModel.isOcrImportActive.collectAsState()
-    val parsingStatusText by viewModel.parsingStatusText.collectAsState()
-    val isRefreshingRoute by viewModel.isRefreshingRoute.collectAsState()
-    val routeNotice by viewModel.routeNotice.collectAsState()
-    val amapStatus by viewModel.amapStatus.collectAsState()
-    val isLocating by viewModel.isLocating.collectAsState()
-    val currentLocation by viewModel.currentLocation.collectAsState()
+internal fun GeoMindApp(
+    appVm: AppViewModel,
+    taskVm: TaskViewModel,
+    importVm: ImportViewModel,
+    proposalVm: ProposalViewModel,
+    privacyVm: PrivacyViewModel,
+    routeVm: RouteViewModel,
+    placeVm: PlaceViewModel,
+    lockEnabled: Boolean, onChangeLock: (Boolean) -> Unit) {
+    val tasks by appVm.session.tasks.collectAsState()
+    val places by appVm.session.places.collectAsState()
+    val revisions by taskVm.recentRevisions.collectAsState()
+    val logs by privacyVm.captureLogs.collectAsState()
+    val proposals by proposalVm.pendingProposals.collectAsState()
+    val isConfirming by proposalVm.isConfirming.collectAsState()
+    val selectedTaskIds by routeVm.selectedTaskIds.collectAsState()
+    val selectedDestId by routeVm.selectedDestinationId.collectAsState()
+    val routePlan by routeVm.routePlan.collectAsState()
+    val privacyState by privacyVm.privacyState.collectAsState()
+    val whitelistConfig by privacyVm.whitelistConfig.collectAsState()
+    val incompleteNotifications by privacyVm.incompleteNotifications.collectAsState()
+    val notificationMetrics by privacyVm.notificationMetrics.collectAsState()
+    val notificationRelay by privacyVm.notificationRelay.collectAsState()
+    val toastMsg by appVm.toastMessage.collectAsState()
+    val isParsing by importVm.isParsing.collectAsState()
+    val isOcrImportActive by importVm.isOcrImportActive.collectAsState()
+    val parsingStatusText by importVm.parsingStatusText.collectAsState()
+    val isRefreshingRoute by routeVm.isRefreshingRoute.collectAsState()
+    val routeNotice by routeVm.routeNotice.collectAsState()
+    val amapStatus by routeVm.amapStatus.collectAsState()
+    val isLocating by routeVm.isLocating.collectAsState()
+    val currentLocation by routeVm.currentLocation.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
-    var showAddDialog by viewModel.addDialogOpen
+    var showAddDialog by taskVm.addDialogOpen
     var openPasteTab by rememberSaveable { mutableStateOf(false) }
-    val savingManual by viewModel.savingManual.collectAsState()
+    val savingManual by taskVm.savingManual.collectAsState()
     var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
     var editingTaskId by rememberSaveable { mutableStateOf<Long?>(null) }
     val editStateHolder = rememberSaveableStateHolder()
@@ -114,11 +128,11 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     }
     LaunchedEffect(editingTaskId) {
         val id = editingTaskId ?: return@LaunchedEffect
-        viewModel.observeEditTarget(id).collect { latest ->
+        taskVm.observeEditTarget(id).collect { latest ->
             if (editingTaskId == id) {
                 if (latest == null) {
                     closeEdit()
-                    viewModel.shareEditTargetDeleted()
+                    taskVm.shareEditTargetDeleted()
                 } else {
                     editingTask = latest
                 }
@@ -175,7 +189,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
             }) { Text("去开启") } },
             dismissButton = { TextButton(onClick = {
                 TaskReminderScheduler.acceptOrdinary(appContext)
-                viewModel.rescheduleAllRemindersNow()
+                importVm.rescheduleAllRemindersNow()
             }) { Text("允许普通提醒") } })
     }
     val requestReminderPermission: (Long?) -> Unit = { remindAt ->
@@ -195,7 +209,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
         val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (granted) {
-            viewModel.refreshCurrentGpsLocation()
+            routeVm.refreshCurrentGpsLocation()
         } else {
             coroutineScope.launch {
                 snackbarHostState.showSnackbar("未授予定位权限，将继续使用默认/模拟校园起点")
@@ -206,7 +220,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
         val hasFine = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val hasCoarse = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (hasFine || hasCoarse) {
-            viewModel.refreshCurrentGpsLocation()
+            routeVm.refreshCurrentGpsLocation()
         } else {
             locationPermissionLauncher.launch(
                 arrayOf(
@@ -219,7 +233,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
 
     LaunchedEffect(currentTab) {
         if (currentTab == 1) {
-            viewModel.refreshWalkingRoadNetwork(silent = true)
+            routeVm.refreshWalkingRoadNetwork(silent = true)
         }
     }
 
@@ -228,14 +242,14 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
-            viewModel.analyzeScreenshotUris(uris, "相册截屏OCR")
+            importVm.analyzeScreenshotUris(uris, "相册截屏OCR")
         }
     }
     val screenshotPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetMultipleContents()
     ) { uris ->
         if (uris.isNotEmpty()) {
-            viewModel.analyzeScreenshotUris(uris, "相册截屏OCR")
+            importVm.analyzeScreenshotUris(uris, "相册截屏OCR")
         }
     }
     val launchScreenshotPicker: () -> Unit = {
@@ -253,7 +267,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
     LaunchedEffect(toastMsg) {
         toastMsg?.let {
             snackbarHostState.showSnackbar(it)
-            viewModel.consumeToast()
+            appVm.consumeToast()
         }
     }
 
@@ -287,7 +301,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                 },
                 actions = {
                     if (isOcrImportActive) {
-                        TextButton(onClick = viewModel::cancelScreenshotImport) { Text("取消识字") }
+                        TextButton(onClick = importVm::cancelScreenshotImport) { Text("取消识字") }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White)
@@ -340,14 +354,14 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                     tasks = tasks,
                     revisions = revisions,
                     incompleteNotifications = incompleteNotifications,
-                    formatTime = viewModel::formatTime,
+                    formatTime = appVm::formatTime,
                     onToggleComplete = { task ->
                         if (!task.isCompleted) {
                             // 未完成 -> 弹出防误触二次确认
                             confirmCompleteTask = task
                         } else {
                             // 已完成 -> 直接允许恢复为未完成
-                            viewModel.toggleTaskCompleted(task)
+                            taskVm.toggleTaskCompleted(task)
                         }
                     },
                     onEdit = { task ->
@@ -360,7 +374,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                         showAddDialog = true
                     },
                     onPickScreenshots = launchScreenshotPicker,
-                    onDismissIncomplete = viewModel::dismissIncompleteNotification
+                    onDismissIncomplete = privacyVm::dismissIncompleteNotification
                 )
 
                 1 -> GeoRouteScreen(
@@ -378,11 +392,11 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                     showNativeMap = !showPlacePickerDialog,
                     amapStatus = amapStatus,
                     onEnableAmap = { showAmapConsent = true },
-                    onRevokeAmap = { viewModel.setAmapConsent(false) },
-                    onToggleSelectTask = viewModel::toggleSelectTaskForRoute,
-                    onSelectDestination = viewModel::selectDestination,
+                    onRevokeAmap = { routeVm.setAmapConsent(false) },
+                    onToggleSelectTask = routeVm::toggleSelectTaskForRoute,
+                    onSelectDestination = routeVm::selectDestination,
                     onLocateMe = requestLocateMe,
-                    onRefreshRoadNet = { viewModel.refreshWalkingRoadNetwork(silent = false) },
+                    onRefreshRoadNet = { routeVm.refreshWalkingRoadNetwork(silent = false) },
                     onPickPlaceForTask = { task ->
                         placePickerTargetTask = task
                         showPlacePickerDialog = true
@@ -396,8 +410,8 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                         showPlacePickerDialog = true
                     },
                     onManagePlaces = { managingPlaces = true },
-                    onSimulateArrive = viewModel::simulateArriveAtPlace,
-                    onLoadCampusDemo = viewModel::loadCampusDemo
+                    onSimulateArrive = routeVm::simulateArriveAtPlace,
+                    onLoadCampusDemo = taskVm::loadCampusDemo
                 )
 
                 else -> PrivacyCenterScreen(
@@ -406,14 +420,14 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                     whitelistConfig = whitelistConfig,
                     notificationMetrics = notificationMetrics,
                     notificationRelay = notificationRelay,
-                    onEnableRelay = viewModel::enableNotificationRelay,
-                    onConfigureRelay = viewModel::configureNotificationRelay,
-                    onDisableRelay = viewModel::disableNotificationRelay,
+                    onEnableRelay = privacyVm::enableNotificationRelay,
+                    onConfigureRelay = privacyVm::configureNotificationRelay,
+                    onDisableRelay = privacyVm::disableNotificationRelay,
                     logs = logs,
-                    traces = viewModel.reminderTraces.collectAsState(initial = emptyList()).value,
+                    traces = privacyVm.reminderTraces.collectAsState(initial = emptyList()).value,
                     tasks = tasks,
-                    onClearAudit = viewModel::clearAudit,
-                    onClearTraces = viewModel::clearReminderTraces,
+                    onClearAudit = privacyVm::clearAudit,
+                    onClearTraces = privacyVm::clearReminderTraces,
                     onRemoved = { appId, entry ->
                         coroutineScope.launch {
                             snackbarHostState.currentSnackbarData?.dismiss()
@@ -421,16 +435,16 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                                 snackbarHostState.showSnackbar("已移出「" + entry.name + "」", "撤销",
                                     duration = SnackbarDuration.Indefinite)
                             }
-                            if (undo == SnackbarResult.ActionPerformed) viewModel.updateWhitelistConfig { current ->
+                            if (undo == SnackbarResult.ActionPerformed) privacyVm.updateWhitelistConfig { current ->
                                 if (current.allApps().none { it.id == appId }) current
                                 else current.withAppConversations(appId, current.conversationsForApp(appId) + entry)
                             }
                         }
                     },
-                    onUpdateWhitelist = viewModel::updateWhitelistConfig,
-                    onClearMetrics = viewModel::clearNotificationMetrics,
-                    onRescheduleReminders = viewModel::rescheduleAllRemindersNow,
-                    onClearAll = viewModel::clearAllLocalData
+                    onUpdateWhitelist = privacyVm::updateWhitelistConfig,
+                    onClearMetrics = privacyVm::clearNotificationMetrics,
+                    onRescheduleReminders = importVm::rescheduleAllRemindersNow,
+                    onClearAll = privacyVm::clearAllLocalData
                 )
             }
         }
@@ -453,7 +467,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
             confirmButton = {
                 Button(onClick = {
                     showAmapConsent = false
-                    viewModel.setAmapConsent(true)
+                    routeVm.setAmapConsent(true)
                 }) { Text("同意并启用") }
             },
             dismissButton = {
@@ -504,7 +518,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
             confirmButton = {
                 TextButton(onClick = {
                     placeToDelete = null
-                    viewModel.deleteSavedPlace(place)
+                    placeVm.deleteSavedPlace(place)
                 }) { Text("删除") }
             },
             dismissButton = {
@@ -538,11 +552,11 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
             onDismiss = closePicker,
             onConfirm = { name, lat, lng, closeH, isCommonDest ->
                 if (savedPlace != null) {
-                    viewModel.updateSavedPlaceCoordinates(savedPlace, lat, lng)
+                    placeVm.updateSavedPlaceCoordinates(savedPlace, lat, lng)
                     closePicker()
                 } else {
                     savingPlace = true
-                    viewModel.savePickedPlaceAndBindTask(
+                    placeVm.savePickedPlaceAndBindTask(
                         targetTask = placePickerTargetTask,
                         placeName = name,
                         latitude = lat,
@@ -571,10 +585,10 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
             openPasteTab = openPasteTab,
             saving = savingManual,
             places = places,
-            formatTime = viewModel::formatTime,
+            formatTime = appVm::formatTime,
             onDismiss = { showAddDialog = false },
             onAddManual = { title, detail, cat, placeId, customPlace, hours, remindMillis ->
-                viewModel.addManualTask(
+                taskVm.addManualTask(
                     title = title,
                     detail = detail,
                     category = cat,
@@ -586,7 +600,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                 )
             },
             onAnalyzeText = { text, source, ts ->
-                viewModel.analyzeIncomingText(text, source, ts)
+                importVm.analyzeIncomingText(text, source, ts)
                 showAddDialog = false
             },
             onPickScreenshots = {
@@ -605,11 +619,11 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
             task = target,
             saving = savingEdit,
             places = places,
-            formatTime = viewModel::formatTime,
+            formatTime = appVm::formatTime,
             onDismiss = closeEdit,
             onSave = { title, detail, placeKw, explicitPlaceId, newRemindAtMillis ->
                 savingEdit = true
-                viewModel.editTask(
+                taskVm.editTask(
                     task = target,
                     newTitle = title,
                     newDetail = detail,
@@ -638,12 +652,12 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
             places = places,
             remainingCount = proposals.size,
             saving = isConfirming,
-            formatTime = viewModel::formatTime,
-            onSelect = { viewModel.selectCandidate(currentProposal, it) },
-            onSelectDeadline = { viewModel.selectProposalDeadline(currentProposal, it) },
-            onCreateDelivery = { viewModel.createDeliveryFromProposal(currentProposal) },
+            formatTime = appVm::formatTime,
+            onSelect = { proposalVm.selectCandidate(currentProposal, it) },
+            onSelectDeadline = { proposalVm.selectProposalDeadline(currentProposal, it) },
+            onCreateDelivery = { proposalVm.createDeliveryFromProposal(currentProposal) },
             onConfirm = { chosenRemindMillis, hasExplicitChoice, selectedPlaceId ->
-                viewModel.confirmProposal(
+                proposalVm.confirmProposal(
                     proposal = currentProposal,
                     chosenRemindAtMillis = chosenRemindMillis,
                     hasExplicitRemindChoice = hasExplicitChoice,
@@ -651,7 +665,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                     onSaved = requestReminderPermission
                 )
             },
-            onDismiss = { viewModel.dismissProposal(currentProposal) }
+            onDismiss = { proposalVm.dismissProposal(currentProposal) }
         )
     }
 
@@ -675,7 +689,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                 Button(
                     onClick = {
                         confirmCompleteTask = null
-                        viewModel.toggleTaskCompleted(target) { completed ->
+                        taskVm.toggleTaskCompleted(target) { completed ->
                             coroutineScope.launch {
                                 val result = snackbarHostState.showSnackbar(
                                     message = "已移入「已解决」文件夹",
@@ -683,7 +697,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                                     duration = SnackbarDuration.Short
                                 )
                                 if (result == SnackbarResult.ActionPerformed) {
-                                    viewModel.toggleTaskCompleted(completed)
+                                    taskVm.toggleTaskCompleted(completed)
                                 }
                             }
                         }
@@ -714,7 +728,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
                     colors = ButtonDefaults.buttonColors(containerColor = BrandRed),
                     onClick = {
                         confirmDeleteTask = null
-                        viewModel.deleteTask(target)
+                        taskVm.deleteTask(target)
                     }
                 ) {
                     Text("确认删除")

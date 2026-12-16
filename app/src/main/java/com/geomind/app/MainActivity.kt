@@ -26,12 +26,26 @@ import androidx.lifecycle.Lifecycle
 import androidx.core.content.IntentCompat
 import com.geomind.app.ui.GeoMindApp
 import com.geomind.app.ui.theme.GeoMindTheme
-import com.geomind.app.viewmodel.GeoMindViewModel
+import com.geomind.app.viewmodel.AppViewModel
+import com.geomind.app.viewmodel.TaskViewModel
+import com.geomind.app.viewmodel.ImportViewModel
+import com.geomind.app.viewmodel.ProposalViewModel
+import com.geomind.app.viewmodel.PrivacyViewModel
+import com.geomind.app.viewmodel.RouteViewModel
+import com.geomind.app.viewmodel.PlaceViewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
 
-    private val viewModel: GeoMindViewModel by viewModels()
+    private val appVm: AppViewModel by viewModels()
+    private val taskVm: TaskViewModel by viewModels { viewModelFactory { initializer { TaskViewModel(appVm.session) } } }
+    private val importVm: ImportViewModel by viewModels { viewModelFactory { initializer { ImportViewModel(appVm.session) } } }
+    private val proposalVm: ProposalViewModel by viewModels { viewModelFactory { initializer { ProposalViewModel(appVm.session) } } }
+    private val privacyVm: PrivacyViewModel by viewModels { viewModelFactory { initializer { PrivacyViewModel(appVm.session) } } }
+    private val routeVm: RouteViewModel by viewModels { viewModelFactory { initializer { RouteViewModel(appVm.session) } } }
+    private val placeVm: PlaceViewModel by viewModels { viewModelFactory { initializer { PlaceViewModel(appVm.session) } } }
     private var lockEnabled by mutableStateOf(false)
     private var needsUnlock by mutableStateOf(false)
     private var authSignal: CancellationSignal? = null
@@ -48,7 +62,7 @@ class MainActivity : ComponentActivity() {
         if (lockEnabled) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         lastShareId = savedInstanceState?.getString("lastShareId")
         if (savedInstanceState == null || lastShareId != null) receiveShare(intent, lastShareId)
-        if (!needsUnlock) viewModel.resumeShares() else viewModel.pauseShares()
+        if (!needsUnlock) importVm.resumeShares() else importVm.pauseShares()
 
         setContent {
             GeoMindTheme {
@@ -67,14 +81,14 @@ class MainActivity : ComponentActivity() {
                             Button(onClick = {
                                 authenticate {
                                     needsUnlock = false
-                                    viewModel.resumeShares()
+                                    importVm.resumeShares()
                                 }
                             }) { Text("解锁知途") }
                         }
                     }
                 } else {
                     holder.SaveableStateProvider("home") {
-                        GeoMindApp(viewModel, lockEnabled, ::changeLock)
+                        GeoMindApp(appVm, taskVm, importVm, proposalVm, privacyVm, routeVm, placeVm, lockEnabled, ::changeLock)
                     }
                 }
             }
@@ -101,17 +115,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        viewModel.refreshNotificationAccess()
+        importVm.refreshNotificationAccess()
         // 用户可能在另一个分享入口开启了应用锁。
         val enabled = PrivacySettings.locked(this)
         if (enabled != lockEnabled) {
             lockEnabled = enabled
             needsUnlock = enabled
             if (enabled) {
-                viewModel.pauseShares()
+                importVm.pauseShares()
                 window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             } else {
-                viewModel.resumeShares()
+                importVm.resumeShares()
                 window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
         }
@@ -120,7 +134,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         if (lockEnabled && !isChangingConfigurations) {
             needsUnlock = true
-            viewModel.pauseShares()
+            importVm.pauseShares()
         }
         super.onStop()
     }
@@ -136,7 +150,7 @@ class MainActivity : ComponentActivity() {
             PrivacySettings.setLock(this, enabled)
             lockEnabled = enabled
             needsUnlock = false
-            viewModel.resumeShares()
+            importVm.resumeShares()
             if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
@@ -208,14 +222,14 @@ class MainActivity : ComponentActivity() {
             action == Intent.ACTION_SEND && mime == "text/plain" -> {
                 val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
                 if (!sharedText.isNullOrBlank()) {
-                    viewModel.acceptShare(sessionId, sharedText, emptyList(), authorized = !needsUnlock)
+                    importVm.acceptShare(sessionId, sharedText, emptyList(), authorized = !needsUnlock)
                 }
             }
 
             action == Intent.ACTION_SEND && mime.startsWith("image/") -> {
                 val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                 if (uri != null) {
-                    viewModel.acceptShare(sessionId, null, listOf(uri), authorized = !needsUnlock)
+                    importVm.acceptShare(sessionId, null, listOf(uri), authorized = !needsUnlock)
                 }
             }
 
@@ -223,7 +237,7 @@ class MainActivity : ComponentActivity() {
                 val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Parcelable::class.java)
                     ?.filterIsInstance<Uri>()
                 if (!uris.isNullOrEmpty()) {
-                    viewModel.acceptShare(sessionId, null, uris, authorized = !needsUnlock)
+                    importVm.acceptShare(sessionId, null, uris, authorized = !needsUnlock)
                 }
             }
         }
