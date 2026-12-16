@@ -20,7 +20,7 @@ class ImportRevocationPersistenceTest {
     @Test fun revocationDuringDraftTransactionRollsBackAndAllowsExplicitOfflineRetry() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, GeoMindDatabase::class.java).build()
-        db.use {
+        try {
             val dao = db.shareImportDao()
             dao.insert(ShareImportSession("fixture", "分享文本", "合成文本", null, 1))
             val proposal = ParsedProposalItem(ProposalAction.CREATE, patch = TaskPatch(title = "合成待办"),
@@ -40,6 +40,8 @@ class ImportRevocationPersistenceTest {
             ShareImports.finish(db, "fixture", listOf(proposal))
             assertNull(dao.next())
             assertEquals(1, dao.drafts().size)
+        } finally {
+            db.close()
         }
     }
 }

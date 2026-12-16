@@ -7,6 +7,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.geomind.app.data.GeoMindDatabase
 import com.geomind.app.data.ReminderTrace
 import com.geomind.app.data.entity.TaskEntity
+import com.geomind.app.data.entity.ReminderResolution
+import com.geomind.app.engine.TaskUpdateEngine
+import com.geomind.app.engine.REMINDER_GRACE_MS
+import com.geomind.app.service.alarmPayload
 import com.geomind.app.engine.ScheduledReminderPayload
 import com.geomind.app.engine.AlarmMode
 import com.geomind.app.engine.ExactPermissionRequired
@@ -63,6 +67,73 @@ class AlarmRecoveryTest {
             db.applyPendingReminderChanges({ code, _ -> cancelled.add(code) },
                 { requests.add(it.alarmRequestCode) }) { throw it }
             assertEquals(listOf(12, 31), requests.sorted())
+            assertTrue(db.reminderChangeDao().pendingIds().isEmpty())
+        })
+    }
+
+    @Test fun submissionClaimSurvivesReopenClockRollbackAndDiagnosticClear() = runBlocking {
+        var taskId = 0L
+        reopen({ db ->
+            val task = TaskEntity(title = "认领测试", deadlineMillis = 200_000L, remindAtMillis = 120_000L)
+            taskId = db.insertTaskWithReminder(task)
+            val payload = task.copy(id = taskId).alarmPayload()
+            assertTrue(runCatching {
+                db.withTransaction {
+                    check(db.resolveReminder(payload, ReminderResolution.SUBMITTED))
+                    error("模拟系统提交失败")
+                }
+            }.isFailure)
+            assertNull(db.taskDao().getById(taskId)?.reminderResolution)
+            assertTrue(db.resolveReminder(payload, ReminderResolution.SUBMITTED))
+            assertFalse(db.resolveReminder(payload, ReminderResolution.SUBMITTED))
+            db.reminderTraceDao().clear()
+        }, { db ->
+            val task = requireNotNull(db.taskDao().getById(taskId))
+            assertEquals(ReminderResolution.SUBMITTED, task.reminderResolution)
+            db.enqueueActiveReminders(0L)
+            db.drainReminderQueue(0L, { _, _ -> }, { error("不能重挂已投递实例") }, { error("不应错过") }) { throw it }
+            assertTrue(db.reminderChangeDao().pendingIds().isEmpty())
+            val snoozed = TaskUpdateEngine.snooze(task, 120_000L)
+            db.withTransaction {
+                db.taskDao().update(snoozed)
+                db.recordReminderChange(task, snoozed)
+            }
+            assertFalse(db.resolveReminder(task.alarmPayload(), ReminderResolution.SUBMITTED))
+            assertEquals(task.remindAtMillis, db.taskDao().getById(taskId)?.snoozedFromMillis)
+            val requests = mutableListOf<TaskEntity>()
+            db.drainReminderQueue(120_000L, { _, _ -> }, { requests.add(it) }, { error("仍有时间") }) { throw it }
+            assertEquals(listOf(snoozed), requests)
+        })
+    }
+
+    @Test fun transientFailureRetainsQueueAndDelayedEditUsesLatestLocationOrExplicitMiss() = runBlocking {
+        var id = 0L
+        val at = 100_000L
+        reopen({ db ->
+            id = db.insertTaskWithReminder(TaskEntity(title = "大物实验", placeKeyword = "三教204", remindAtMillis = at))
+            var failed = false
+            db.drainReminderQueue(at - 1, { _, _ -> }, { error("平台暂不可用") }, { error("仍有时间") }) {
+                failed = true
+            }
+            assertTrue(failed)
+            assertEquals(listOf(id), db.reminderChangeDao().pendingTaskIds())
+        }, { db ->
+            val original = requireNotNull(db.taskDao().getById(id))
+            val changed = TaskUpdateEngine.applyManualEdit(original, newPlaceKeyword = "实验楼B301",
+                knownPlaces = emptyList(), nowMillis = at + 60_000L).updatedTask
+            db.withTransaction {
+                db.taskDao().update(changed)
+                db.recordReminderChange(original, changed)
+            }
+            val pending = mutableListOf<TaskEntity>()
+            db.drainReminderQueue(at + 60_000L, { _, _ -> }, { pending.add(it) }, { error("不能过早丢弃") }) { throw it }
+            assertEquals(listOf(changed), pending)
+            val expired = db.insertTaskWithReminder(TaskEntity(title = "已超期", remindAtMillis = at))
+            val missed = mutableListOf<Long>()
+            db.drainReminderQueue(at + REMINDER_GRACE_MS + 1, { _, _ -> }, { error("不能过期补响") },
+                { missed.add(it.id) }) { throw it }
+            assertEquals(listOf(expired), missed)
+            assertEquals(ReminderResolution.MISSED, db.taskDao().getById(expired)?.reminderResolution)
             assertTrue(db.reminderChangeDao().pendingIds().isEmpty())
         })
     }
