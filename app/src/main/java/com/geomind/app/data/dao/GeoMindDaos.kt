@@ -27,6 +27,10 @@ interface TaskDao {
     @Query("SELECT * FROM tasks WHERE isCompleted = 0")
     suspend fun getActiveTasks(): List<TaskEntity>
 
+    // 仅提议关联查最近 30 天的取消标记；路线、提醒和云端输入都不需要这些历史。
+    @Query("SELECT * FROM tasks WHERE isCompleted = 0 OR cancelledAtMillis >= :since")
+    suspend fun getProposalTasks(since: Long = System.currentTimeMillis() - 30 * 86_400_000L): List<TaskEntity>
+
     @Query("SELECT * FROM tasks WHERE placeId = :placeId")
     suspend fun getTasksAtPlace(placeId: Long): List<TaskEntity>
 

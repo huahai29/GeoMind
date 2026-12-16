@@ -45,7 +45,7 @@ internal class TaskWriteConflict : IllegalStateException("Task version changed")
         CaptureLogEntity::class,
         ReminderTrace::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 @TypeConverters(GeoMindConverters::class)
@@ -127,6 +127,23 @@ abstract class GeoMindDatabase : RoomDatabase() {
     }
 
     companion object {
+        internal val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN cancelledAtMillis INTEGER")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN snoozedFromMillis INTEGER")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN reminderResolution TEXT")
+                db.execSQL("ALTER TABLE notification_inbox ADD COLUMN conversationKey TEXT")
+                // 升级只回填有明确记录的取消和已提交通知，不把普通完成或调度当成投递。
+                db.execSQL("""UPDATE tasks SET cancelledAtMillis = updatedAtMillis
+                    WHERE isCompleted = 1 AND EXISTS (SELECT 1 FROM task_revisions r
+                    WHERE r.taskId = tasks.id AND r.version = tasks.version AND r.changeSummary LIKE '确认取消%')""")
+                db.execSQL("""UPDATE tasks SET reminderResolution = 'SUBMITTED' WHERE EXISTS (
+                    SELECT 1 FROM reminder_traces t WHERE t.taskId = tasks.id AND t.version = tasks.version
+                    AND t.requestCode = tasks.alarmRequestCode AND t.planned = tasks.remindAtMillis
+                    AND t.stage = '通知' AND t.result LIKE '已提交系统%')""")
+            }
+        }
+
         internal val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("""CREATE TABLE reminder_traces (
@@ -209,7 +226,7 @@ abstract class GeoMindDatabase : RoomDatabase() {
                     context.applicationContext,
                     GeoMindDatabase::class.java,
                     "geomind_local.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build().also { INSTANCE = it }
             }
         }
     }
