@@ -30,7 +30,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
-internal class ImportViewModel(private val session: ActivitySession) : AndroidViewModel(session.application) {
+@dagger.hilt.android.lifecycle.HiltViewModel
+internal class ImportViewModel @javax.inject.Inject constructor(private val session: ActivitySession) : AndroidViewModel(session.application) {
     private val db = session.db
     private val repository = session.repository
     private val localParser = session.localParser

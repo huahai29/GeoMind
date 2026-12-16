@@ -21,7 +21,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 
-internal class ProposalViewModel(private val session: ActivitySession) : AndroidViewModel(session.application) {
+@dagger.hilt.android.lifecycle.HiltViewModel
+internal class ProposalViewModel @javax.inject.Inject constructor(private val session: ActivitySession) : AndroidViewModel(session.application) {
     private val db = session.db
     private val repository = session.repository
     private val localParser = session.localParser

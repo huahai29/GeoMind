@@ -33,19 +33,18 @@ import com.geomind.app.viewmodel.ProposalViewModel
 import com.geomind.app.viewmodel.PrivacyViewModel
 import com.geomind.app.viewmodel.RouteViewModel
 import com.geomind.app.viewmodel.PlaceViewModel
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
 import java.util.UUID
 
+@dagger.hilt.android.AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     private val appVm: AppViewModel by viewModels()
-    private val taskVm: TaskViewModel by viewModels { viewModelFactory { initializer { TaskViewModel(appVm.session) } } }
-    private val importVm: ImportViewModel by viewModels { viewModelFactory { initializer { ImportViewModel(appVm.session) } } }
-    private val proposalVm: ProposalViewModel by viewModels { viewModelFactory { initializer { ProposalViewModel(appVm.session) } } }
-    private val privacyVm: PrivacyViewModel by viewModels { viewModelFactory { initializer { PrivacyViewModel(appVm.session) } } }
-    private val routeVm: RouteViewModel by viewModels { viewModelFactory { initializer { RouteViewModel(appVm.session) } } }
-    private val placeVm: PlaceViewModel by viewModels { viewModelFactory { initializer { PlaceViewModel(appVm.session) } } }
+    private val taskVm: TaskViewModel by viewModels()
+    private val importVm: ImportViewModel by viewModels()
+    private val proposalVm: ProposalViewModel by viewModels()
+    private val privacyVm: PrivacyViewModel by viewModels()
+    private val routeVm: RouteViewModel by viewModels()
+    private val placeVm: PlaceViewModel by viewModels()
     private var lockEnabled by mutableStateOf(false)
     private var needsUnlock by mutableStateOf(false)
     private var authSignal: CancellationSignal? = null

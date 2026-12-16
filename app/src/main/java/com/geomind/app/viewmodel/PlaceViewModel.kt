@@ -11,7 +11,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 
-internal class PlaceViewModel(private val session: ActivitySession) : AndroidViewModel(session.application) {
+@dagger.hilt.android.lifecycle.HiltViewModel
+internal class PlaceViewModel @javax.inject.Inject constructor(private val session: ActivitySession) : AndroidViewModel(session.application) {
     private val db = session.db
     private val repository = session.repository
     private val taskWrites = session.taskWrites

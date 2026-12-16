@@ -22,7 +22,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 
-internal class TaskViewModel(private val session: ActivitySession) : AndroidViewModel(session.application) {
+@dagger.hilt.android.lifecycle.HiltViewModel
+internal class TaskViewModel @javax.inject.Inject constructor(private val session: ActivitySession) : AndroidViewModel(session.application) {
     private val db = session.db
     private val repository = session.repository
     private val taskWrites = session.taskWrites

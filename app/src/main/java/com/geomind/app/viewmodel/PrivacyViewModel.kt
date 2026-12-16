@@ -28,7 +28,8 @@ data class PrivacyToggleState(
     val allowWeChatPrivate: Boolean = false
 )
 
-internal class PrivacyViewModel(private val session: ActivitySession) : AndroidViewModel(session.application) {
+@dagger.hilt.android.lifecycle.HiltViewModel
+internal class PrivacyViewModel @javax.inject.Inject constructor(private val session: ActivitySession) : AndroidViewModel(session.application) {
     private val db = session.db
     private val repository = session.repository
     private val locks = session.locks

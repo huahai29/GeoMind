@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
+@dagger.hilt.android.HiltAndroidApp
 class GeoMindApplication : Application() {
 
     val database: GeoMindDatabase by lazy { GeoMindDatabase.getInstance(this) }

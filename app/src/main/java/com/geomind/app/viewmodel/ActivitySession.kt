@@ -12,6 +12,12 @@ import com.geomind.app.engine.PrivacyMasker
 import com.geomind.app.engine.TaskUpdateResult
 import com.geomind.app.service.TaskReminderScheduler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import dagger.hilt.android.ActivityRetainedLifecycle
+import dagger.hilt.android.scopes.ActivityRetainedScoped
+import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -19,7 +25,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 
 /** Shared across the activity's feature ViewModels, including configuration changes. */
-internal class ActivitySession(val application: GeoMindApplication, scope: CoroutineScope) {
+@ActivityRetainedScoped
+internal class ActivitySession @Inject constructor(
+    app: android.app.Application,
+    lifecycle: ActivityRetainedLifecycle
+) {
+    val application = app as GeoMindApplication
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    init {
+        lifecycle.addOnClearedListener { scope.cancel() }
+    }
+
     val db = application.database
     val masker = PrivacyMasker()
     val localParser = LocalTaskParser(masker)
