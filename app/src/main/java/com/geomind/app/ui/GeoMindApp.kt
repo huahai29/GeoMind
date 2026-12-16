@@ -148,6 +148,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: (Boolean) -> Unit) {
     val tasks by viewModel.tasks.collectAsState()
+    val pendingReminderIds by viewModel.pendingReminderIds.collectAsState()
     val places by viewModel.places.collectAsState()
     val revisions by viewModel.recentRevisions.collectAsState()
     val logs by viewModel.captureLogs.collectAsState()
@@ -406,6 +407,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
             when (currentTab) {
                 0 -> TaskListScreen(
                     tasks = tasks,
+                    pendingReminderIds = pendingReminderIds,
                     revisions = revisions,
                     incompleteNotifications = incompleteNotifications,
                     formatTime = viewModel::formatTime,
@@ -801,6 +803,7 @@ fun GeoMindApp(viewModel: GeoMindViewModel, lockEnabled: Boolean, onChangeLock: 
 @Composable
 private fun TaskListScreen(
     tasks: List<TaskEntity>,
+    pendingReminderIds: Set<Long>,
     revisions: List<TaskRevisionEntity>,
     incompleteNotifications: List<IncompleteNotificationCard>,
     formatTime: (Long?) -> String,
@@ -1010,6 +1013,7 @@ private fun TaskListScreen(
                     items(groupTasks, key = { "grp_${group.name}_${it.id}" }) { task ->
                         TaskCard(
                             task = task,
+                            pendingReminder = task.id in pendingReminderIds,
                             formatTime = formatTime,
                             onToggle = { onToggleComplete(task) },
                             onEdit = { onEdit(task) },
@@ -1022,6 +1026,7 @@ private fun TaskListScreen(
             items(filtered, key = { "task_${it.id}" }) { task ->
                 TaskCard(
                     task = task,
+                    pendingReminder = task.id in pendingReminderIds,
                     formatTime = formatTime,
                     onToggle = { onToggleComplete(task) },
                     onEdit = { onEdit(task) },
@@ -1080,6 +1085,7 @@ private fun TaskListScreen(
 @Composable
 private fun TaskCard(
     task: TaskEntity,
+    pendingReminder: Boolean,
     formatTime: (Long?) -> String,
     onToggle: () -> Unit,
     onEdit: () -> Unit,
@@ -1136,7 +1142,14 @@ private fun TaskCard(
                     }
                 }
                 task.remindAtMillis?.takeIf { !task.isCompleted }?.let {
-                    BadgePill("🔔 提醒 ${formatTime(it)}", BrandBlueSoft, BrandBlue)
+                    when (task.reminderResolution) {
+                        com.geomind.app.data.entity.ReminderResolution.MISSED ->
+                            BadgePill("已错过提醒 ${formatTime(it)}", BrandAmberSoft, BrandAmber)
+                        com.geomind.app.data.entity.ReminderResolution.SUBMITTED ->
+                            BadgePill("通知已提交 ${formatTime(it)}", BrandBlueSoft, BrandBlue)
+                        null -> if (pendingReminder) BadgePill("提醒待同步 ${formatTime(it)}", BrandAmberSoft, BrandAmber)
+                            else BadgePill("🔔 提醒 ${formatTime(it)}", BrandBlueSoft, BrandBlue)
+                    }
                 }
                 task.deadlineMillis?.let {
                     BadgePill("⏰ 截止 ${formatTime(it)}", BrandAmberSoft, BrandAmber)

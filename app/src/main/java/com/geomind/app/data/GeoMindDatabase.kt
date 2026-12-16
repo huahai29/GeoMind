@@ -20,6 +20,10 @@ import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.data.entity.GeoMindConverters
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
+import com.geomind.app.data.entity.ReminderResolution
+import com.geomind.app.engine.ScheduledReminderPayload
+import com.geomind.app.engine.ReminderWindow
+import com.geomind.app.engine.reminderWindow
 import com.geomind.app.data.entity.TaskRevisionEntity
 import com.geomind.app.data.entity.LegacyTaskRevision
 import com.geomind.app.data.entity.TaskWriteReceipt
@@ -79,7 +83,7 @@ abstract class GeoMindDatabase : RoomDatabase() {
         val queued = reminderChangeDao().pendingTaskIds().toSet()
         val active = taskDao().getActiveTasks()
         for (task in active) {
-            if (task.id !in queued && (task.remindAtMillis ?: 0L) > nowMillis)
+            if (task.id !in queued && task.reminderWindow(nowMillis) == ReminderWindow.FUTURE)
                 recordReminderChange(null, task)
         }
         active.map { it.id }
@@ -88,6 +92,19 @@ abstract class GeoMindDatabase : RoomDatabase() {
     internal suspend fun applyPendingReminderChanges(
         cancel: (Int, Long) -> Unit,
         schedule: (TaskEntity) -> Unit,
+        onFailure: (RuntimeException) -> Unit
+    ) = drainReminderQueue(0L, cancel, schedule, {}, onFailure)
+
+    /** 与系统提交处于同一 Room 事务中；提交抛错则回滚认领。诊断清空不影响此标记。 */
+    internal suspend fun resolveReminder(payload: ScheduledReminderPayload, result: ReminderResolution): Boolean =
+        taskDao().resolveReminder(payload.taskId, payload.expectedVersion, payload.expectedRequestCode,
+            payload.expectedRemindAtMillis, result) == 1
+
+    internal suspend fun drainReminderQueue(
+        nowMillis: Long,
+        cancel: (Int, Long) -> Unit,
+        schedule: (TaskEntity) -> Unit,
+        missed: (TaskEntity) -> Unit,
         onFailure: (RuntimeException) -> Unit
     ) {
         val pending = reminderChangeDao()
@@ -99,7 +116,15 @@ abstract class GeoMindDatabase : RoomDatabase() {
                     if (changes.isEmpty()) return@withTransaction
                     val current = taskDao().getById(taskId)
                     changes.mapNotNull { it.oldRequestCode }.distinct().forEach { cancel(it, taskId) }
-                    if (current != null && !current.isCompleted && current.remindAtMillis != null) schedule(current)
+                    if (current != null) when (current.reminderWindow(nowMillis)) {
+                        ReminderWindow.INACTIVE -> Unit
+                        ReminderWindow.FUTURE, ReminderWindow.CATCH_UP -> schedule(current)
+                        ReminderWindow.MISSED -> {
+                            val payload = ScheduledReminderPayload(current.id, current.version,
+                                requireNotNull(current.remindAtMillis), current.alarmRequestCode)
+                            if (resolveReminder(payload, ReminderResolution.MISSED)) missed(current)
+                        }
+                    }
                     pending.deleteForTask(taskId)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {

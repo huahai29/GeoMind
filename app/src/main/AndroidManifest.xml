@@ -96,6 +96,8 @@
             android:name=".service.AlarmActionReceiver"
             android:exported="false" />
 
+        <receiver android:name=".service.ReminderRetryReceiver" android:exported="false" />
+
         <!-- 开机/时间变更/精确闹钟权限恢复统一重排广播接收器 -->
         <receiver
             android:name=".service.ReminderRescheduleReceiver"

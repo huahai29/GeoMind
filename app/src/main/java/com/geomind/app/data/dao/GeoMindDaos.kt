@@ -9,6 +9,7 @@ import androidx.room.Update
 import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
+import com.geomind.app.data.entity.ReminderResolution
 import com.geomind.app.data.entity.TaskRevisionEntity
 import com.geomind.app.data.entity.TaskWriteReceipt
 import com.geomind.app.data.entity.ReminderChange
@@ -30,6 +31,11 @@ interface TaskDao {
     // 仅提议关联查最近 30 天的取消标记；路线、提醒和云端输入都不需要这些历史。
     @Query("SELECT * FROM tasks WHERE isCompleted = 0 OR cancelledAtMillis >= :since")
     suspend fun getProposalTasks(since: Long = System.currentTimeMillis() - 30 * 86_400_000L): List<TaskEntity>
+
+    @Query("""UPDATE tasks SET reminderResolution = :resolution
+        WHERE id = :id AND version = :version AND alarmRequestCode = :code
+        AND remindAtMillis = :planned AND isCompleted = 0 AND reminderResolution IS NULL""")
+    suspend fun resolveReminder(id: Long, version: Int, code: Int, planned: Long, resolution: ReminderResolution): Int
 
     @Query("SELECT * FROM tasks WHERE placeId = :placeId")
     suspend fun getTasksAtPlace(placeId: Long): List<TaskEntity>
@@ -87,6 +93,9 @@ interface TaskWriteReceiptDao {
 interface ReminderChangeDao {
     @Insert
     suspend fun insert(change: ReminderChange)
+
+    @Query("SELECT DISTINCT taskId FROM pending_reminder_changes")
+    fun observePendingTaskIds(): Flow<List<Long>>
 
     @Query("SELECT id FROM pending_reminder_changes ORDER BY id")
     suspend fun pendingIds(): List<Long>

@@ -59,6 +59,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -103,6 +104,9 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     private val amapAccess = getApplication<GeoMindApplication>().amapAccess
     private val amapRouteService = AmapWalkingRouteService(amapAccess)
     val amapStatus = amapAccess.status
+
+    val pendingReminderIds = db.reminderChangeDao().observePendingTaskIds()
+        .map { it.toSet() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     val tasks: StateFlow<List<TaskEntity>> = taskDao.observeAllTasks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -663,9 +667,9 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                         return@withLock
                     }
                     onSaved()
-                    syncTaskReminder(result)
                     _toastMessage.value = "已更新至 v${result.updatedTask.version}" +
                         if (result.placeBindingCleared) "，新地点待选点" else ""
+                    syncTaskReminder(result)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -941,7 +945,8 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         var update: TaskUpdateResult? = null
         var replacement: ParsedProposalItem? = null
         var needsPlaceSelection = false
-        if (chosenRemindAtMillis != null && chosenRemindAtMillis <= System.currentTimeMillis()) {
+        if ((hasExplicitRemindChoice || proposal.action == ProposalAction.CREATE) &&
+            chosenRemindAtMillis != null && chosenRemindAtMillis <= System.currentTimeMillis()) {
             _toastMessage.value = "闹钟已过期，请重新选择或关闭闹钟"
             return null
         }

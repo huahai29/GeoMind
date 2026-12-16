@@ -308,6 +308,8 @@ object TaskUpdateEngine {
         val newRemindAt = when {
             cancelled -> null
             useOverrideRemindAt -> overrideRemindAtMillis?.takeIf { it > nowMillis }
+            newDeadline == old.deadlineMillis && patch.reminderOffsetMillis == null &&
+                PatchField.REMINDER_OFFSET !in patch.clear && PatchField.DEADLINE !in patch.clear -> old.remindAtMillis
             else -> previewReminder(old, patch, nowMillis)
         }
 
