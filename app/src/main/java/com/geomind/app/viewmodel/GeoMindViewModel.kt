@@ -65,7 +65,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
+import com.geomind.app.domain.OperationLocks
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -121,8 +121,9 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
     val addDialogOpen = androidx.compose.runtime.mutableStateOf(false)
     private val _savingManual = MutableStateFlow(false)
     val savingManual = _savingManual.asStateFlow()
-    private val taskWrites = Mutex()
-    private val imports = Mutex()
+    private val locks = OperationLocks()
+    private val taskWrites = locks.writes
+    private val imports = locks.imports
     private val ocrImports = OcrImportCoordinator(viewModelScope, imports)
     val isOcrImportActive = ocrImports.active
 
