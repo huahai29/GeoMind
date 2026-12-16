@@ -584,7 +584,7 @@ private fun AppDialogRowBlock(
                             if (pendingExpanded) {
                                 if (pendingDialogs.isEmpty()) {
                                     Text(
-                                        text = "目标对话收到通知后点刷新。没有可核验的系统会话时，不读正文，请手动粘贴或导入截图。",
+                                        text = "Android 12 及以上可在目标对话收到通知后点刷新。低版本或无法核验会话时，不读取正文，请手动粘贴或导入截图。",
                                         fontSize = 11.sp,
                                         color = Color(0xFF64748B)
                                     )
