@@ -125,5 +125,5 @@ Actions 构建摘要列出包名、签名 SHA-1 和签名来源。仓库 Secret 
 ## 项目文档
 
 - [技术设计](./DESIGN.md) · [当前 Room 数据库定义](./app/src/main/java/com/geomind/app/data/GeoMindDatabase.kt) · [地图与定位验收](./docs/map-rendering-and-location.md)
-- [贡献指南](./CONTRIBUTING.md) · [缺陷记录](./BUGS.md) · [代码复查](./docs/code-review-181.md)
+- [贡献指南](./CONTRIBUTING.md)
 - [赛事时间、评分标准与材料模板](./docs/contest/README.md)

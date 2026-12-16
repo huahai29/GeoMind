@@ -1,10 +1,10 @@
-# 知途（GeoMind）— P0 待修复 Bug 与工程加固清单
+# 知途（GeoMind）缺陷修复记录（归档）
 
-> 本清单记录基于代码审查与真机/模拟器实测发现的关键缺陷。**遵循“先修 P0 数据正确性与隐私安全 Bug，再继续加新页面”的铁律**；每修复一项后将复选框改为 `[x]` 并补充修复 commit ID 与验证单测。
+> 归档快照取自 [develop 9b1c3e9](https://github.com/huahai29/GeoMind/tree/9b1c3e9)。BUG-00 至 BUG-03 均已标记修复。下文保留当时的验收勾选状态和中转部署记录，后续回归安排见[团队开发规划](../development-plan.md)。
 
----
+[返回项目首页](../../README.md) · [历史代码复查](./code-review-181.md)
 
-## P0 级（必须优先修复，直接影响调课结果与隐私安全）
+## 缺陷与验收记录
 
 ### - [x] BUG-01（Phase 1 · 数据一致性）：`confirmProposal()` 使用旧快照计算更新，批量提议会覆盖新版本
 - **修复**（`f5d5dd7`）：在 Room 事务中重读事项，冲突时刷新差异并要求再次确认，来源较旧时拦截更新。事项及历史提交后再同步闹钟。`GeoMindCoreTest` 覆盖 V1 → V2 → V3，`TaskRevisionTransactionTest` 注入历史写入失败，回滚测试待 Android 设备执行。
