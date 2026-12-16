@@ -68,7 +68,7 @@ private val groupCount = Regex("""\s*[（(]\s*\d+\s*条(?:新消息)?\s*[）)]\s
 
 private fun ParsedProposalItem.noticeOrigin() = if (notificationPackage == null) {
     sourceApp.substringBefore(" (")
-} else "$notificationPackage|${notificationTitle.replace(groupCount, "")}"
+} else "$notificationPackage|$conversationKey|${notificationTitle.replace(groupCount, "")}"
 
 private fun mergeCampusCreates(first: ParsedProposalItem, second: ParsedProposalItem): ParsedProposalItem {
     val reversed = first.sourceTimestampMillis != null && second.sourceTimestampMillis != null &&

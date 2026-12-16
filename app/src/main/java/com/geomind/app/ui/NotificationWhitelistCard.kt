@@ -152,6 +152,7 @@ internal fun NotificationWhitelistCard(
     update: ((NotificationWhitelistConfig) -> NotificationWhitelistConfig) -> Unit
 ) {
     val context = LocalContext.current
+    val verified by NotificationCaptureStore.verifiedCandidates.collectAsState()
     val observedTitlesMap by NotificationCaptureStore.observedDialogTitles.collectAsState()
     var expandedGroups by remember { mutableStateOf(setOf(AppGroup.SOCIAL_GROUP)) }
     var expandedApps by remember { mutableStateOf(emptySet<String>()) }
@@ -248,7 +249,11 @@ internal fun NotificationWhitelistCard(
                                 val isAppExpanded = app.id in expandedApps
                                 val activeDialogs = config.conversationsForApp(app.id)
                                 val observedForApp = observedTitlesMap[app.id].orEmpty()
-                                val pendingDialogs = availableConversationTitles(observedForApp, activeDialogs)
+                                val candidates = verified[app.id].orEmpty()
+                                val pendingDialogs = candidates.filterNot { it in activeDialogs } +
+                                    availableConversationTitles(observedForApp, activeDialogs)
+                                        .filterNot { name -> candidates.any { it.name == name } }
+                                        .map { FollowedConversation(it, ConversationMatch.EXACT) }
                                 val isCustomApp = app.id.startsWith("custom:")
 
                                 AppDialogRowBlock(
@@ -285,13 +290,18 @@ internal fun NotificationWhitelistCard(
                                     },
                                     onAddDialog = { entry ->
                                         update { current ->
-                                            val nextSet = current.conversationsForApp(app.id) + entry
+                                            val nextSet = current.conversationsForApp(app.id).filterNot {
+                                                entry.conversationKey != null && it.name == entry.name &&
+                                                    it.match == ConversationMatch.EXACT && it.conversationKey == null
+                                            }.toSet() + entry
                                             current.withAppConversations(app.id, nextSet)
                                                 .copy(enabledAppIds = current.enabledAppIds + app.id)
                                         }
                                     },
                                     onRemoveDialog = { entry ->
-                                        NotificationCaptureStore.recordObservedDialogTitle(context, app.id, entry.name)
+                                        if (entry.conversationKey == null && entry.match == ConversationMatch.EXACT) {
+                                            NotificationCaptureStore.recordObservedDialogTitle(context, app.id, entry.name)
+                                        }
                                         update { current ->
                                             val nextSet = current.conversationsForApp(app.id) - entry
                                             current.withAppConversations(app.id, nextSet)
@@ -369,7 +379,7 @@ private fun AppDialogRowBlock(
     expanded: Boolean,
     isCustomApp: Boolean,
     activeDialogs: Set<FollowedConversation>,
-    pendingDialogs: List<String>,
+    pendingDialogs: List<FollowedConversation>,
     onToggleApp: () -> Unit,
     onToggleExpand: () -> Unit,
     onRefreshPending: () -> Unit,
@@ -524,7 +534,8 @@ private fun AppDialogRowBlock(
                                                 Column(Modifier.weight(1f)) {
                                                     Text(entry.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                                     Text(
-                                                        text = if (entry.match == ConversationMatch.KEYWORD) "关键词匹配" else "精确对话框名称",
+                                                        text = entry.conversationKey?.let { "已绑定系统会话 · " + it.take(6) }
+                                                            ?: if (entry.match == ConversationMatch.KEYWORD) "关键词匹配" else "仅按名称匹配",
                                                         fontSize = 10.sp,
                                                         color = Color(0xFF64748B)
                                                     )
@@ -592,7 +603,8 @@ private fun AppDialogRowBlock(
                                         color = Color(0xFF64748B)
                                     )
                                 } else {
-                                    pendingDialogs.forEach { title ->
+                                    pendingDialogs.forEach { candidate ->
+                                        val title = candidate.name
                                         Surface(
                                             color = Color.White,
                                             shape = RoundedCornerShape(10.dp),
@@ -608,7 +620,7 @@ private fun AppDialogRowBlock(
                                                 Column(Modifier.weight(1f)) {
                                                     Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                                     Text(
-                                                        text = "通知栏已发现 · 未存正文",
+                                                        text = candidate.conversationKey?.let { "系统会话 · " + it.take(6) } ?: "仅有名称，无法区分同名群",
                                                         fontSize = 10.sp,
                                                         color = Color(0xFF64748B)
                                                     )
@@ -618,7 +630,7 @@ private fun AppDialogRowBlock(
                                                     shape = RoundedCornerShape(8.dp),
                                                     modifier = Modifier
                                                         .clickable {
-                                                            onAddDialog(FollowedConversation(title, ConversationMatch.EXACT))
+                                                            onAddDialog(candidate)
                                                         }
                                                         .semantics { contentDescription = "加入监听对话框 $title" }
                                                 ) {
@@ -733,7 +745,7 @@ private fun ConversationEditor(
 ) {
     var manualInput by remember(appId) { mutableStateOf("") }
     var matchMode by remember(appId) { mutableStateOf(ConversationMatch.EXACT) }
-    Text("关键词匹配群名或联系人名称，不匹配消息正文。", fontSize = 11.sp)
+    Text("手动规则只匹配群名或联系人，无法区分同名群。可在下方候选中绑定系统会话，绑定后同名群需分别授权。", fontSize = 11.sp)
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilterChip(
             selected = matchMode == ConversationMatch.EXACT,

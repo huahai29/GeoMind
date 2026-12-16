@@ -72,18 +72,24 @@ internal object NotificationCloudSettings {
         return active
     }
 
-    @Synchronized
+    private var settingsVersion = 0L
+
     fun enableManaged(context: Context) {
+        // 网络等待期间不持有设置锁。关闭或切换代理后，迟到的响应不能重新开启。
+        val version = synchronized(this) { ++settingsVersion }
         val connection = managedConnection(verify = true)
         try {
-            check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .remove(ENDPOINT).remove(TOKEN).putBoolean(MANAGED_ENABLED, true).commit()) { "无法保存云解析设置" }
+            synchronized(this) {
+                check(settingsVersion == version) { "云解析设置已变化" }
+                check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .remove(ENDPOINT).remove(TOKEN).putBoolean(MANAGED_ENABLED, true).commit()) { "无法保存云解析设置" }
+                activate(connection)
+                initialized = true
+            }
         } catch (error: Exception) {
             connection.close()
             throw error
         }
-        activate(connection)
-        initialized = true
     }
 
     @Synchronized
@@ -99,12 +105,14 @@ internal object NotificationCloudSettings {
         val encrypted = encrypt(endpoint, token)
         check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove(MANAGED_ENABLED).putString(ENDPOINT, endpoint).putString(TOKEN, encrypted).commit()) { "无法保存代理配置" }
+        settingsVersion++
         activate(makeConnection(endpoint, token))
         initialized = true
     }
 
     @Synchronized
     fun disable(context: Context) {
+        settingsVersion++
         activate(null)
         initialized = true
         check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()) { "无法清除代理配置" }
@@ -130,7 +138,8 @@ internal object NotificationCloudSettings {
         val endpoint = checkNotNull(BuildConfig.NOTIFICATION_RELAY_URL.toHttpUrlOrNull())
         check(endpoint.isHttps)
         val token = ManagedRelayToken(endpoint, DeepSeekL2Parser.defaultHttpClient(timeoutSeconds = 4))
-        if (verify) token.get()
+        // 用户主动开启时多等一会儿；后台续期仍用原来的 4 秒。
+        if (verify) token.get(timeoutSeconds = 8)
         return makeConnection(endpoint.toString(), "", token)
     }
 

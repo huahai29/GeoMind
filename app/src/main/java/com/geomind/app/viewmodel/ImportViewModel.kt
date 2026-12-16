@@ -73,7 +73,7 @@ internal class ImportViewModel @javax.inject.Inject constructor(
                     val cutoff = System.currentTimeMillis() - NotificationInbox.RETENTION_MS
                     val persisted = if (!store.hasSystemAccess.value) emptyList() else drafts.notifications()
                         .asSequence()
-                        .filter { it.receivedAt >= cutoff && store.config.value.allowsNotification(it.packageName, it.notificationTitle) }
+                        .filter { it.receivedAt >= cutoff && store.config.value.allowsNotification(it.packageName, it.notificationTitle, it.conversationKey) }
                         .sortedWith(compareBy({ it.receivedAt }, { it.id }))
                         .toList()
                         .mapNotNull { entry ->
@@ -240,7 +240,7 @@ internal class ImportViewModel @javax.inject.Inject constructor(
         _isParsing.value = true
         _parsingStatusText.value = "端侧解析中…"
         try {
-            val active = repository.activeTasks()
+            val active = repository.proposalTasks()
             val allPlaces = repository.allPlaces()
             val proposals = withContext(Dispatchers.Default) {
                 localParser.pastedSegments(rawText, messageTimestampMillis).flatMap { segment ->
@@ -293,7 +293,7 @@ internal class ImportViewModel @javax.inject.Inject constructor(
                 }
             }
 
-            val active = repository.activeTasks()
+            val active = repository.proposalTasks()
             val allPlaces = repository.allPlaces()
             val allProposals = mutableListOf<ParsedProposalItem>()
 

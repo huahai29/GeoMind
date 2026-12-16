@@ -164,7 +164,7 @@ data class NotificationWhitelistConfig(
     fun allowsProposal(item: ParsedProposalItem): Boolean {
         if (item.sourceType != SourceType.NOTIFICATION) return true
         val pkg = item.notificationPackage ?: return false
-        return allowsNotification(pkg, item.notificationTitle)
+        return allowsNotification(pkg, item.notificationTitle, item.conversationKey)
     }
 
     fun isPackageAllowed(packageName: String): Boolean {
@@ -173,10 +173,10 @@ data class NotificationWhitelistConfig(
         return desc.id in enabledAppIds
     }
 
-    fun allowsNotification(packageName: String, title: String?): Boolean =
-        isPackageAllowed(packageName) && matchesConversation(packageName, title)
+    fun allowsNotification(packageName: String, title: String?, conversationKey: String? = null): Boolean =
+        isPackageAllowed(packageName) && matchesConversation(packageName, title, conversationKey)
 
-    private fun matchesConversation(packageName: String, title: String?): Boolean {
+    private fun matchesConversation(packageName: String, title: String?, conversationKey: String?): Boolean {
         val desc = findAppByPackage(packageName) ?: return false
         val conversations = conversationsForApp(desc.id)
         val isStrictChatApp = FollowedChatApp.forPackage(packageName) != null
@@ -186,6 +186,9 @@ data class NotificationWhitelistConfig(
         }
         val cleanTitle = cleanConversationTitle(title)
         if (cleanTitle.isEmpty()) return false
+        // 已绑定的同名会话不能被宽泛关键词或缺失的系统标识放行。
+        val pinned = conversations.filter { it.name == cleanTitle && it.conversationKey != null }
+        if (pinned.isNotEmpty()) return pinned.any { it.conversationKey == conversationKey }
         return conversations.any { followed ->
             followed.name.isNotBlank() && when (followed.match) {
                 ConversationMatch.EXACT -> cleanTitle == followed.name
@@ -208,7 +211,8 @@ data class FourFieldNotificationInput(
     val postTimeMillis: Long = System.currentTimeMillis(),
     val messageTimestampMillis: Long? = null,
     val visibleMessageCount: Int = 1,
-    val isLatest: Boolean = true
+    val isLatest: Boolean = true,
+    val conversationKey: String? = null
 )
 
 private val qqMessageCount = Regex("""\d+\s*条新消息""")
@@ -341,7 +345,7 @@ object NotificationFourFieldExtractor {
         config: NotificationWhitelistConfig
     ): NotificationExtractionResult? {
         // 第 1 行硬守卫：未在白名单的 App 直接返回 null（零读取、零日志、零入库）
-        if (!config.allowsNotification(input.packageName, input.title)) return null
+        if (!config.allowsNotification(input.packageName, input.title, input.conversationKey)) return null
 
         val desc = config.findAppByPackage(input.packageName) ?: return null
         val chatApp = FollowedChatApp.forPackage(input.packageName)

@@ -72,7 +72,7 @@ internal class ConfirmProposalUseCase @javax.inject.Inject constructor(
             val now = System.currentTimeMillis()
             val text = when (proposal.action) {
                 ProposalAction.CREATE -> {
-                    val active = taskDao.getActiveTasks()
+                    val active = taskDao.getProposalTasks()
                     if (active.any { it.matchesImport(proposal) }) {
                         "该事项已存在，已保留原事项"
                     } else {

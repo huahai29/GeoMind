@@ -151,7 +151,7 @@ class LocalTaskParser(
         return result.copy(
             sourceType = item.sourceType,
             notificationPackage = item.notificationPackage,
-            notificationTitle = item.notificationTitle,
+            notificationTitle = item.notificationTitle, conversationKey = item.conversationKey,
             notificationBody = item.notificationBody,
             referenceTimestampMillis = item.referenceTimestampMillis,
             operationId = item.operationId,
@@ -170,7 +170,7 @@ class LocalTaskParser(
         // 查询与用户确认之间，上一条通知可能刚写进清单。重新提议差异，由用户确认。
         val latestClause = item.evidenceQuote.substringAfterLast('；')
         val existing = activeTasks.filter { task ->
-            task.category != TaskCategory.DELIVERY && task.category != TaskCategory.BILL &&
+            !task.isCompleted && task.category != TaskCategory.DELIVERY && task.category != TaskCategory.BILL &&
                 taskEventName(task, knownPlaces) == name &&
                 (incoming.deadlineMillis != null && task.deadlineMillis == incoming.deadlineMillis ||
                     MessageTime.change.containsMatchIn(latestClause))

@@ -81,7 +81,7 @@ internal object NotificationInbox {
         return decode(db, entry.id, raw).copy(
             sourceType = SourceType.NOTIFICATION,
             notificationPackage = entry.packageName,
-            notificationTitle = entry.notificationTitle
+            notificationTitle = entry.notificationTitle, conversationKey = entry.conversationKey
         )
     }
 

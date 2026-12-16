@@ -30,7 +30,7 @@ internal class CaptureGuard {
 
     fun <T> read(
         meta: CaptureMetadata, title: String?, config: NotificationWhitelistConfig,
-        discover: (String?) -> Unit, reader: () -> T?
+        discover: (String?) -> Unit, conversationKey: String? = null, reader: () -> T?
     ): T? {
         if (!config.isPackageAllowed(meta.pkg)) return null
         if (meta.summary) {
@@ -38,12 +38,12 @@ internal class CaptureGuard {
             return null
         }
         discover(title)
-        if (!config.allowsNotification(meta.pkg, title)) {
+        if (!config.allowsNotification(meta.pkg, title, conversationKey)) {
             state.update { it.copy(blocked = it.blocked + 1).record(meta, "未授权拦截") }
             return null
         }
         // 在唯一的正文读取入口计数，元数据探测不算读取。
-        observeRead(config.allowsNotification(meta.pkg, title))
+        observeRead(config.allowsNotification(meta.pkg, title, conversationKey))
         val result = reader()
         state.update { it.copy(authorized = it.authorized + 1).record(meta, "已授权解析") }
         return result
@@ -58,9 +58,9 @@ internal class CaptureGuard {
     }
 }
 
-internal data class CaptureTicket(val generation: Long, val pkg: String, val title: String?) {
+internal data class CaptureTicket(val generation: Long, val pkg: String, val title: String?, val conversationKey: String? = null) {
     fun valid(current: Long, access: Boolean, config: NotificationWhitelistConfig, connectionCurrent: Boolean) =
-        generation == current && access && connectionCurrent && config.allowsNotification(pkg, title)
+        generation == current && access && connectionCurrent && config.allowsNotification(pkg, title, conversationKey)
 }
 
 internal class RebindThrottle {

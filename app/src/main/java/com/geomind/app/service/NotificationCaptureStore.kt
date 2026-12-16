@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -35,6 +36,7 @@ data class IncompleteNotificationCard(
     val contentIntent: PendingIntent?,
     val receivedAtMillis: Long,
     val notificationTitle: String = "",
+    val conversationKey: String? = null,
     val hiddenMessages: Boolean = false,
     val manualReview: Boolean = false,
     val truncated: Boolean = false
@@ -66,16 +68,25 @@ object NotificationCaptureStore {
     private val disconnected = MutableStateFlow(false)
     val needsReconnect = disconnected.asStateFlow()
 
+    private var connectionOwner: Any? = null
+    private var attempt = 0L
+
+    @Synchronized
+    fun ownsConnection(owner: Any) = connectionOwner === owner
+
     @Synchronized
     fun requestConnection(context: Context, manual: Boolean = false) {
         val granted = refreshSystemAccess(context)
         if (!granted || isListenerConnected.value) disconnected.value = false
         if (!rebindThrottle.request(android.os.SystemClock.elapsedRealtime(), granted, isListenerConnected.value, manual)) return
         disconnected.value = false
+        val request = ++attempt
         val component = android.content.ComponentName(context, GeoMindNotificationListener::class.java)
         runCatching { android.service.notification.NotificationListenerService.requestRebind(component) }
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            disconnected.value = hasSystemAccess.value && !isListenerConnected.value
+            synchronized(this) {
+                if (request == attempt) disconnected.value = hasSystemAccess.value && !isListenerConnected.value
+            }
         }, 6_000)
     }
 
@@ -97,7 +108,7 @@ object NotificationCaptureStore {
     private val _config = MutableStateFlow(NotificationWhitelistConfig())
     val config: StateFlow<NotificationWhitelistConfig> = _config.asStateFlow()
 
-    private data class BodyPreview(val packageName: String, val title: String, val body: String)
+    private data class BodyPreview(val packageName: String, val title: String, val body: String, val conversationKey: String?)
 
     // The inbox stores masked evidence. The full notification is available while this process lives.
     private val previews = LinkedHashMap<String, BodyPreview>()
@@ -105,7 +116,7 @@ object NotificationCaptureStore {
     @Synchronized
     internal fun rememberPreview(entries: List<NotificationInboxEntry>, body: String, expectedGeneration: Long) {
         if (generation != expectedGeneration) return
-        entries.forEach { previews[it.id] = BodyPreview(it.packageName, it.notificationTitle, body) }
+        entries.forEach { previews[it.id] = BodyPreview(it.packageName, it.notificationTitle, body, it.conversationKey) }
         while (previews.size > 200) previews.remove(previews.keys.first())
     }
 
@@ -122,6 +133,24 @@ object NotificationCaptureStore {
     /**
      * 本地仅记录每个 App 最近出现过的清洗后对话框标题（不存正文），供「待加入监听的对话框」列表展示
      */
+    private val verified = MutableStateFlow<Map<String, List<FollowedConversation>>>(emptyMap())
+    val verifiedCandidates = verified.asStateFlow()
+
+    @Synchronized
+    fun observeConversation(context: Context, appId: String, rawTitle: String?, key: String?) {
+        val title = cleanConversationTitle(rawTitle)
+        if (title.isEmpty()) return
+        if (key == null) {
+            recordObservedDialogTitle(context, appId, title)
+            return
+        }
+        val entry = FollowedConversation(title, ConversationMatch.EXACT, key)
+        val previous = verified.value[appId].orEmpty()
+        verified.value = verified.value + (appId to (listOf(entry) + previous.filterNot {
+            it.conversationKey == key
+        }).take(MAX_OBSERVED_TITLES_PER_APP))
+    }
+
     private val _observedDialogTitles = MutableStateFlow<Map<String, List<String>>>(emptyMap())
     val observedDialogTitles: StateFlow<Map<String, List<String>>> = _observedDialogTitles.asStateFlow()
 
@@ -143,6 +172,7 @@ object NotificationCaptureStore {
         if (!granted && _hasSystemAccess.value) {
             _generation.value++
             _incompleteCards.value = emptyList()
+            verified.value = emptyMap()
             previews.clear()
         }
         _hasSystemAccess.value = granted
@@ -159,7 +189,7 @@ object NotificationCaptureStore {
                 inbox.clear()
             } else {
                 for (entry in inbox.pending()) {
-                    if (!snapshot.allowsNotification(entry.packageName, entry.notificationTitle)) {
+                    if (!snapshot.allowsNotification(entry.packageName, entry.notificationTitle, entry.conversationKey)) {
                         inbox.consume(entry.id)
                     }
                 }
@@ -182,14 +212,43 @@ object NotificationCaptureStore {
         get() = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})"
 
     @Synchronized
-    fun setListenerConnected(
-        connected: Boolean,
-        titleReader: ((Set<String>) -> List<String>)? = null
-    ) {
-        activeTitleReader = if (connected) titleReader else null
-        if (!connected && _isListenerConnected.value) _generation.value++
-        _isListenerConnected.value = connected
-        if (connected) disconnected.value = false
+    fun listenerConnected(owner: Any, titleReader: (Set<String>) -> List<String>) {
+        if (connectionOwner != null && connectionOwner !== owner) _generation.value++
+        connectionOwner = owner
+        activeTitleReader = titleReader
+        _isListenerConnected.value = true
+        attempt++
+        disconnected.value = false
+    }
+
+    @Synchronized
+    fun listenerDisconnected(context: Context, owner: Any) {
+        if (connectionOwner !== owner) return
+        connectionOwner = null
+        activeTitleReader = null
+        _generation.value++
+        _isListenerConnected.value = false
+        val app = context.applicationContext
+        if (!refreshSystemAccess(app)) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching { if (!hasSystemAccess.value) pruneInbox(app, false) }
+                    .onFailure { android.util.Log.w("GeoMindNotification", "Inbox cleanup failed: " + it.javaClass.simpleName) }
+            }
+            return
+        }
+        // 重连不依赖已经销毁的 Service 作用域，旧实例也不能断开新连接。
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val epoch = ++attempt
+        for (delay in listOf(1_000L, 5_000L, 17_000L)) {
+            handler.postDelayed({
+                synchronized(this) {
+                    if (epoch != attempt || connectionOwner != null || !refreshSystemAccess(app)) return@postDelayed
+                    val component = android.content.ComponentName(app, GeoMindNotificationListener::class.java)
+                    runCatching { android.service.notification.NotificationListenerService.requestRebind(component) }
+                    if (delay == 17_000L) disconnected.value = true
+                }
+            }, delay)
+        }
     }
 
     fun currentConversationTitles(app: FollowedChatApp): List<String> =
@@ -263,7 +322,9 @@ object NotificationCaptureStore {
                 masterListenEnabled = master,
                 enabledAppIds = migrateEnabledNotificationApps(apps, groupNames) +
                     apps.filter { it.startsWith("custom:") },
-                followedConversations = followed,
+                followedConversations = followed.mapValues { (app, entries) ->
+                    perAppConversations[app.appId] ?: entries
+                },
                 appConversations = perAppConversations,
                 customApps = customApps,
                 dynamicDefaultSmsPackage = defaultSmsPkg
@@ -279,9 +340,9 @@ object NotificationCaptureStore {
         if (updated == _config.value) return
         _generation.value++
         _config.value = updated
-        previews.entries.removeAll { (_, preview) -> !updated.allowsNotification(preview.packageName, preview.title) }
+        previews.entries.removeAll { (_, preview) -> !updated.allowsNotification(preview.packageName, preview.title, preview.conversationKey) }
         _incompleteCards.update { cards ->
-            cards.filter { updated.allowsNotification(it.packageName, it.notificationTitle) }
+            cards.filter { updated.allowsNotification(it.packageName, it.notificationTitle, it.conversationKey) }
         }
         val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         prefs.edit()
@@ -295,7 +356,7 @@ object NotificationCaptureStore {
                 FollowedChatApp.entries.forEach { app ->
                     val entries = updated.conversationsFor(app)
                     ConversationMatch.entries.forEach { match ->
-                        val names = entries.filter { it.match == match }.map { it.name }.toSet()
+                        val names = entries.filter { it.match == match && it.conversationKey == null }.map { it.name }.toSet()
                         editor.putStringSet("followed_${app.appId}_${match.name}", names)
                     }
                 }
@@ -360,6 +421,7 @@ object NotificationCaptureStore {
         _generation.value++
         clearMetrics()
         _incompleteCards.value = emptyList()
+        verified.value = emptyMap()
         _observedDialogTitles.value = emptyMap()
         previews.clear()
     }
@@ -405,6 +467,7 @@ object NotificationCaptureStore {
                     JSONObject().apply {
                         put("name", entry.name)
                         put("match", entry.match.name)
+                        entry.conversationKey?.let { put("conversationKey", it) }
                     }
                 )
             }
@@ -428,7 +491,8 @@ object NotificationCaptureStore {
                         val name = obj.optString("name").trim()
                         val match = runCatching { ConversationMatch.valueOf(obj.optString("match")) }
                             .getOrDefault(ConversationMatch.EXACT)
-                        if (name.isNotEmpty()) set.add(FollowedConversation(name, match))
+                        val key = obj.optString("conversationKey").takeIf { it.isNotBlank() }
+                        if (name.isNotEmpty()) set.add(FollowedConversation(name, match, key))
                     }
                     put(appId, set)
                 }

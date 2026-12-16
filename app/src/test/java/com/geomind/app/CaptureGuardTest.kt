@@ -17,6 +17,38 @@ class CaptureGuardTest {
     private val allowed = config.withAppConversations("qq", setOf(FollowedConversation("班会群", ConversationMatch.EXACT)))
     private val ticket = CaptureTicket(1L, qq, "班会群")
 
+    @Test fun platformEvidenceMustAgreeAndHaveAUserAndParentChannel() {
+        fun tryKey(
+            owner: String = qq, serial: Long = 0, sameUser: Boolean = true, ranked: Boolean = true,
+            declaration: String? = "one", shortcut: String? = "one", channel: String? = "one", parent: Boolean = true
+        ) = verifiedConversationKey(qq, owner, serial, sameUser, ranked, declaration, shortcut, channel, parent)
+
+        assertEquals(64, requireNotNull(tryKey()).length)
+        assertNotEquals(tryKey(), tryKey(serial = 1))
+        assertNull(tryKey(owner = "example.owner"))
+        assertNull(tryKey(serial = -1))
+        assertNull(tryKey(sameUser = false))
+        assertNull(tryKey(ranked = false))
+        assertNull(tryKey(declaration = null))
+        assertNull(tryKey(shortcut = "two"))
+        assertNull(tryKey(channel = null))
+        assertNull(tryKey(parent = false))
+    }
+
+    @Test fun pinnedChatRejectsSameNameAndMissingIdentityEvenWithOverlappingKeyword() {
+        val pinned = config.withAppConversations("qq", setOf(
+            FollowedConversation("班会群", ConversationMatch.EXACT, "first"),
+            FollowedConversation("班会", ConversationMatch.KEYWORD)))
+        val guard = CaptureGuard()
+        var reads = 0
+        fun read(key: String?) = guard.read(CaptureMetadata(qq, false), "班会群", pinned, {}, key) { ++reads }
+        assertNull(read(null))
+        assertNull(read("second"))
+        assertEquals(1, read("first"))
+        assertFalse(CaptureTicket(1, qq, "班会群", "second").valid(1, true, pinned, true))
+        assertTrue(pinned.allowsNotification(qq, "另一班会群"))
+    }
+
     @Test fun unauthorizedAndSummaryNeverReadOrDispatch() {
         val guard = CaptureGuard()
         guard.diagnostics(true)

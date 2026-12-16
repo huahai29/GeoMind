@@ -45,9 +45,20 @@ internal object ChangeIntent {
         .replace("毕业合影", "毕业照").replace(Regex("[\\s，,。]+"), "")
 
     fun reconcile(item: ParsedProposalItem, tasks: List<TaskEntity>): ParsedProposalItem {
-        if (item.action != ProposalAction.CREATE || item.patch.title == null) return item
+        if ((item.action != ProposalAction.CREATE && !item.canChooseDeadline) || item.patch.title == null) return item
         val patch = item.patch
         val name = topic(item.patch.title)
+        val cancelled = tasks.filter {
+            it.isCompleted && it.cancelledAtMillis != null && topic(it.title) == name &&
+                (patch.deadlineMillis == null || it.deadlineMillis == null || patch.deadlineMillis == it.deadlineMillis)
+        }.maxByOrNull { it.cancelledAtMillis!! }
+        if (cancelled != null) {
+            val older = item.sourceTimestampMillis?.let { it <= cancelled.sourceTimestampMillis } == true
+            return item.copy(action = if (older) ProposalAction.STALE_SOURCE else ProposalAction.NEEDS_REVIEW,
+                targetTask = null, patch = TaskPatch(), pendingAction = null, candidates = emptyList(),
+                timeUncertain = false, changeSummary = "此场次已取消。若要恢复，请在已完成清单中操作")
+        }
+        if (item.action != ProposalAction.CREATE) return item
         val sameTopic = tasks.filter { !it.isCompleted && topic(it.title) == name }
         // 优先匹配确切场次。改期且换地点后，旧截图可能与新安排没有一个相同字段。
         val candidates = sameTopic.filter {

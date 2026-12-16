@@ -13,7 +13,7 @@ enum class FollowedChatApp(val appId: String, val label: String, val packages: S
 
 enum class ConversationMatch { EXACT, KEYWORD }
 
-data class FollowedConversation(val name: String, val match: ConversationMatch)
+data class FollowedConversation(val name: String, val match: ConversationMatch, val conversationKey: String? = null)
 
 data class CustomMonitoredApp(
     val packageName: String,
