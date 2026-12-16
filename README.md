@@ -31,6 +31,7 @@
   - Room 本地持久化（`tasks`、`task_revisions`、`places`、`capture_logs`），支持手动增删改查、滚轮自选提醒时间（默认不擅自设闹钟）；
   - **投递前 DB 二次校验（`ReminderDeliveryGuard`）**：响铃前强制核对 Room 中当前 `version / remindAtMillis / alarmRequestCode / isCompleted`，通知正文直接读取最新教室；
   - **只改教室保时间按新版本重挂** + **开机 / 时间变更 / 精确闹钟权限恢复统一重排（`ReminderRescheduleReceiver`）** + 全屏闹钟提醒页（`AlarmAlertActivity`）。
+  - 定时提醒的铃声和震动由 Android 的「知途 · 强力定时闹钟」通知渠道负责；全屏页只显示关闭、小睡、完成。通知关闭不会绕过渠道另行播放。系统是否发声、循环多久或展示全屏，受渠道设置、闹钟音量、勿扰及厂商系统限制；打开通知栏或撤回通知可停止系统循环。诊断显示“已提交系统”，不等于实测响铃。
 - **Phase 2A · 全请求统一脱敏 DeepSeek L2 与分层路由**：
   - `PrivacyMasker` 对新消息及初筛候选事项全字段统一替换手机号/取件码/长编号，并以临时编号 `T1..Tn` 替代真实数据库 ID；单测直接拦截实际序列化后的 HTTP 请求体断言 **0 隐私泄露**；
   - `DeepSeekL2Parser` + `HybridTaskParseRouter`：单句标准新取件码/账单 0ms 走本地 L1，口语/多事项/变更走脱敏 L2，断网或异常自动降级 L1；支持 `detail_replace` 局部替换旧取件码并保留柜号、消息时间未知兜底与 `STALE_SOURCE` 单调时间保护；
