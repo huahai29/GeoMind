@@ -167,4 +167,21 @@ internal class ConfirmProposalUseCase(
             NotificationCaptureStore.config.value.allowsProposal(proposal) &&
             inbox.containsPending(proposal.operationId)
 
+
+    suspend fun dismiss(proposal: ParsedProposalItem) {
+        db.withTransaction {
+            if (proposal.sourceType == SourceType.NOTIFICATION) {
+                if (!canDecideNotification(proposal)) return@withTransaction
+                inbox.consume(proposal.operationId)
+            }
+            if (proposal.importSessionId != null) shareImports.consume(proposal.operationId)
+            logDao.insert(CaptureLogEntity(
+                sourcePkg = proposal.notificationPackage ?: proposal.sourceType.name,
+                maskedSnippet = "",
+                routeLayer = proposal.routeLayer,
+                userAction = UserFeedbackAction.IGNORED
+            ))
+            logDao.prune(System.currentTimeMillis() - NotificationInbox.RETENTION_MS)
+        }
+    }
 }

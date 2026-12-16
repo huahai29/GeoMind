@@ -11,26 +11,15 @@ import com.geomind.app.service.NotificationCloudSettings
 import com.geomind.app.service.NotificationSourceMetrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-data class PrivacyToggleState(
-    val masterListenEnabled: Boolean = true,
-    val allowSmsDelivery: Boolean = true,
-    val allowStudyApps: Boolean = true,
-    val allowQqGroup: Boolean = true,
-    val allowWeChatPrivate: Boolean = false
-)
-
 @dagger.hilt.android.lifecycle.HiltViewModel
 internal class PrivacyViewModel @javax.inject.Inject constructor(private val session: ActivitySession) : AndroidViewModel(session.application) {
-    private val db = session.db
     private val repository = session.repository
     private val locks = session.locks
     private val taskWrites = session.taskWrites
@@ -39,12 +28,9 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(private val ses
     private val _selectedTaskIds = session._selectedTaskIds
     private val _selectedDestinationId = session._selectedDestinationId
     private val _pendingProposals = session._pendingProposals
-    private val logDao = db.captureLogDao()
-    val captureLogs: StateFlow<List<CaptureLogEntity>> = logDao.observeLogs()
+    val captureLogs: StateFlow<List<CaptureLogEntity>> = repository.observeLogs()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _privacyState = MutableStateFlow(PrivacyToggleState())
-    val privacyState: StateFlow<PrivacyToggleState> = _privacyState.asStateFlow()
 
     // Phase 3B：持久化精细化 App 白名单、残缺通知引导卡、按机型×来源捕获统计
     val whitelistConfig: StateFlow<NotificationWhitelistConfig> = NotificationCaptureStore.config
@@ -98,9 +84,6 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(private val ses
         }
     }
 
-    fun updatePrivacy(transform: (PrivacyToggleState) -> PrivacyToggleState) {
-        _privacyState.value = transform(_privacyState.value)
-    }
 
     fun updateWhitelistConfig(transform: (NotificationWhitelistConfig) -> NotificationWhitelistConfig) {
         NotificationCaptureStore.updateConfig(getApplication(), transform)
@@ -117,12 +100,12 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(private val ses
         NotificationCaptureStore.dismissIncompleteCard(id)
     }
 
-    val reminderTraces = db.reminderTraceDao().observe()
+    val reminderTraces = repository.observeTraces()
 
     fun clearReminderTraces() = com.geomind.app.service.AlarmJournal.clear(getApplication())
 
     fun clearAudit() {
-        viewModelScope.launch { taskWrites.withLock { logDao.clearAll() } }
+        viewModelScope.launch { taskWrites.withLock { repository.clearLogs() } }
     }
 
     fun clearNotificationMetrics() {
@@ -134,14 +117,14 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(private val ses
         ocrImports.cancel()
         viewModelScope.launch {
             locks.exclusively {
-                    repository.clearData { NotificationCaptureStore.clearLocalSettings(getApplication()) }
-                    _pendingProposals.value = emptyList()
-                    _selectedTaskIds.value = emptySet()
-                    _selectedDestinationId.value = null
-                    session.reconcileTaskReminders()
-                    clearReminderTraces()
-                    withContext(Dispatchers.IO) { NotificationCloudSettings.disable(getApplication()) }
-                    _toastMessage.value = "已清空本机事项、地点、待核对提议、历史记录与诊断日志"
+                repository.clearData { NotificationCaptureStore.clearLocalSettings(getApplication()) }
+                _pendingProposals.value = emptyList()
+                _selectedTaskIds.value = emptySet()
+                _selectedDestinationId.value = null
+                session.reconcileTaskReminders()
+                clearReminderTraces()
+                withContext(Dispatchers.IO) { NotificationCloudSettings.disable(getApplication()) }
+                _toastMessage.value = "已清空本机事项、地点、待核对提议、历史记录与诊断日志"
             }
         }
     }

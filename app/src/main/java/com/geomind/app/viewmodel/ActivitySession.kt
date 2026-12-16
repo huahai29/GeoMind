@@ -37,10 +37,12 @@ internal class ActivitySession @Inject constructor(
         lifecycle.addOnClearedListener { scope.cancel() }
     }
 
-    val db = application.database
+    private val db = application.database
     val masker = PrivacyMasker()
     val localParser = LocalTaskParser(masker)
     val repository = TaskRepository(db)
+    val drafts = com.geomind.app.data.DraftRepository(db)
+    val confirmProposal = com.geomind.app.domain.ConfirmProposalUseCase(db, repository, localParser)
     val tasks: StateFlow<List<TaskEntity>> = repository.observeTasks()
         .stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
 

@@ -32,7 +32,7 @@ import org.json.JSONArray
 
 @dagger.hilt.android.lifecycle.HiltViewModel
 internal class ImportViewModel @javax.inject.Inject constructor(private val session: ActivitySession) : AndroidViewModel(session.application) {
-    private val db = session.db
+    private val drafts = session.drafts
     private val repository = session.repository
     private val localParser = session.localParser
     private val taskWrites = session.taskWrites
@@ -40,8 +40,6 @@ internal class ImportViewModel @javax.inject.Inject constructor(private val sess
     private val ocrImports = session.ocrImports
     private val _toastMessage = session._toastMessage
     private val _pendingProposals = session._pendingProposals
-    private val inbox = db.notificationInboxDao()
-    private val shareImports = db.shareImportDao()
     private var shareProcessingAllowed = false
 
     private val parseImport = ParseImportUseCase(getApplication(), localParser)
@@ -63,25 +61,25 @@ internal class ImportViewModel @javax.inject.Inject constructor(private val sess
     private fun observeNotificationInbox() {
         viewModelScope.launch {
             val store = NotificationCaptureStore
-            combine(inbox.observePending(), store.hasSystemAccess, store.config) { _, _, _ -> Unit }.collect {
+            combine(drafts.observeNotifications(), store.hasSystemAccess, store.config) { _, _, _ -> Unit }.collect {
                 taskWrites.withLock {
                     val previous = _pendingProposals.value
                     val existing = previous.associateBy { it.operationId }
                     val cutoff = System.currentTimeMillis() - NotificationInbox.RETENTION_MS
-                    val persisted = if (!store.hasSystemAccess.value) emptyList() else inbox.pending()
+                    val persisted = if (!store.hasSystemAccess.value) emptyList() else drafts.notifications()
                         .asSequence()
                         .filter { it.receivedAt >= cutoff && store.config.value.allowsNotification(it.packageName, it.notificationTitle) }
                         .sortedWith(compareBy({ it.receivedAt }, { it.id }))
                         .toList()
                         .mapNotNull { entry ->
                             existing[entry.id] ?: try {
-                                NotificationInbox.restore(db, entry)
+                                drafts.restore(entry)
                                     ?.copy(notificationBody = store.previewBody(entry.id))
                             } catch (e: org.json.JSONException) {
-                                inbox.consume(entry.id)
+                                drafts.consumeNotification(entry.id)
                                 null
                             } catch (e: IllegalArgumentException) {
-                                inbox.consume(entry.id)
+                                drafts.consumeNotification(entry.id)
                                 null
                             }
                         }
@@ -105,20 +103,20 @@ internal class ImportViewModel @javax.inject.Inject constructor(private val sess
 
     private fun observeShareDrafts() {
         viewModelScope.launch {
-            shareImports.observeDrafts().collect {
+            drafts.observeDrafts().collect {
                 taskWrites.withLock {
-                    val entries = shareImports.drafts()
+                    val entries = drafts.drafts()
                     val previous = _pendingProposals.value
                     val ids = entries.mapTo(hashSetOf()) { it.id }
                     val existing = previous.mapTo(hashSetOf()) { it.operationId }
                     val fresh = entries.filter { it.id !in existing }.mapNotNull { entry ->
                         try {
-                            ShareImports.restore(db, entry)
+                            drafts.restore(entry)
                         } catch (e: org.json.JSONException) {
-                            shareImports.consume(entry.id)
+                            drafts.consume(entry.id)
                             null
                         } catch (e: IllegalArgumentException) {
-                            shareImports.consume(entry.id)
+                            drafts.consume(entry.id)
                             null
                         }
                     }
@@ -140,7 +138,7 @@ internal class ImportViewModel @javax.inject.Inject constructor(private val sess
         val encodedUris = if (items.isEmpty()) null else JSONArray(items.map(Uri::toString)).toString()
         viewModelScope.launch {
             try {
-                shareImports.insert(ShareImportSession(id, source, text, encodedUris, System.currentTimeMillis()))
+                drafts.insert(ShareImportSession(id, source, text, encodedUris, System.currentTimeMillis()))
                 if (authorized) imports.withLock { drainShareImports() }
             } catch (e: CancellationException) {
                 throw e
@@ -169,9 +167,9 @@ internal class ImportViewModel @javax.inject.Inject constructor(private val sess
 
     private suspend fun drainShareImports() {
         while (shareProcessingAllowed) {
-            val share = shareImports.next() ?: return
+            val share = drafts.next() ?: return
             if (!shareProcessingAllowed) return
-            val deliver: suspend (List<ParsedProposalItem>) -> Unit = { ShareImports.finish(db, share.id, it) }
+            val deliver: suspend (List<ParsedProposalItem>) -> Unit = { drafts.finish(share.id, it) }
             if (ShareImports.isExpired(share)) {
                 deliver(emptyList())
                 _toastMessage.value = "分享已过期，请重新分享"

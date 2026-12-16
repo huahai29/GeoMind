@@ -2,26 +2,19 @@ package com.geomind.app.viewmodel
 
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.room.withTransaction
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
-import com.geomind.app.data.entity.TaskWriteReceipt
-import com.geomind.app.engine.TaskUpdateEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 
 @dagger.hilt.android.lifecycle.HiltViewModel
 internal class PlaceViewModel @javax.inject.Inject constructor(private val session: ActivitySession) : AndroidViewModel(session.application) {
-    private val db = session.db
     private val repository = session.repository
     private val taskWrites = session.taskWrites
     private val _toastMessage = session._toastMessage
     private val _selectedTaskIds = session._selectedTaskIds
     private val _selectedDestinationId = session._selectedDestinationId
-    private val taskDao = db.taskDao()
-    private val placeDao = db.placeDao()
-    private val receiptDao = db.taskWriteReceiptDao()
     /**
      * Phase 3A：在高德底图选点建档，并立即绑定待办（解决「新地点待选点」并触发路线重算）
      */
@@ -47,43 +40,11 @@ internal class PlaceViewModel @javax.inject.Inject constructor(private val sessi
             taskWrites.withLock {
                 try {
                     var conflict: TaskEntity? = null
-                    val saved = db.withTransaction {
-                        if (receiptDao.get(operationId) != null) return@withTransaction null
-                        val current = if (targetTask != null) {
-                            val task = taskDao.getById(targetTask.id)
-                            if (task == null || task.isCompleted) return@withTransaction null
-                            if (task != targetTask) {
-                                conflict = task
-                                return@withTransaction null
-                            }
-                            task
-                        } else null
-                        val place = PlaceEntity(
-                            name = trimmed,
-                            aliases = trimmed,
-                            latitude = latitude,
-                            longitude = longitude,
-                            radiusMeters = 100f,
-                            closeHour = closeHour,
-                            isCommonDestination = isCommonDestination
-                        )
-                        val savedPlace = place.copy(id = placeDao.insert(place))
-                        val updated = if (current == null) {
-                            receiptDao.insert(TaskWriteReceipt(operationId, null, null))
-                            null
-                        } else {
-                            val update = TaskUpdateEngine.applyManualEdit(
-                                old = current,
-                                explicitPlaceId = savedPlace.id,
-                                knownPlaces = listOf(savedPlace),
-                                nowMillis = System.currentTimeMillis()
-                            )
-                            repository.writeTaskRevision(current, update, "地图选点：$trimmed", "手动修改", operationId)
-                            update
-                        }
-                        savedPlace.id to updated
-                    }
-                    if (receiptDao.get(operationId) == null) {
+                    val saved = repository.bindPlace(
+                        targetTask, trimmed, latitude, longitude, closeHour,
+                        isCommonDestination, operationId
+                    ) { conflict = it }
+                    if (!repository.hasReceipt(operationId)) {
                         conflict?.let(onConflict)
                         _toastMessage.value = if (conflict == null) "目标事项已删除或完成"
                             else "事项已更新，已保留选点，请核对后再次保存"
@@ -114,28 +75,7 @@ internal class PlaceViewModel @javax.inject.Inject constructor(private val sessi
         viewModelScope.launch {
             taskWrites.withLock {
                 try {
-                    val unboundIds = db.withTransaction {
-                        val boundTasks = taskDao.getTasksAtPlace(place.id)
-                        val now = System.currentTimeMillis()
-                        for (task in boundTasks) {
-                            val change = TaskUpdateEngine.applyManualEdit(
-                                old = task,
-                                newPlaceKeyword = null,
-                                knownPlaces = emptyList(),
-                                nowMillis = now
-                            )
-                            val unbound = change.copy(
-                                updatedTask = change.updatedTask.copy(
-                                    detail = task.detail,
-                                    placeKeyword = task.placeKeyword?.takeIf { it.isNotBlank() } ?: place.name
-                                ),
-                                changeSummary = "删除地点，解除地点绑定"
-                            )
-                            repository.writeTaskRevision(task, unbound, unbound.changeSummary, "管理地点")
-                        }
-                        placeDao.delete(place)
-                        boundTasks.map { it.id }.toSet()
-                    }
+                    val unboundIds = repository.deletePlace(place)
                     if (_selectedDestinationId.value == place.id) _selectedDestinationId.value = null
                     _selectedTaskIds.value -= unboundIds
                     session.refreshRequests.trySend(Unit)
@@ -153,7 +93,7 @@ internal class PlaceViewModel @javax.inject.Inject constructor(private val sessi
     fun updateSavedPlaceCoordinates(place: PlaceEntity, latitude: Double, longitude: Double) {
         if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return
         viewModelScope.launch {
-            if (placeDao.updateCoordinates(place.id, latitude, longitude) == 0) {
+            if (repository.correctPlace(place.id, latitude, longitude) == 0) {
                 _toastMessage.value = "此地点已删除"
                 return@launch
             }

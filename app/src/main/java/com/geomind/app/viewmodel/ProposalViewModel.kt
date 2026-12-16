@@ -2,18 +2,12 @@ package com.geomind.app.viewmodel
 
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.room.withTransaction
-import com.geomind.app.data.entity.CaptureLogEntity
-import com.geomind.app.data.entity.SourceType
 import com.geomind.app.data.entity.TaskEntity
-import com.geomind.app.data.entity.UserFeedbackAction
-import com.geomind.app.domain.ConfirmProposalUseCase
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.canChooseDeadline
 import com.geomind.app.engine.canCreateDelivery
 import com.geomind.app.engine.withReviewedDeadline
-import com.geomind.app.service.NotificationInbox
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,17 +17,12 @@ import kotlinx.coroutines.sync.withLock
 
 @dagger.hilt.android.lifecycle.HiltViewModel
 internal class ProposalViewModel @javax.inject.Inject constructor(private val session: ActivitySession) : AndroidViewModel(session.application) {
-    private val db = session.db
-    private val repository = session.repository
     private val localParser = session.localParser
     private val taskWrites = session.taskWrites
     private val places = session.places
     private val _toastMessage = session._toastMessage
     private val _pendingProposals = session._pendingProposals
-    private val logDao = db.captureLogDao()
-    private val inbox = db.notificationInboxDao()
-    private val shareImports = db.shareImportDao()
-    private val confirm = ConfirmProposalUseCase(db, repository, localParser)
+    private val confirm = session.confirmProposal
     val pendingProposals: StateFlow<List<ParsedProposalItem>> = _pendingProposals.asStateFlow()
     private val _isConfirming = MutableStateFlow(false)
     val isConfirming = _isConfirming.asStateFlow()
@@ -105,20 +94,7 @@ internal class ProposalViewModel @javax.inject.Inject constructor(private val se
         viewModelScope.launch {
             taskWrites.withLock {
                 if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== proposal) return@withLock
-                db.withTransaction {
-                    if (proposal.sourceType == SourceType.NOTIFICATION) {
-                        if (!confirm.canDecideNotification(proposal)) return@withTransaction
-                        inbox.consume(proposal.operationId)
-                    }
-                    if (proposal.importSessionId != null) shareImports.consume(proposal.operationId)
-                    logDao.insert(CaptureLogEntity(
-                        sourcePkg = proposal.notificationPackage ?: proposal.sourceType.name,
-                        maskedSnippet = "",
-                        routeLayer = proposal.routeLayer,
-                        userAction = UserFeedbackAction.IGNORED
-                    ))
-                    logDao.prune(System.currentTimeMillis() - NotificationInbox.RETENTION_MS)
-                }
+                confirm.dismiss(proposal)
                 _pendingProposals.value = _pendingProposals.value.filterNot { it === proposal }
             }
         }
