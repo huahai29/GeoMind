@@ -84,6 +84,14 @@ class AlarmPolicyTest {
         assertFalse(listOf(restored, restored.event("操作", "撤销").copy(id = 4)).missingBroadcast(101))
     }
 
+    @Test fun ordinaryAlarmDoesNotReportFailureAtItsEarliestTrigger() {
+        val event = ReminderTrace.from(task.alarmPayload(), "调度", AlarmMode.ORDINARY.label)
+        assertFalse(listOf(event).missingBroadcast(101))
+        assertFalse(listOf(event).missingBroadcast(100 + 5 * 60_000L))
+        assertTrue(listOf(event).missingBroadcast(101 + 60 * 60_000L))
+        assertNull(listOf(event, event.event("广播", "迟发")).broadcastCheckAt())
+    }
+
     @Test fun backgroundInstructionsCoverBrandsAndStockAndroid() {
         val groups = listOf(listOf("vivo", "iQOO"), listOf("Xiaomi", "redmi"), listOf("OPPO", "OnePlus", "realme"),
             listOf("HUAWEI", "HONOR"), listOf("Samsung"), listOf("Google", "unknown"))

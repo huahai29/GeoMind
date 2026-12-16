@@ -19,6 +19,7 @@ import com.geomind.app.engine.MonitoredAppCatalog
 import com.geomind.app.ui.theme.BrandBlue
 import kotlinx.coroutines.delay
 import com.geomind.app.service.missingBroadcast
+import com.geomind.app.service.broadcastCheckAt
 import com.geomind.app.ui.theme.BrandAmber
 import com.geomind.app.ui.theme.BrandGreen
 import com.geomind.app.ui.theme.BrandGreenSoft
@@ -107,12 +108,12 @@ internal fun ReminderRecords(
         if (events.isEmpty()) Text("暂无提醒记录")
         val groups = remember(events) { events.groupBy { it.instance } }
         // 页面停留期间也要在下一次到点后刷新；不用定时轮询 Room。
-        val now by produceState(System.currentTimeMillis(), groups) {
-            value = System.currentTimeMillis()
-            for (planned in groups.values.map { it.first().planned }.distinct().sorted()) {
-                val wait = planned - System.currentTimeMillis()
+        var now by remember(groups) { mutableLongStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(groups) {
+            for (checkAt in groups.values.mapNotNull { it.broadcastCheckAt() }.distinct().sorted()) {
+                val wait = checkAt - System.currentTimeMillis()
                 if (wait >= 0) delay(wait + 1_000)
-                value = System.currentTimeMillis()
+                now = System.currentTimeMillis()
             }
         }
         for (rows in groups.values) {
