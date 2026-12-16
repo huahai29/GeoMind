@@ -1,6 +1,8 @@
 package com.geomind.app.service
 
+import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import android.provider.Telephony
@@ -149,7 +151,15 @@ object NotificationCaptureStore {
 
     @Synchronized
     fun refreshSystemAccess(context: Context): Boolean {
-        val granted = context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+        val granted = runCatching {
+            if (Build.VERSION.SDK_INT >= 27) {
+                val component = ComponentName(context, GeoMindNotificationListener::class.java)
+                context.getSystemService(NotificationManager::class.java)
+                    ?.isNotificationListenerAccessGranted(component) == true
+            } else {
+                context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+            }
+        }.getOrDefault(false)
         if (!granted && _hasSystemAccess.value) {
             invalidateCaptures()
             _incompleteCards.value = emptyList()

@@ -120,6 +120,8 @@ class GeoMindNotificationListener : NotificationListenerService() {
                 val config = store.config.value
                 if (store.isClearing || !store.isListenerConnected.value || !store.hasSystemAccess.value ||
                     generation != store.generation || !config.isPackageAllowed(pkg)) return
+                // The OS may have revoked access before our disconnection callback is delivered.
+                if (!store.refreshSystemAccess(applicationContext)) return
                 val key = verifiedConversationKey(sbn, rankings, getSystemService(UserManager::class.java))
                 AndroidCaptureReader.read(notification, pkg, sbn.postTime, config, store.guard, key) { raw ->
                     if (key != null && raw != null) config.findAppByPackage(pkg)?.let {
@@ -210,7 +212,8 @@ class GeoMindNotificationListener : NotificationListenerService() {
                     onSend = {
                         if (connection == null || !NotificationCloudSettings.publishIfCurrent(connection) {
                             synchronized(NotificationCaptureStore) {
-                                val authorized = NotificationCaptureStore.canContinueParsing(ticket)
+                                val authorized = NotificationCaptureStore.refreshSystemAccess(applicationContext) &&
+                                    NotificationCaptureStore.canContinueParsing(ticket)
                                 if (!authorized) throw java.io.IOException("会话授权已撤销")
                                 NotificationCaptureStore.guard.observeSend(authorized)
                             }
