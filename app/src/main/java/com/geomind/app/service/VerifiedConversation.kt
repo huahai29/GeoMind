@@ -27,7 +27,7 @@ internal fun verifiedConversationKey(
 internal fun verifiedConversationKey(
     sbn: StatusBarNotification, rankings: NotificationListenerService.RankingMap?, users: UserManager?
 ): String? {
-    if (Build.VERSION.SDK_INT < 30 || sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
     val ranking = NotificationListenerService.Ranking()
     if (rankings?.getRanking(sbn.key, ranking) != true || !ranking.isConversation) return null
     val shortcut = ranking.conversationShortcutInfo ?: return null
