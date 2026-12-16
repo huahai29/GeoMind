@@ -36,6 +36,33 @@ import java.util.UUID
 @RunWith(AndroidJUnit4::class)
 class TaskRevisionTransactionTest {
     @Test
+    fun confirmationReplayAndStaleEditsPreserveCommittedTask() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, GeoMindDatabase::class.java).build()
+        try {
+            val tasks = com.geomind.app.data.TaskRepository(db)
+            val confirm = com.geomind.app.domain.ConfirmProposalUseCase(
+                db, tasks, com.geomind.app.engine.LocalTaskParser()
+            )
+            val proposal = ParsedProposalItem(
+                action = ProposalAction.CREATE, patch = TaskPatch(title = "图书馆还书"),
+                evidenceQuote = "图书馆还书", sourceApp = "测试", sourceTimestampMillis = null
+            )
+            val first = requireNotNull(confirm(proposal, null, false, null).newTask)
+            assertNull(confirm(proposal, null, false, null).newTask)
+            assertTrue(tasks.hasReceipt(proposal.operationId))
+            assertEquals(first.id, tasks.activeTasks().single().id)
+            val saved = requireNotNull(tasks.findTask(first.id))
+            val changed = requireNotNull(tasks.toggle(saved))
+            assertNull(tasks.toggle(saved))
+            assertNull(tasks.delete(saved))
+            assertEquals(changed.updatedTask, tasks.findTask(first.id))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun reminderJournalKeepsThirtyCompleteInstances() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, GeoMindDatabase::class.java).build()

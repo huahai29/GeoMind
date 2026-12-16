@@ -19,6 +19,7 @@ navigation = "2.8.3"
 room = "2.6.1"
 
 [libraries]
+compose-tests = { module = "androidx.compose.ui:ui-test-junit4" }
 hilt-runtime = { module = "com.google.dagger:hilt-android", version.ref = "hilt" }
 hilt-compiler = { module = "com.google.dagger:hilt-compiler", version.ref = "hilt" }
 navigation-compose = { module = "androidx.navigation:navigation-compose", version.ref = "navigation" }
