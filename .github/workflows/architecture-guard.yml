@@ -1,0 +1,45 @@
+name: Architecture Guardrails
+run-name: "GeoMind · Architecture Guard · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.number) || github.ref_name }}"
+
+on:
+  pull_request:
+    branches: [ "develop", "main", "refactor/**" ]
+  push:
+    branches: [ "develop", "main", "refactor/**" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  architecture-guard:
+    name: Check Layer Boundaries & File Growth
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run architecture checker unit tests
+        run: node --test .github/scripts/check-architecture.test.mjs
+
+      - name: Run architecture guardrails check
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ -n "$PR_BASE_SHA" ]; then
+            BASE_REF="$PR_BASE_SHA"
+          elif [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            BASE_REF="$PUSH_BEFORE_SHA"
+          else
+            BASE_REF="HEAD~1"
+          fi
+          node .github/scripts/check-architecture.mjs --base "$BASE_REF"
