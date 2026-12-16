@@ -8,9 +8,9 @@
 
 | 路径 | 地址与凭据 | 模型与核验依据 |
 | --- | --- | --- |
-| Android 团队中转 | [构建配置](../app/build.gradle.kts)中的 `NOTIFICATION_RELAY_URL` 指向阿里云函数计算。客户端请求临时令牌 | 客户端默认请求 `deepseek-chat`。实际转发模型、额度和日志策略须核对部署版本，仓库没有这套服务的部署源码 |
+| Android 团队中转 | [构建配置](../app/build.gradle.kts)中的 `NOTIFICATION_RELAY_URL` 指向阿里云函数计算。客户端请求临时令牌 | 客户端默认请求 DeepSeek Flash（`deepseek-flash`）。团队提供的阿里云控制台函数代码在转发时指定同一模型。实际执行版本以部署记录为准 |
 | 仓库中的 Cloudflare 实现 | [Worker](./notification-relay/worker.mjs) 与 [Wrangler 配置](./notification-relay/wrangler.jsonc)，支持短期令牌及可选的兼容令牌 | Worker 组装上游请求时指定 `deepseek-flash`。本地测试覆盖此实现 |
-| JVM 专项评测 | [评测脚本](../app/src/test/java/com/geomind/app/Phase2ALiveEvaluationTest.kt)读取本机 `secrets.properties`，直接调用模型 | `DEEPSEEK_MODEL` 默认值为 `deepseek-chat`。需显式启用并提供个人评测凭据 |
+| JVM 专项评测 | [评测脚本](../app/src/test/java/com/geomind/app/Phase2ALiveEvaluationTest.kt)读取本机 `secrets.properties`，直接调用模型 | `DEEPSEEK_MODEL` 默认值为 `deepseek-flash`，可显式覆盖。需显式启用并提供个人评测凭据 |
 
 团队中转不可用时，应用回到本地结果。应用不会自动切到另一家服务。已有自定义代理配置的用户可以在「代理诊断与管理」中更新配置或恢复团队中转。
 

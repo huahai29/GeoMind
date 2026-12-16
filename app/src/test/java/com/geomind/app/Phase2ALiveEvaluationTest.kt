@@ -263,10 +263,10 @@ class Phase2ALiveEvaluationTest {
             File("secrets.properties"),
             File("../secrets.properties")
         )
-        val file = candidates.firstOrNull { it.exists() } ?: return "" to "deepseek-chat"
+        val file = candidates.firstOrNull { it.exists() } ?: return "" to DeepSeekConfig.DEFAULT_MODEL
         val props = Properties().apply { file.inputStream().use { load(it) } }
         val key = (props.getProperty("DEEPSEEK_API_KEY") ?: "").trim()
-        val model = (props.getProperty("DEEPSEEK_MODEL") ?: "deepseek-chat").trim().ifEmpty { "deepseek-chat" }
+        val model = props.getProperty("DEEPSEEK_MODEL").orEmpty().trim().ifEmpty { DeepSeekConfig.DEFAULT_MODEL }
         return key to model
     }
 }

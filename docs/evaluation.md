@@ -12,6 +12,8 @@
 
 ### 早期 Phase 2A 记录
 
+当前默认模型为 DeepSeek Flash（`deepseek-flash`）。本节保留 `deepseek-chat` 的历史结果，Flash 复测结果待记录。
+
 以下数字沿用首轮记录，统计口径按[现有评测脚本](../app/src/test/java/com/geomind/app/Phase2ALiveEvaluationTest.kt)解释。后续代码已变化，复测时应另起记录。
 
 | 指标 | 首轮记录 | 计数规则与限制 |
@@ -56,7 +58,7 @@ node --test cloud/notification-relay/worker.test.mjs
 
 ### 可选的真实模型调用
 
-在本机 `secrets.properties` 中配置 `DEEPSEEK_API_KEY` 和 `DEEPSEEK_MODEL`。此命令直连模型并消耗额度。缺少密钥或开关时，JUnit 会跳过该用例。
+在本机 `secrets.properties` 中配置 `DEEPSEEK_API_KEY`。`DEEPSEEK_MODEL` 省略或留空时默认使用 `deepseek-flash`。已有配置中的非空值优先，复测前请核对，运行后以报告中的模型名为准。此命令直连模型并消耗额度。缺少密钥或开关时，JUnit 会跳过该用例。
 
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest --tests "com.geomind.app.Phase2ALiveEvaluationTest" "-DrunLiveDeepSeekEval=true" --rerun-tasks
