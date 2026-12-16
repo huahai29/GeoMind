@@ -1,0 +1,25 @@
+package com.geomind.app.engine
+
+
+
+internal val DELIVERY_HINT = Regex("""取件码|菜鸟|丰巢|驿站|快递|包裹|滞留|换柜""")
+internal val PARCEL_MOVE = Regex("""转放(?:至|到)?|改放(?:至|到)?|转至|转存(?:至|到)?|换柜(?:至|到)?|转柜(?:至|到)?""")
+internal val PARCEL_CODE_CHANGE = Regex("""新取件码|新码|(?:取件码|柜机|柜号)(?:已)?(?:更新|更换|改为|换成)""")
+internal val OLD_PARCEL_CODE = Regex("""(?:原|旧)取件码[^，,。；;\s]*(?:\s+[A-Za-z0-9-]+)?""")
+internal val NUMBERED_LOCKER = Regex("""[\d一二三四五六七八九十]+号楼丰巢柜""")
+internal val OVERDUE_WINDOW = Regex("""(?:超(?:过|出)?|满|滞留)\s*\d+\s*小时(?:后)?\s*(?:将)?收费""")
+internal val BILL_HINT = Regex("""自动续费|连续包月|即将扣费|会员到期|账单提醒""")
+internal val CAMPUS_EVENT_HINT = Regex("""毕业照|毕业合影|例会|取消|课|实验|教室|体测|面试|答辩|班会|年级大会|年级会议|培训会|培训讲座|讲座|宣讲会|作业|报告|图书馆|打印""")
+internal val SUBJECT_CHANGE_FIELD = Regex("""(?:的?(?:上课时间|时间|地点|教室))$""")
+internal val CHANGE_WORDS = Regex("""改到|调到|改为|换到|延期|宽限|顺延|取消|转放|改放|新增|补交""")
+internal val PLACE_CHANGE = Regex("""(?:改到|调到|改为|换到|移至|改至|放至|放到)(.+)""")
+internal val PLACE_TOKEN = Regex("""^[A-Za-z0-9\u4e00-\u9fa5]{2,12}""")
+internal val TITLE_SUFFIX = Regex("""[（(]([^()（）]+)[）)]$""")
+internal val CANCELLATION_MENTION = Regex("""取消|停课""")
+internal val CANCELLATION = Regex("""(?<!不)(?<!未)(?<!没有)(?:取消|停课)""")
+internal val PLAIN_CANCELLATION_END = Regex("""(?:了|通知)?[。！!]*""")
+internal val SIGN_IN_REQUIREMENT = Regex("""^签到(?:的?要求)?(?=$|[\s，,。！!])""")
+internal val MATERIAL_REQUIREMENT = Regex("""^((?:携带|提交|上交)[\p{L}\p{N}、]{2,24})(?=$|[\s，,。！!])""")
+internal val CANCEL_SCOPE = Regex("""签到|携带|提交|上交|延期|延后|推迟|顺延|要求""")
+internal val GENERIC = setOf("作业", "报告", "实验", "面试", "课程", "答辩", "宣讲会")
+internal val EVENTS = GENERIC + setOf("班会", "体测")
