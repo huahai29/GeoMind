@@ -1,176 +1,118 @@
 # 知途（GeoMind）
 
-> **懂你所记，知你所往**  
-> 第二十届全国大学生软件创新大赛 · 赛题 2「AI 融入日常」参赛作品（纯单手机端 Android 原生应用）
+**懂你所记，知你所往。**
 
-知途面向大学生高频真实日程痛点（**临时调课换教室、体测/面试/班会改期、快递换柜与超时收费、作业延期与会员续费防反薅**），构建 **「定时防漏清单 + 多源变更追踪（Diff 审计与防旧覆盖）+ 自选待办“下一站”顺路规划」** 三层合一闭环：
+知途是一款面向大学生的 Android 日程助手。它从通知、截图和粘贴的文字中提取待办，帮你核对临时变更。出门前，选好下一站，还能看看顺路取件要多走几分钟。
 
-- **形态边界**：纯单手机端独立运行，不做多设备协同，不做账号登录与云端同步数据库；
-- **反“AI 套壳”与隐私诚实**：顺路排序 100% 本地算法计算，固定格式走 L1 离线正则，端侧图片识字用随 APK 打包的离线中文 OCR；仅在复杂语义解析时经**全请求统一隐私脱敏网关**发送占位符短文本，绝不上传原始截屏及真实手机号/取件码/学号。
+第二十届全国大学生软件创新大赛 · 赛题二「AI 融入日常」
 
----
+[下载 develop 测试包](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Adevelop) · [安装说明](#安装测试包) · [技术设计](./DESIGN.md) · [评测记录](./docs/evaluation.md) · [赛事资料](./docs/contest/README.md)
 
-## 📚 工程与文档速查导航
+## 明天换教室，原来的提醒怎么办？
 
-| 文档 / 目录 | 说明 |
-| :--- | :--- |
-| [DESIGN.md](./DESIGN.md) | 总体架构、Room 四表设计、全请求脱敏协议与四阶段验收蓝图 |
-| [docs/development-plan.md](./docs/development-plan.md) | 当前阶段任务拆分、验收标准与 PR 提交流程 |
-| [CONTRIBUTING.md](./CONTRIBUTING.md) | 团队协同规范、分支策略、密钥安全与代码规范 |
-| [BUGS.md](./BUGS.md) | P0 缺陷与工程加固归档（BUG-00 ~ BUG-03 已全部清零闭环） |
-| [docs/code-review-181.md](./docs/code-review-181.md) | 181 项全库代码复查与修复建议（覆盖 26 个模块，73 项有源码支持 / 51 项需限定 / 20 项待验证 / 37 项改进建议） |
-| [docs/map-rendering-and-location.md](./docs/map-rendering-and-location.md) | 高德底图首屏渲染、重新定位与真机验收专项计划 |
-| [cloud/notification-relay/](./cloud/notification-relay/) | 轻量无状态脱敏中转 Worker（预算限流与密钥隔离，不落盘用户数据，含独立单测 `worker.test.mjs`） |
+> 课程群发来消息：“明天下午两点的大学物理课改到二教 108，时间不变。”
 
----
+假设你已经把这节课记在一教 302，设了 13:30 的提醒。下面用这条示例消息走一遍。
 
-## 🚀 当前进度：`develop` 分支（`v0.3.3-phase3b` · Phase 1 ~ 3 全链路落地并完成多轮可靠性加固）
+1. 在「清单」点「粘贴文本」，填入消息后点「开始解析」。也可以点「选截屏」，一次最多选 9 张。
+2. 知途匹配到原课程后，会列出旧版本和新提议。核对教室从一教 302 改到二教 108，上课时间仍是 14:00。
+3. 点「确认更新并重挂闹钟」。知途撤销旧提醒，按新教室重新安排 13:30 的提醒。以后翻到旧截图时，系统会根据可用的消息时间判断它是否过时。
+4. 打开「顺路路线」，如果新教室还没有坐标，先在地图上选点。将二教 108 设为「我的下一站」，勾选绑定了驿站的取件待办，看看多走几分钟能否赶上课。
 
-### 1. 已交付核心能力（Phase 1 ~ 3B）
-- **Phase 1 · 离线清单底座与防误响闹钟**：
-  - Room 本地持久化（`tasks`、`task_revisions`、`places`、`capture_logs`），支持手动增删改查、滚轮自选提醒时间（默认不擅自设闹钟）；
-  - **投递前 DB 二次校验（`ReminderDeliveryGuard`）**：响铃前强制核对 Room 中当前 `version / remindAtMillis / alarmRequestCode / isCompleted`，通知正文直接读取最新教室；
-  - **只改教室保时间按新版本重挂** + **开机 / 时间变更 / 精确闹钟权限恢复统一重排（`ReminderRescheduleReceiver`）** + 全屏闹钟提醒页（`AlarmAlertActivity`）。
-  - 定时提醒的铃声和震动由 Android 的「知途 · 强力定时闹钟」通知渠道负责；全屏页只显示关闭、小睡、完成。通知关闭不会绕过渠道另行播放。系统是否发声、循环多久或展示全屏，受渠道设置、闹钟音量、勿扰及厂商系统限制；打开通知栏或撤回通知可停止系统循环。诊断显示“已提交系统”，不等于实测响铃。
-- **Phase 2A · 全请求统一脱敏 DeepSeek L2 与分层路由**：
-  - `PrivacyMasker` 对新消息及初筛候选事项全字段统一替换手机号/取件码/长编号，并以临时编号 `T1..Tn` 替代真实数据库 ID；单测核对合成样本的 HTTP 请求体，未发现样本列举的字段不代表自由文本已匿名；
-  - `DeepSeekL2Parser` + `HybridTaskParseRouter`：单句标准新取件码/账单 0ms 走本地 L1，口语/多事项/变更走脱敏 L2，断网或异常自动降级 L1；支持 `detail_replace` 局部替换旧取件码并保留柜号、消息时间未知兜底与 `STALE_SOURCE` 单调时间保护；
-  - 首轮真实 DeepSeek (`deepseek-chat`) 12 条大学生场景回归评测：**变更识别 `7/7`（漏变更 `0`）、错合并率 `0/7`、外发序列化请求体隐私泄露 `0/12`**、单次均值 ~1.05s。
-- **Phase 2B · 随 APK 打包中文端侧离线 OCR（单次上限 9 张）**：
-  - 集成 bundled 版 Google ML Kit 中文离线 OCR（`text-recognition-chinese:16.0.1`），国产手机无需 Google Play Services，图片 100% 端侧识字绝不上云；
-  - 支持 App 内批量选图（≤9 张）与系统单图/多图分享（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`），自动过滤状态栏噪声并严格区分截图生成时间与消息发送时间。
-- **Phase 3A · 高德单校区主动顺路规划 + 地图一键选点**：
-  - 集成高德 Android 3D 地图、北斗/GNSS 定位与步行规划 V2，支持街道图/卫星图切换；≤4 个待办点查询双向步行矩阵绕行校园围墙与校门，实线展示真实步行路网、虚线诚实标注离线估算；
-  - 路线按每项预计办理 4 分钟计入截止与关门约束，优先选择能按时办完的顺序，不把到达当作办完。
-  - 教室改到未建档新楼时立即清除旧 `placeId`、移出当前路线并提示「新地点待选点」，支持在底图落针建档并即时重算。
-- **Phase 3B · 四字段通知监听 + 会话级精细白名单 + 按 App 分组**：
-  - `GeoMindNotificationListener` 严禁无障碍扫屏，未勾选 App 在代码第一行直接 `return` 零捕获；社交 App（QQ/微信）默认关闭，不再用群名作为授权凭据。QQ/TIM、微信、钉钉需 Android 12 及以上系统与第三方应用都提供可核验的会话身份后重新授权，缺失时可手动粘贴或导入截图；
-  - 严格按 `EXTRA_MESSAGES → EXTRA_BIG_TEXT → EXTRA_TEXT_LINES → EXTRA_TITLE + EXTRA_TEXT` 提取，隔离验证码、丢弃空壳、残缺通知生成带【打开原消息】与【截屏补全】的引导卡；
-  - Tab 1 支持按 App 种类 5 组折叠视角（🛒购物与快递 / 💬社交与通知群 / 🎓校园与学习 / 💳账单与生活 / ✍️手动自建），Tab 3 实时统计「机型 × 来源」捕获指标。
+## 知途怎样处理日程变化
 
-### 2. `develop` 近期工程可靠性加固（PR #22 ~ #31）
-- **事务级写入与版本回执（PR #24 / #25）**：任务写入与变更审计绑定 Room 事务回执，并接入 Android Room 事务插桩回归测试（`TaskRevisionTransactionTest`）纳入 CI 校验；
-- **持久化提醒同步（PR #26）**：提醒调度状态随任务写入持久化同步，防止进程中断导致闹钟与数据库脱节；
-- **持久化通知收件箱与会话级白名单（PR #28 / #31）**：通知捕获升级为有界持久化收件箱与事务确认决策，支持会话感知的通知控制与预览；
-- **分享会话/草稿恢复与导入时间解耦（PR #29 / #30）**：支持恢复中断的分享会话与任务编辑草稿，拆分导入时间与消息时间证据，支持取消被新请求取代的在途 OCR；
-- **高德隐私撤回保护与独立路线诊断（PR #23 / #27）**：撤回高德同意时丢弃在途回调，补充地图首帧追踪与独立路线状态诊断；
-- **长校园公告精准动作-时间-地点绑定（PR #22）**：修复多事件长通知中时间与场地错配问题。
+| 遇到的情况 | 知途的处理方式 |
+| --- | --- |
+| 群公告同时提到实验课换教室和体测改期 | 分别提取事项、时间和地点，逐条交给你核对。 |
+| 快递换柜，取件码也更新了 | 匹配原待办，展示取件信息的变化，确认后更新。 |
+| 作业延期后又导入早先的截图 | 有可靠时间依据时拦截过时消息。发送时间未知时，提示核对原文和日期。 |
+| 提醒即将响起，事项刚好被修改或完成 | 发送前再次读取本地记录，核对版本、提醒时间和完成状态。 |
+| 校门或围墙让直线距离失去参考价值 | 可查询高德步行路网。实线表示路网路线，虚线表示直线估算，估算距离可能低估绕行。 |
 
-### 3. 自动化测试覆盖概览
-| 测试类型 | 位置 / 套件 | 覆盖重点 |
-| :--- | :--- | :--- |
-| **JVM 离线单元测试（13 组）** | `app/src/test/java/com/geomind/app/` | 核心引擎、序列化 HTTP 隐私断言、OCR 清洗与取消、步行路网、通知白名单与收件箱、高德隐私撤回、长公告解析、写入回执与可靠性回归 |
-| **Room 插桩回归测试** | `app/src/androidTest/.../TaskRevisionTransactionTest.kt` | Room 事务原子性与回滚一致性（CI 校验） |
-| **DeepSeek L2 联网回归** | `Phase2ALiveEvaluationTest.kt` + `phase2a_samples.json` | 12 条真实大学生场景样本分子/分母评测（显式开关触发） |
-| **云端无状态中转单测** | `cloud/notification-relay/worker.test.mjs` | 预算限流、鉴权与脱敏中转逻辑 |
+## 本地处理与云端授权
 
----
+应用使用 Kotlin、Jetpack Compose 和 Room。清单、变更记录和提醒保存在手机上。你可以手动添加事项、选择提醒时间，也可以按应用和会话设置通知白名单。
 
-## 🗺️ 后续路线（Phase 4 冲刺）与 Backlog
+```mermaid
+flowchart TD
+    A[白名单通知或粘贴文本] --> C[本地规则解析]
+    B[截图] -->|端侧 OCR| C
+    C --> D[在本机匹配已有事项]
+    C -->|已授权且需补充解析| E[经代理发送脱敏片段给 DeepSeek Flash]
+    E -->|候选结果| D
+    D --> F[用户核对并确认]
+    F --> G[更新本地清单和提醒]
+    G --> H[选择待办和终点]
+    I[高德步行路网或直线估算] --> J[本地排序并计算绕行时间]
+    H --> J
+```
 
-> [`BUGS.md`](./BUGS.md) 中全部 4 项 P0 缺陷（`BUG-00 ~ BUG-03`，含旧 DeepSeek Key 吊销与 Cloudflare Worker 新 Key 部署）**均已完成清零并移出待办**。
+- **截图与通知**　随应用打包的 ML Kit 中文识字模型在手机上处理截图。启用通知监听后，可按应用设置白名单；社交应用（QQ/TIM、微信、钉钉）默认关闭，不再用群名作为授权凭据，需 Android 12 及以上系统与第三方应用均提供可核验的会话身份后重新授权，缺失时请手动粘贴或导入截图。通知正文被截断时，可打开原消息或用截图补全。
+- **提醒与响铃边界**　定时提醒的铃声和震动由 Android 的「知途 · 强力定时闹钟」通知渠道负责；全屏页只提供关闭、小睡与完成，通知关闭时不会绕过渠道另行播放。系统是否发声、循环多久或展示全屏受渠道设置、闹钟音量、勿扰及厂商系统限制；打开通知栏或撤回通知可停止系统循环。诊断显示“已提交系统”不等于实测响铃。
+- **AI 云端语义增强**　在隐私中心开启后，白名单通知中本机未能识别的片段可经脱敏后连同来源类别、可用的发送时间发给代理。默认通过团队部署的阿里云函数计算中转调用 DeepSeek Flash（`deepseek-flash`）。粘贴文本和截图识字结果需额外授权。
+- **发送范围**　应用的云解析请求不包含截图原图和已有待办。单测核对合成样本的 HTTP 请求体，未发现样本列举的字段不代表自由文本已匿名；自动脱敏可能遗漏敏感信息，可随时关闭云端增强。离线时仍可用本地规则解析或手动录入。
+- **地图与定位**　授权高德服务后，地图、定位和步行查询可能发送位置及路线坐标。路网数据缺失时会标注估算。路线按每项预计办理 4 分钟计入截止与关门约束，优先选择能按时办完的顺序，不把到达当作办完；多绕行的分钟数仅计算额外步行时间，取件或排队需要另留时间。可在路线页撤回授权。
 
-- **当前 ~ `01/03`**：基于 `develop` 固定 APK 完成地图/通知/OCR 真机联合验收并合入 `main`，向 8–10 名同学发放校园试用包；
-- **`01/03 ~ 01/10`**：真实校园 5~7 天试用与围墙/校门路线实走采样，汇总全部**分子/分母**真实指标，**`01/10` 冻结功能**；
-- **`01/11 ~ 01/14`**：修复交付级问题、录制 3 分钟一镜到底实机演示视频、完稿全部初赛材料，于 **`2027-01-15 18:00`** 截止前提前提交。
+## 安装测试包
 
-### 📋 剩余待办清单（Backlog）
-- [ ] **云端中转代理（Cloudflare Worker）真机网络连通性实测**（旧 Key 已吊销、新 Key 已部署，待验证校园网/流量连通性并记录部署版本与端侧回退表现）。
-- [ ] **真机联合验收（`develop` → `main` 晋升前）**：完成跨日聊天截图 OCR 归时、QQ 截断/长公告/取件短信捕获与改期撤旧提醒、高德单校区首屏与围墙/校门实走核对（详见 [`docs/development-plan.md`](./docs/development-plan.md)）。
-- [ ] **一键直达电商「待收货」快捷入口（淘宝 / 京东 / 拼多多 / 菜鸟）**（计划安排在 `01/10` 冻结前体验增强窗口）
-  - **交互位置**：放在 Tab 1 购物与快递区顶部或快递卡片快捷区，提供紧凑快捷胶囊：`淘宝待收货`、`京东待收货`、`拼多多待收货`、`菜鸟`。
-  - **合规实现与三层降级策略（零无障碍、纯标准 Android DeepLink）**：
-    1. 在 `AndroidManifest.xml` 中补充 Android 11+ `<queries>` 包可见性声明（`com.taobao.taobao`、`com.jingdong.app.mall`、`com.xunmeng.pinduoduo`、`com.cainiao.wireless`）；
-    2. **Layer 1（深链直达待收货）**：优先通过各 App 的订单/待收货 Scheme 拉起对应页面；
-    3. **Layer 2（版本变更优雅降级）**：若深链在当前版本未命中，自动降级调用 `getLaunchIntentForPackage()` 拉起对应 App 首页；
-    4. **Layer 3（未安装兜底）**：未安装该 App 时仅弹轻量提示，绝不崩溃。
-- [ ] **8–10 人校园 5~7 天真实试用与围墙/校门路线实走采样**（按分子/分母汇总评测数据）。
-- [ ] **后台地理围栏被动顺路提醒**（按既定节奏放在 `01/03` 校园试用包发出后再评估推进）。
+适用于 Android 8.0 及以上的 ARM 手机。默认调试包包含 `arm64-v8a` 和 `armeabi-v7a`，使用 x86_64 模拟器请看下方构建命令。
 
----
+| 用途 | GitHub Actions | Artifact 名称前缀 |
+| --- | --- | --- |
+| 日常测试 | [develop](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Adevelop) | `GeoMind-test-develop-` |
+| 整体验收 | [main](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Amain) | `GeoMind-acceptance-main-` |
+| 单项功能预览 | [手动运行功能分支](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml) | `GeoMind-preview-` |
 
-## 🏆 赛事规则、评分标准与交付清单速查（摘自官方附件 1~8）
+1. 登录 GitHub，打开目标分支对应提交的成功构建。在运行摘要的 **Artifacts** 中下载匹配前缀的 ZIP。分支测试包对应 `push` 或手动构建，PR 检查不会生成可分发 APK。
+2. 解压后在手机上安装 APK。同一轮测试使用同一个下载链接，换包时同步给全员。
+3. 反馈问题时附下载链接、`build-info.json` 中的 `commit`、设备型号、系统版本和复现步骤。
 
-> **官方原件与模板目录**：全部官网空白原件已整理至 [`docs/contest/`](./docs/contest/)（含赛题详情、能力清单、报名方法、流程安排、评分标准，以及 [`docs/contest/templates/`](./docs/contest/templates/) 内的全部空白提交模板与 Agent 轨迹导出指南）。  
-> **隐私提示**：仓库内仅存放官网**空白原件**；填写了队员/指导教师真实个人信息的《团队参赛证明表》与《参赛者声明》切勿提交至本公开仓库。
+## 从源码运行
 
-### 1. 关键赛程时间节点
-| 阶段 | 时间节点 | 说明 |
-| :--- | :--- | :--- |
-| **报名 & 区域初赛提交** | **2027-01-15 18:00 截止** | 官网报名并提交区域初赛作品与文档（队内锁定 `01-14` 提前提交） |
-| **区域赛评审阶段** | `2027-01-15 ~ 2027-04-15` | 区域初赛、复赛、决赛；`04-16` 公布全国赛复赛名单 |
-| **全国赛复赛提交** | `2027-04-17 ~ 2027-04-19 18:00` | 以区域决赛材料为准；`04-30` 公布全国总决赛名单 |
-| **全国总决赛与答辩** | `2027-05-18` 提交 / `05-22 ~ 05-23` 决赛 | 现场演示、答辩与颁奖 |
+使用 JDK 17 和 Android SDK Platform 35。在 Android Studio 中打开仓库根目录，按 [local.properties.example](./local.properties.example) 配置本机 SDK 路径并同步 Gradle。
 
-### 2. 评分权重对比（决定每个阶段的发力重点）
-| 维度 | 区域初赛（满分 100） | 区域复赛 / 决赛 / 全国赛（满分 100） |
-| :--- | :---: | :---: |
-| **创新性**（题材 / 方案 / 体验） | **40 分**（初赛第一权重） | 20 分 |
-| **应用价值**（商业及社会效益） | 20 分 | **30 分** |
-| **软件技术**（架构 / 复杂度 / 深度 / 性能） | 25 分 | **30 分**（引入 **AI 辅助代码评测**） |
-| **软件工程质量**（过程文档 / 软件质量） | 15 分 | **20 分**（要求开发过程可追溯） |
+需要高德底图时，将 [secrets.properties.example](./secrets.properties.example) 复制为 `secrets.properties`，填写 `AMAP_API_KEY`。遇到高德错误码 `1008`，核对 Android SDK Key 绑定的包名 `com.geomind.app` 和 APK 签名 SHA-1。
 
-### 3. 作品 5 项通用硬性要求（缺一不可）
-1. **完整闭环**：围绕真实场景完成“理解需求 → 提供方案 → 用户行动 → 反馈调整”；
-2. **数据诚实**：说明数据来源与更新频率，缺失/估算/演示数据必须明确标注，评测指标同时报**分子与分母**；
-3. **AI 贡献清晰**：写明 AI 承担的关键工作与自研/复用边界，效果表述与实际证据相符；
-4. **真实验证**：提交选题依据、用户观察/访谈及真实试用反馈；
-5. **用户可控**：建议与提醒可关闭，授权与记录可精细管理；敏感操作须由用户明确确认。
+在仓库根目录运行以下 PowerShell 命令。macOS 和 Linux 可将 `.\gradlew.bat` 换成 `./gradlew`。
 
-### 4. 提交材料进度与官方模板直达（附件 7）
+```powershell
+# 构建调试包并运行本地单元测试
+.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest
 
-| 状态 | 提交材料 | 快捷入口 / 官方空白模板 | 备注 |
-| :---: | :--- | :--- | :--- |
-| 🚧 | **可独立运行安装包（APK）** | [前往 `main` 验收包入口](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Amain) | 复赛鼓励上架 OPPO 软件商店 |
-| ⏳ | **实机演示视频** | — | 初赛前录制 3 分钟一镜到底实机演示 |
-| ⏳ | **项目计划书** | [📄 打开模板](<./docs/contest/templates/第二十届全国大学生软件创新大赛-项目计划书模板.docx>) | 项目背景、规划与里程碑 |
-| ⏳ | **设计及创新性分析报告** | [📄 打开模板](<./docs/contest/templates/第二十届全国大学生软件创新大赛-设计及创新性分析报告模版.docx>) | 对标初赛 40 分创新性核心文档 |
-| ⏳ | **技术研究报告** | [📄 打开模板](<./docs/contest/templates/第二十届全国大学生软件创新大赛-技术研究报告模版.docx>) | 架构、脱敏网关、算法与实测指标 |
-| ⏳ | **项目开发文档** | [📄 打开模板](<./docs/contest/templates/第二十届全国大学生软件创新大赛-项目开发文档模版.docx>) | 可基于 `DESIGN.md` 扩写 |
-| ⏳ | **项目测试文档** | [📄 打开模板](<./docs/contest/templates/第二十届全国大学生软件创新大赛-项目测试文档模版.docx>) | 分子/分母真实评测与单测记录 |
-| ⏳ | **AI 辅助编程交互记录** | [📄 记录模板](<./docs/contest/templates/第二十届全国大学生软件创新大赛-AI辅助编程交互记录文档模板.docx>) · [📘 轨迹导出指南](<./docs/contest/templates/大赛上传附件指南：常见Agent轨迹导出方法.pdf>) | 开发各阶段及时导出留存 |
+# 在已连接的 ARM 真机上运行插桩测试
+.\gradlew.bat :app:connectedDebugAndroidTest
 
-### 5. 官方规则与报名附件原件（附件 1 ~ 8）
+# x86_64 模拟器，构建并安装兼容的调试包
+.\gradlew.bat :app:installDebug "-Pgeomind.emulatorTests=true"
+.\gradlew.bat :app:connectedDebugAndroidTest "-Pgeomind.emulatorTests=true"
+```
 
-| 编号 | 官方文件（点击预览/下载） | 核心用途 |
-| :---: | :--- | :--- |
-| 附件 1 | [📕 赛题详情](<./docs/contest/附件1：第二十届全国大学生软件创新大赛-赛题详情.pdf>) | 四大赛题说明与 5 项通用要求 |
-| 附件 2 | [📕 可支持能力清单](<./docs/contest/附件2：第二十届全国大学生软件创新大赛-可支持能力清单.pdf>) | OPPO 开放平台能力与商店上架指引 |
-| 附件 3 | [📕 报名方法](<./docs/contest/附件3：第二十届全国大学生软件创新大赛-报名方法.pdf>) | 官网注册与组队报名操作流程 |
-| 附件 4 | [📄 团队参赛证明表（空白）](<./docs/contest/附件4：第二十届全国大学生软件创新大赛-团队参赛证明表.docx>) | ⚠️ 填写个人信息后请勿提交至本公开仓库 |
-| 附件 5 | [📕 参赛者声明（空白）](<./docs/contest/附件5：第二十届全国大学生软件创新大赛-参赛者声明.pdf>) | ⚠️ 签字版请勿提交至本公开仓库 |
-| 附件 6 | [📕 流程安排](<./docs/contest/附件6：第二十届全国大学生软件创新大赛-流程安排.pdf>) | 报名、区域赛、全国复赛与决赛时间表 |
-| 附件 7 | [📂 提交材料参考模板目录](./docs/contest/templates/) | 全部 7 份官方空白模板与导出指南（见上表） |
-| 附件 8 | [📕 参赛项目阶段评分标准](<./docs/contest/附件8：第二十届全国大学生软件创新大赛-参赛项目阶段评分标准.pdf>) | 初赛与复赛/决赛 100 分详细打分细则 |
+<details>
+<summary>统一调试签名与可选联网评测</summary>
 
----
+Actions 构建摘要列出包名、签名 SHA-1 和签名来源。仓库 Secret `GEOMIND_DEBUG_KEYSTORE_BASE64` 用于固定调试签名。本地可将 `GEOMIND_DEBUG_KEYSTORE` 指向同一份调试 keystore。
 
-## 📦 下载测试 APK（团队免配环境）
+本机 `secrets.properties` 中的 `DEEPSEEK_API_KEY` 仅供 JVM 专项评测使用。下方命令直接调用模型并消耗额度。缺少密钥时用例会跳过，详见[复测与报告读取](./docs/evaluation.md#可选的真实模型调用)。
 
-| 用途 | 下载入口 | Artifacts 名称开头 |
-| :--- | :--- | :--- |
-| 日常功能测试 | [`develop` 测试包](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Adevelop) | `GeoMind-test-develop-` |
-| 整体验收 | [`main` 验收包](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Amain) | `GeoMind-acceptance-main-` |
-| 单项功能测试 | 由开发人员在 [打包工作流](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml) 中选择功能分支手动运行并分享链接 | `GeoMind-preview-` |
+```powershell
+.\gradlew.bat :app:testDebugUnitTest "-DrunLiveDeepSeekEval=true"
+```
 
-1. 每轮测试开始前，从对应入口打开目标分支当前提交的绿色 ✅ 成功运行，核对 Artifacts 名称开头；当前提交正在构建或失败时，等待构建成功后再开始测试。
-2. 在运行摘要或页面底部的 **Artifacts** 下载 ZIP，解压后将 APK 拖入安卓模拟器，或发送到 Android 8.0+ 真机安装。
-3. 团队在同一轮测试中使用同一个 Artifact 下载链接，提问题时附上该链接及 `build-info.json` 中的 `commit`。
+[云端中转说明](./cloud/README.md)列出 APK 默认中转、仓库内 Cloudflare Worker 和本地模型评测各自的配置及验证方法。
 
-> 产物命名包含用途、分支、Android 版本、短提交号、UTC 构建时间和运行编号；随包 `build-info.json` 记录完整 `commit`、`versionCode`、APK SHA-256 和签名指纹。分支流转规则：功能分支 → PR 合入 `develop`（日常测试）→ PR 合入 `main`（整体验收与发版标签）。
+</details>
 
-### 高德 Key 与统一调试签名
-- GitHub Actions 构建摘要会输出 APK 包名、签名 SHA-1 与签名来源；遇到高德 `1008`，请在高德开放平台核对 **Android 平台 SDK** Key 的包名 `com.geomind.app` 与实际 APK 签名 SHA-1。
-- 在仓库 Actions Secrets 中配置 `GEOMIND_DEBUG_KEYSTORE_BASE64`（标准调试别名 `androiddebugkey`、密码 `android` 的 keystore Base64）即可让云端构建长期保持同一 SHA-1；本地如需同签名构建，将环境变量 `GEOMIND_DEBUG_KEYSTORE` 指向同一份 keystore 文件。
+## 测试与进度
 
----
+- **自动化测试**　[JVM 测试](./app/src/test/java/com/geomind/app/)覆盖消息解析、脱敏、截图识字流程、提醒和路线计算。[Room 插桩测试](./app/src/androidTest/java/com/geomind/app/TaskRevisionTransactionTest.kt)检查事务写入和回滚。
+- **早期专项评测**　在 [12 条固定文本](./app/src/test/resources/phase2a_samples.json)中，首轮使用 `deepseek-chat`，6 条更新和 1 条旧消息拦截均匹配预期动作与目标。该记录仅对应当时的模型和脚本，Flash 的结果需另行评测。[指标定义与历史结果](./docs/evaluation.md)
+- **真机验收**　跨日截图、通知截断、改期提醒及校门绕行按[本轮计划](./docs/development-plan.md)验证。
 
-## 🛠️ 本地源码构建与测试（可选）
+## 项目文档
 
-1. 复制 [`local.properties.example`](./local.properties.example) 为 `local.properties` 配置本机 Android SDK 路径；如需构建带高德底图的 APK，复制 [`secrets.properties.example`](./secrets.properties.example) 为 `secrets.properties` 并填写 `AMAP_API_KEY`（`DEEPSEEK_API_KEY` 仅用于显式运行的本地 JVM 评测）。
-2. 使用 **Android Studio（Ladybug / Jellyfish 及以上，JDK 17）** 打开本项目目录，Gradle Sync 完成后即可运行至 Android 8.0+ 真机或模拟器。
-3. 常用命令行验证：
-   - 全套离线 JVM 单元测试：`.\gradlew.bat :app:testDebugUnitTest`
-   - 12 条真实 DeepSeek L2 样本联网评测：`.\gradlew.bat :app:testDebugUnitTest -DrunLiveDeepSeekEval=true`
-   - Room 事务插桩回归测试（需连接真机/模拟器）：`.\gradlew.bat :app:connectedDebugAndroidTest`
-   - 云端无状态中转 Worker 单测：`node --test cloud/notification-relay/worker.test.mjs`
+| 想了解什么 | 从这里开始 |
+| --- | --- |
+| 为什么能保留原提醒、重算路线 | [系统设计与四张技术图](./DESIGN.md) · [Room 数据库](./app/src/main/java/com/geomind/app/data/GeoMindDatabase.kt) |
+| 哪些数据会发到云端 | [授权、请求格式与服务配置](./cloud/README.md) |
+| 如何复测模型和路线 | [评测方法](./docs/evaluation.md) · [评测脚本](./app/src/test/java/com/geomind/app/Phase2ALiveEvaluationTest.kt) · [地图实走](./docs/map-rendering-and-location.md) |
+| 如何参与开发和交付 | [贡献指南](./CONTRIBUTING.md) · [开发进度与排期](./docs/development-plan.md) · [赛事资料与模板](./docs/contest/README.md) |
