@@ -91,11 +91,12 @@ internal fun ReminderRecords(
                     TextButton(onClick = onCheck) { Text("前往检查") }
                 }
                 Disclosure(title) {
-                    for (step in listOf("创建","调度","广播","校验","通知","操作")) {
+                    for (step in listOf("创建","调度","广播","校验","响铃","通知","操作")) {
                         val matches = rows.filter { it.stage == step }.asReversed()
                         if (matches.isEmpty()) Text("○ " + step + " · 暂无记录", fontSize = 12.sp)
                         matches.forEach { event ->
                             val bad = event.result.contains("失败") || event.result.startsWith("未调度") ||
+                                event.result.startsWith("播放器未启动") || event.result.contains("静音") ||
                                 event.result.startsWith("无法") || (step == "校验" && event.result != "有效")
                             Text((if (bad) "⚠ " else "✓ ") + step + " · " + clock.format(Date(event.happened)) +
                                 " · " + event.result, fontSize = 12.sp)

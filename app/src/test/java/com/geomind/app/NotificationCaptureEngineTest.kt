@@ -33,6 +33,35 @@ import org.junit.Test
  * Phase 3B 通知监听白名单零捕获、QQ 群名关键词过滤、四字段全量提取、残缺兜底与 App 分组单测
  */
 class NotificationCaptureEngineTest {
+    @Test fun chatKeywordsCanBeConfiguredWhilePausedAndOnlyMatchTitles() {
+        for (app in listOf(FollowedChatApp.QQ, FollowedChatApp.WECHAT)) {
+            val pkg = app.packages.first()
+            val paused = NotificationWhitelistConfig(masterListenEnabled = false, enabledAppIds = setOf(app.appId))
+                .withAppConversations(app.appId, setOf(FollowedConversation("班级", ConversationMatch.KEYWORD)))
+            assertFalse(paused.allowsNotification(pkg, "班级通知群"))
+            val active = paused.copy(masterListenEnabled = true)
+            assertTrue(active.allowsNotification(pkg, "班级通知群"))
+            assertFalse(active.allowsNotification(pkg, "私人会话"))
+        }
+    }
+
+    @Test fun expandedChatRestoresOnlyMatchingLatestMessageAndRetainsOtpGuard() {
+        val clipped = "明天请各位同学到图书馆集合，时间：…"
+        val full = clipped.dropLast(1) + "下午三点"
+        val input = FourFieldNotificationInput("com.tencent.mobileqq", "班级通知群", clipped, full, postTimeMillis = 3000)
+        val split = input.splitMessages(listOf(clipped to 1000L, clipped to 2000L))
+        assertEquals(listOf(clipped), split.first().messages)
+        assertEquals(listOf(full), split.last().messages)
+        assertEquals(2000L, split.last().messageTimestampMillis)
+        fun extract(big: String) = NotificationFourFieldExtractor.extract(
+            input.copy(bigText = big).splitMessages(listOf(clipped to 2000L)).single(), followedClassGroup
+        )!!.outcome
+        assertEquals(ExtractionOutcome.COMPLETE_BODY, extract(full))
+        assertEquals(ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION, extract("无关的消息"))
+        assertEquals(ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION, extract(full + "\n另一条消息"))
+        assertEquals(ExtractionOutcome.DROPPED_SENSITIVE_OTP, extract(full + " 验证码 123456"))
+    }
+
 
     @Test
     fun newerChatPreviewIsNotLostWhenMessagingStyleStillContainsOnlyHistory() {

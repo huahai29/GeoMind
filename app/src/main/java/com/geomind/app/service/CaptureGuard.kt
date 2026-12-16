@@ -65,8 +65,9 @@ internal data class CaptureTicket(val generation: Long, val pkg: String, val tit
 
 internal class RebindThrottle {
     private var last: Long? = null
-    fun request(now: Long, granted: Boolean, connected: Boolean): Boolean {
-        if (!granted || connected || last?.let { now - it < 30_000 } == true) return false
+    fun request(now: Long, granted: Boolean, connected: Boolean, manual: Boolean = false): Boolean {
+        val interval = if (manual) 2_000L else 30_000L
+        if (!granted || connected || last?.let { now - it < interval } == true) return false
         last = now
         return true
     }

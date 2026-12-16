@@ -117,5 +117,9 @@ class CaptureGuardTest {
         assertTrue(throttle.request(0,true,false))
         assertFalse(throttle.request(29_999,true,false))
         assertTrue(throttle.request(30_000,true,false))
+        assertFalse(throttle.request(31_999,true,false, manual = true))
+        assertTrue(throttle.request(32_000,true,false, manual = true))
+        assertFalse(throttle.request(35_000,false,false, manual = true))
+        assertFalse(throttle.request(35_000,true,true, manual = true))
     }
 }

@@ -413,6 +413,17 @@ class TaskReminderReceiver : BroadcastReceiver() {
                         AlarmJournal.mark(appContext, payload, "通知", "无法提交 · " + capabilities.status)
                         return@launch
                     }
+                    // 服务也会读库校验版本。等到播放器确认启动再静音，失败或超时交给系统渠道。
+                    val playback = if (capabilities.sound) {
+                        AlarmSoundService.request(appContext, payload)
+                    } else AlarmPlayback.SYSTEM
+                    if (playback == AlarmPlayback.DISMISSED) return@launch
+                    val serviceRinging = playback == AlarmPlayback.PLAYING
+                    AlarmJournal.mark(appContext, payload, "响铃", when {
+                        serviceRinging -> "播放器已启动"
+                        capabilities.sound -> "播放器未启动，交由系统通知响铃"
+                        else -> "提醒渠道静音"
+                    })
                     // 事务内再次核对版本，避免查库后到闹钟投递之间恰好发生改期。
                     val db = GeoMindDatabase.getInstance(appContext)
                     db.withTransaction {
@@ -423,7 +434,6 @@ class TaskReminderReceiver : BroadcastReceiver() {
                         }
 
                         val notificationId = TaskReminderScheduler.ALARM_ID
-                        val serviceRinging = AlarmSoundService.request(appContext, payload)
 
                         val alarmActivityIntent = Intent(appContext, AlarmAlertActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -491,7 +501,7 @@ class TaskReminderReceiver : BroadcastReceiver() {
                         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                         nm.notify(payload.notificationTag, notificationId, notification)
                         AlarmJournal.mark(appContext, payload, "通知", "已提交系统 · " + capabilities.status)
-                        Log.i("GeoMindAlarm", "Reminder posted, foreground sound requested=$serviceRinging")
+                        Log.i("GeoMindAlarm", "Reminder posted, foreground playback started=$serviceRinging")
                     }
                 }
             } catch (e: CancellationException) {
