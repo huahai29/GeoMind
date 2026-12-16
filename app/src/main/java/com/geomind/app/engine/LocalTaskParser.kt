@@ -422,7 +422,9 @@ class LocalTaskParser(
             else CampusNotice.inferTitle(clause, rawSubject)
         // 预习报告、材料和作业可以只是课程通知里的要求。按事项名称判断类别。
         val category = CampusNotice.category(title)
-        val available = activeTasks.filter { !it.isCompleted && it.category != TaskCategory.BILL && it.category != TaskCategory.DELIVERY }
+        val occurrence = if (cancellation?.wholeTask == true) cancellation.subjectText else MessageTime.beforeChange(clause)
+        val available = activeTasks.filter { !it.isCompleted && it.category != TaskCategory.BILL && it.category != TaskCategory.DELIVERY &&
+            MessageTime.matchesOccurrence(occurrence, referenceTimestampMillis, it.deadlineMillis) }
         val unnamed = isChangeIntent && (subject.isBlank() || subject.startsWith("因为") ||
             subject.startsWith("由于") || clause.startsWith("取消原定安排") || clause.startsWith("取消集合环节") ||
             clause.startsWith("补充"))
@@ -437,10 +439,8 @@ class LocalTaskParser(
             }
         }
         val exact = possible.filter { subject.length >= 2 && subject !in GENERIC && ChangeIntent.topic(taskEventName(it, knownPlaces)) == subject }
-        val oldTime = MessageTime.beforeChange(clause)?.let { MessageTime.parse(it, referenceTimestampMillis) }
-        val matchedExisting = selected ?: possible.singleOrNull()?.takeIf { unnamed && cancellation?.wholeTask != true } ?: exact.singleOrNull() ?: oldTime?.let { old ->
-            exact.singleOrNull { it.deadlineMillis == old }
-        }
+        val matchedExisting = selected?.takeIf { it in available } ?:
+            possible.singleOrNull()?.takeIf { unnamed && cancellation?.wholeTask != true } ?: exact.singleOrNull()
 
         if (matchedExisting != null && messageTimestampMillis != null && messageTimestampMillis < matchedExisting.sourceTimestampMillis) {
             return ParsedProposalItem(ProposalAction.STALE_SOURCE, matchedExisting, TaskPatch(),
@@ -688,7 +688,7 @@ class LocalTaskParser(
         // 查询与用户确认之间，上一条通知可能刚写进清单。重新提议差异，由用户确认。
         val latestClause = item.evidenceQuote.substringAfterLast('；')
         val existing = activeTasks.filter { task ->
-            task.category != TaskCategory.DELIVERY && task.category != TaskCategory.BILL &&
+            !task.isCompleted && task.category != TaskCategory.DELIVERY && task.category != TaskCategory.BILL &&
                 taskEventName(task, knownPlaces) == name &&
                 (incoming.deadlineMillis != null && task.deadlineMillis == incoming.deadlineMillis ||
                     MessageTime.change.containsMatchIn(latestClause))

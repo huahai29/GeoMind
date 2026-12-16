@@ -190,6 +190,7 @@ object TaskUpdateEngine {
         val version = old.version + 1
         val updated = old.copy(
             isCompleted = !old.isCompleted,
+            cancelledAtMillis = null,
             version = version,
             alarmRequestCode = nextAlarmRequestCode(old.alarmRequestCode, old.id, version, nowMillis),
             updatedAtMillis = nowMillis
@@ -226,6 +227,16 @@ object TaskUpdateEngine {
                 pendingAction = null, candidates = emptyList(), timeUncertain = false,
                 changeSummary = "消息早于当前已确认的来源时间，已拦截更新"
             )
+        }
+        val original = when (proposal.action) {
+            ProposalAction.CANCEL -> proposal.evidenceQuote.substringBefore("，")
+            ProposalAction.UPDATE -> MessageTime.beforeChange(proposal.evidenceQuote)
+            else -> null
+        }
+        if (!MessageTime.matchesOccurrence(original, proposal.referenceTimestampMillis, latest.deadlineMillis)) {
+            return proposal.copy(action = ProposalAction.NEEDS_REVIEW, patch = TaskPatch(), targetTask = null,
+                pendingAction = null, candidates = emptyList(), timeUncertain = false,
+                changeSummary = "原场次时间与所选事项不符，请核对清单，不会自动变更或取消")
         }
         return if (proposal.targetTask == latest) proposal else proposal.copy(
             targetTask = latest,
@@ -284,6 +295,7 @@ object TaskUpdateEngine {
 
         val updated = old.copy(
             isCompleted = cancelled || old.isCompleted,
+            cancelledAtMillis = nowMillis.takeIf { cancelled },
             title = patch.change(PatchField.TITLE, patch.title).applyTo(old.title) ?: "未命名事项",
             category = patch.category ?: old.category,
             detail = mergedDetail,

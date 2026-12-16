@@ -755,7 +755,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
         _isParsing.value = true
         _parsingStatusText.value = "端侧解析中…"
         try {
-            val active = taskDao.getActiveTasks()
+            val active = taskDao.getProposalTasks()
             val allPlaces = placeDao.getAllPlaces()
             val proposals = withContext(Dispatchers.Default) {
                 localParser.pastedSegments(rawText, messageTimestampMillis).flatMap { segment ->
@@ -808,7 +808,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
 
-            val active = taskDao.getActiveTasks()
+            val active = taskDao.getProposalTasks()
             val allPlaces = placeDao.getAllPlaces()
             val allProposals = mutableListOf<ParsedProposalItem>()
 
@@ -937,7 +937,7 @@ class GeoMindViewModel(application: Application) : AndroidViewModel(application)
             val now = System.currentTimeMillis()
             val text = when (proposal.action) {
                 ProposalAction.CREATE -> {
-                    val active = taskDao.getActiveTasks()
+                    val active = taskDao.getProposalTasks()
                     if (active.any { it.matchesImport(proposal) }) {
                         "该事项已存在，已保留原事项"
                     } else {

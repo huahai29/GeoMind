@@ -71,6 +71,19 @@ internal object ChangeIntent {
         val quote = canonical(item.evidenceQuote)
         val targetId = item.targetTask?.id
         val sentAt = item.sourceTimestampMillis
+        // 生成提议及确认写入共用此检查。取消记录只参与本机比对，不能作为 UPDATE 的目标。
+        val topicName = patch.title?.let(::topic)
+        val cancelled = tasks.firstOrNull {
+            it.isCompleted && it.cancelledAtMillis != null && topicName != null &&
+                topic(it.title) == topicName &&
+                (patch.deadlineMillis == null || it.deadlineMillis == null || patch.deadlineMillis == it.deadlineMillis)
+        }
+        if (cancelled != null) {
+            val knownOld = sentAt != null && sentAt <= cancelled.sourceTimestampMillis
+            return item.copy(action = if (knownOld) ProposalAction.STALE_SOURCE else ProposalAction.NEEDS_REVIEW,
+                targetTask = null, patch = TaskPatch(), pendingAction = null, candidates = emptyList(),
+                timeUncertain = false, changeSummary = "此场次已取消，不会重复新建。若确需恢复，请在已完成清单中操作")
+        }
         val exactEvidence = tasks.filter { !it.isCompleted && quote.isNotBlank() &&
             (targetId == null || it.id == targetId) &&
             it.sourceQuote?.let(::canonical) == quote &&

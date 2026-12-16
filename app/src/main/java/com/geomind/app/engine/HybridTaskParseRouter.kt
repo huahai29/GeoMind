@@ -118,6 +118,9 @@ class HybridTaskParseRouter(
             return local ?: cloud.copy(action = ProposalAction.NEEDS_REVIEW, patch = TaskPatch(),
                 changeSummary = "请核对原安排及变更范围")
         }
+        // 模型可能只引用了“取消”而漏掉“周日”；原场次以本地完整片段为准。
+        val original = if (cancel) source else MessageTime.beforeChange(source)
+        val reference = local?.referenceTimestampMillis ?: cloud.referenceTimestampMillis
         val old = local?.patch
         val patch = if (cancel) TaskPatch() else cloud.patch.copy(
             title = null, category = null,
@@ -127,14 +130,18 @@ class HybridTaskParseRouter(
             detailAppend = listOfNotNull(old?.detailAppend, cloud.patch.detailAppend).distinct()
                 .joinToString(" · ").ifBlank { null })
         val matches = active.filter { !it.isCompleted && cloud.subject != null &&
+            MessageTime.matchesOccurrence(original, reference, it.deadlineMillis) &&
             ChangeIntent.topic(it.title) == ChangeIntent.topic(cloud.subject) }
         val choices = matches.ifEmpty { local?.candidates.orEmpty() }
         val item = cloud.copy(action = ProposalAction.NEEDS_REVIEW, patch = patch, candidates = choices,
+            evidenceQuote = source, referenceTimestampMillis = reference,
             timeUncertain = !cancel && (cloud.timeUncertain || local?.timeUncertain == true),
             pendingAction = if (cancel) ProposalAction.CANCEL else ProposalAction.UPDATE,
             changeSummary = if (cloud.timeUncertain && !cancel) MessageTime.reviewHint(patch.deadlineMillis)
                 else "请在本机选择要变更的原事项")
-        return (local?.targetTask ?: matches.singleOrNull())?.let { localParser.selectCandidate(item, it, emptyList()) } ?: item
+        val target = local?.targetTask?.takeIf { MessageTime.matchesOccurrence(original, reference, it.deadlineMillis) }
+            ?: matches.singleOrNull()
+        return target?.let { localParser.selectCandidate(item, it, emptyList()) } ?: item
     }
 
     private fun selectCloudInput(body: String, localProposals: List<ParsedProposalItem>): String? {

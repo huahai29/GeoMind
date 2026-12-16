@@ -95,6 +95,21 @@ internal object MessageTime {
         return schedule(clause, original)?.start
     }
 
+    /** 只比对原场次：日期单独出现时比较本地日，给出钟点时再比较时分。 */
+    fun matchesOccurrence(original: String?, reference: Long?, deadline: Long?): Boolean {
+        if (original == null) return true
+        val dated = hasDateHint(original)
+        val timed = hasClock(original)
+        if (!dated && !timed) return true
+        val instant = deadline ?: return false
+        val whenLocal = Instant.ofEpochMilli(instant).atZone(ZoneId.systemDefault())
+        if (dated && (reference == null && yearless(original) || date(original, reference) != whenLocal.toLocalDate()))
+            return false
+        if (!timed) return true
+        val expected = schedule(original, if (dated) reference else instant)?.start ?: return false
+        return expected / 60_000L == instant / 60_000L
+    }
+
     fun reviewHint(deadline: Long?): String {
         if (deadline == null) return "请核对新的日期和时间"
         val year = Instant.ofEpochMilli(deadline).atZone(ZoneId.systemDefault()).year

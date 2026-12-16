@@ -188,7 +188,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
         if (!NotificationCaptureStore.canContinueParsing(ticket)) return
         try {
             val db = GeoMindDatabase.getInstance(applicationContext)
-            val activeTasks = db.taskDao().getActiveTasks()
+            val activeTasks = db.taskDao().getProposalTasks()
             val allPlaces = db.placeDao().getAllPlaces()
             if (!NotificationCaptureStore.canContinueParsing(ticket)) return
             val connection = NotificationCloudSettings.connection(applicationContext)
