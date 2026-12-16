@@ -1,21 +1,13 @@
 package com.geomind.app
 
 import android.app.KeyguardManager
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
-import android.media.AudioAttributes
-import android.media.MediaPlayer
-import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.util.Log
 import android.widget.Toast
 import android.view.WindowManager
-import com.geomind.app.service.AlarmSoundService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.RepeatMode
@@ -77,15 +69,12 @@ import java.util.Locale
 /**
  * 系统级全屏闹钟响铃页面：
  * - 支持锁屏自动亮屏弹出（showWhenLocked + turnScreenOn）；
- * - 走独立闹钟声道（USAGE_ALARM）循环播放系统闹钟铃声 + 周期性震动；
+ * - 铃声和震动由系统通知渠道管理；本页面只处理展示与操作。
  * - 提供【关闭闹钟】/【5 分钟后再响】/【标记已解决】三大盲操按钮。
  */
 class AlarmAlertActivity : ComponentActivity() {
 
-    private var mediaPlayer: MediaPlayer? = null
-    private var vibrator: Vibrator? = null
     private var alarmPayload: ScheduledReminderPayload? = null
-    private var notificationId: Int = -1
     private var validation: kotlinx.coroutines.Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -98,10 +87,9 @@ class AlarmAlertActivity : ComponentActivity() {
                 AlarmAlertScreen(
                     onDismissAlarm = {
                         alarmPayload?.let { payload ->
-                            AlarmSoundService.silence(payload.taskId, payload.expectedRequestCode)
+                            cancelAlarmPresentation(payload)
                             com.geomind.app.service.AlarmJournal.mark(this, payload, "操作", "关闭")
                         }
-                        stopAlarmRingAndVibrate()
                         finish()
                     },
                     onSnoozeFiveMinutes = { applyReminderAction(snooze = true) },
@@ -123,20 +111,14 @@ class AlarmAlertActivity : ComponentActivity() {
             return
         }
         validation?.cancel()
-        stopAlarmRingAndVibrate(cancelNotification = false)
         alarmPayload = payload
-        notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
         validation = lifecycleScope.launch {
             try {
-                var started = false
                 (application as GeoMindApplication).database.taskDao().observeById(payload.taskId).collect { task ->
                     if (isFinishing || isDestroyed || alarmPayload != payload) return@collect
                     if (ReminderDeliveryGuard.evaluate(payload, task) !is ReminderDeliveryDecision.Deliver) {
-                        stopAlarmRingAndVibrate()
+                        cancelAlarmPresentation(payload)
                         finish()
-                    } else if (!started && !intent.getBooleanExtra(AlarmSoundService.EXTRA_SERVICE_RINGING, false)) {
-                        started = true
-                        startAlarmRingAndVibrate()
                     }
                 }
             } catch (e: CancellationException) {
@@ -145,11 +127,6 @@ class AlarmAlertActivity : ComponentActivity() {
                 if (alarmPayload == payload) finish()
             }
         }
-    }
-
-    override fun onDestroy() {
-        stopAlarmRingAndVibrate(cancelNotification = false)
-        super.onDestroy()
     }
 
     private fun configureLockScreenDisplay() {
@@ -169,80 +146,14 @@ class AlarmAlertActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
-    private fun startAlarmRingAndVibrate() {
-        runCatching {
-            val alarmUri = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_RINGTONE)
-                ?: RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_NOTIFICATION)
-                ?: return
-            val player = MediaPlayer()
-            mediaPlayer = player
-            player.setDataSource(this, alarmUri)
-            player.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-            )
-            player.isLooping = true
-            player.prepare()
-            player.start()
-        }.onFailure {
-            runCatching { mediaPlayer?.release() }
-            mediaPlayer = null
-            return
-        }
-
-        // 只有全屏页开始响铃后，才停掉通知渠道的备用铃声。
-        cancelAlarmNotification()
-
-        // 2. 闹钟节奏持续震动
-        runCatching {
-            vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-            }
-            val pattern = longArrayOf(0, 600, 400, 600, 800)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator?.vibrate(pattern, 0)
-            }
-        }
-    }
-
-    private fun stopAlarmRingAndVibrate(cancelNotification: Boolean = true) {
-        runCatching {
-            mediaPlayer?.let { mp ->
-                if (mp.isPlaying) mp.stop()
-                mp.release()
-            }
-            mediaPlayer = null
-        }
-        runCatching {
-            vibrator?.cancel()
-            vibrator = null
-        }
-        if (cancelNotification) cancelAlarmNotification()
-    }
-
-    private fun cancelAlarmNotification() {
-        if (notificationId > 0) {
-            runCatching {
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                alarmPayload?.let { nm.cancel(it.notificationTag, notificationId) }
-            }
-        }
+    private fun cancelAlarmPresentation(payload: ScheduledReminderPayload) {
+        TaskReminderScheduler.cancelAlarmPresentation(this, payload.taskId, payload.expectedRequestCode)
     }
 
     private fun applyReminderAction(snooze: Boolean) {
         val payload = alarmPayload ?: return
-        AlarmSoundService.silence(payload.taskId, payload.expectedRequestCode)
+        cancelAlarmPresentation(payload)
         validation?.cancel()
-        stopAlarmRingAndVibrate()
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -256,10 +167,6 @@ class AlarmAlertActivity : ComponentActivity() {
                 Toast.makeText(this@AlarmAlertActivity, "修改闹钟失败，请重试。", Toast.LENGTH_SHORT).show()
             }
         }
-    }
-
-    companion object {
-        const val EXTRA_NOTIFICATION_ID = "alarm_extra_notification_id"
     }
 }
 

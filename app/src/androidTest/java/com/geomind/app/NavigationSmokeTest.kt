@@ -6,7 +6,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.compose.ui.test.onAllNodesWithText
 import com.geomind.app.viewmodel.AppViewModel
@@ -39,12 +39,12 @@ class NavigationSmokeTest {
         }
         ui.onNodeWithText("隐私感知").performClick()
         ui.onNodeWithText("知途 · 隐私与感知中心").assertIsDisplayed()
-        // 未授予通知使用权的模拟器上也应能进入手动配置，不写入真实白名单。
+        // 筛选不授予读取权限，未连接监听时也可以使用。
         for (app in listOf("QQ / TIM", "微信")) {
             val toggle = ui.onNodeWithContentDescription("展开或收起" + app + "对话框列表")
             toggle.performScrollTo().performClick()
-            ui.onNodeWithText("关键词").performScrollTo().performClick().assertIsSelected()
-            ui.onNodeWithText("例如：班级").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("按关键词筛选候选会话").performScrollTo().performTextInput("班级")
+            ui.onNodeWithText("班级").performScrollTo().assertIsDisplayed()
             toggle.performScrollTo().performClick()
         }
         ui.onNodeWithText("清单").performClick()

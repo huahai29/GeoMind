@@ -34,7 +34,8 @@ data class NotificationInboxEntry(
     val packageName: String,
     val notificationTitle: String,
     val receivedAt: Long,
-    val payload: String?
+    val payload: String?,
+    val conversationKey: String? = null
 )
 
 @Entity(tableName = "pending_reminder_changes")
@@ -58,6 +59,9 @@ enum class SourceType(val label: String) {
     SHARE_TEXT("文本导入"),
     NOTIFICATION("通知栏感知")
 }
+
+/** 这里只记录系统已接收或超过补偿窗口，不代表硬件发声。 */
+enum class ReminderResolution { SUBMITTED, MISSED }
 
 enum class UserFeedbackAction {
     ACCEPTED,
@@ -88,7 +92,12 @@ data class TaskEntity(
     val placeKeyword: String? = null,
     val version: Int = 1,
     val isCompleted: Boolean = false,
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    // 取消不是普通「已完成」；用于本机重放保护，用户手动恢复时清除。
+    val cancelledAtMillis: Long? = null,
+    // 小睡只改本次触发，不改原来的提前量。与可清空的诊断记录分别持久化。
+    val snoozedFromMillis: Long? = null,
+    val reminderResolution: ReminderResolution? = null
 ) {
     companion object {
         // 兼容现有非空 Room 列；缺少发送时间时不能拿导入时间作为版本水位。

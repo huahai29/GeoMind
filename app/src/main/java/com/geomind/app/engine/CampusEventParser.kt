@@ -38,25 +38,34 @@ internal fun parseCampusEventClause(
         else CampusNotice.inferTitle(clause, rawSubject)
     // 预习报告、材料和作业可以只是课程通知里的要求。按事项名称判断类别。
     val category = CampusNotice.category(title)
-    val available = activeTasks.filter { !it.isCompleted && it.category != TaskCategory.BILL && it.category != TaskCategory.DELIVERY }
+    val occurrence = if (cancellation?.wholeTask == true) cancellation.subjectText else MessageTime.beforeChange(clause)
+    val available = activeTasks.filter { !it.isCompleted && it.category != TaskCategory.BILL && it.category != TaskCategory.DELIVERY &&
+        MessageTime.matchesOccurrence(occurrence, referenceTimestampMillis, it.deadlineMillis) }
     val unnamed = isChangeIntent && (subject.isBlank() || subject.startsWith("因为") ||
         subject.startsWith("由于") || clause.startsWith("取消原定安排") || clause.startsWith("取消集合环节") ||
         clause.startsWith("补充"))
-    val possible = if (unnamed) available else activeTasks.filter { task ->
-        !task.isCompleted && task.category != TaskCategory.BILL && task.category != TaskCategory.DELIVERY &&
-            (ChangeIntent.topic(taskEventName(task, knownPlaces)) == subject ||
-                EVENTS.any { it in task.title && it in subjectText } || task.title in subjectText)
+    val possible = when {
+        ChangeIntent.separateSession(clause) -> emptyList()
+        clause.startsWith("取消集合环节") && PHOTO_CONTEXT.containsMatchIn(clause) ->
+            available.filter { PHOTO_CONTEXT.containsMatchIn(it.title) }
+        unnamed -> available
+        else -> available.filter { task ->
+            ChangeIntent.topic(taskEventName(task, knownPlaces)) == subject ||
+                EVENTS.any { it in task.title && it in subjectText } || task.title in subjectText
+        }
     }
     val exact = possible.filter { subject.length >= 2 && subject !in GENERIC && ChangeIntent.topic(taskEventName(it, knownPlaces)) == subject }
-    val oldTime = MessageTime.beforeChange(clause)?.let { MessageTime.parse(it, referenceTimestampMillis) }
-    val matchedExisting = selected ?: possible.singleOrNull()?.takeIf { unnamed && cancellation?.wholeTask != true } ?: exact.singleOrNull() ?: oldTime?.let { old ->
-        exact.singleOrNull { it.deadlineMillis == old }
-    }
+    val matchedExisting = selected?.takeIf { it in available } ?:
+        possible.singleOrNull()?.takeIf { unnamed && cancellation?.wholeTask != true } ?: exact.singleOrNull()
 
     if (matchedExisting != null && messageTimestampMillis != null && messageTimestampMillis < matchedExisting.sourceTimestampMillis) {
         return ParsedProposalItem(ProposalAction.STALE_SOURCE, matchedExisting, TaskPatch(),
             changeSummary = "消息早于当前已确认版本，已拦截变更", evidenceQuote = clause,
             sourceApp = sourceApp, sourceTimestampMillis = messageTimestampMillis, maskedPreview = maskedPreview)
+    }
+    if (matchedExisting != null && isChangeIntent && parsedDeadline != null) {
+        parsedDeadline = MessageTime.onOriginalDay(timeText, referenceTimestampMillis, matchedExisting.deadlineMillis)
+            ?: parsedDeadline
     }
     if (matchedExisting?.deadlineMillis != null && parsedDeadline == null && "取消原定安排" in clause &&
         MessageTime.hasDateHint(target) && !MessageTime.hasClock(target) && referenceTimestampMillis != null) {
@@ -86,21 +95,22 @@ internal fun parseCampusEventClause(
     if (cancellation != null && !wholeCancellation && requirementChange == null) {
         return review("请核对取消范围和原安排，确认后可在清单手动修改")
     }
+    val inferredDate = referenceTimestampMillis == null && MessageTime.yearless(timeText) && parsedDeadline != null
+    val dateWarning = if (inferredDate) MessageTime.reviewHint(parsedDeadline) else null
     if (matchedExisting == null && (isChangeIntent || cancellation != null || possible.isNotEmpty())) {
         val candidates = exact.ifEmpty { possible }
         return review(
-            if (candidates.isEmpty()) "未匹配到原安排，请手动关联已有事项或忽略" else "请选择对应事项，若均不匹配请忽略",
+            listOfNotNull(dateWarning, if (candidates.isEmpty()) "未匹配到原安排，请手动关联已有事项或忽略"
+                else "请选择对应事项，若均不匹配请忽略").joinToString("；"),
             candidates,
-            checkTime = cancellation == null && parsedDeadline == null && MessageTime.hinted(target),
+            checkTime = cancellation == null && (inferredDate || parsedDeadline == null && MessageTime.hinted(target)) && "时间不变" !in clause,
             patch = if (wholeCancellation) TaskPatch() else TaskPatch(deadlineMillis = parsedDeadline,
                 placeKeyword = parsedPlace, detailAppend = requirementChange ?: detail)
         ).copy(subject = subject, pendingAction = if (wholeCancellation) ProposalAction.CANCEL else ProposalAction.UPDATE)
     }
 
-    if (referenceTimestampMillis == null && MessageTime.yearless(timeText) && parsedDeadline != null) {
-        val year = java.time.Instant.ofEpochMilli(parsedDeadline).atZone(java.time.ZoneId.systemDefault()).year
-        val note = if (parsedDeadline <= System.currentTimeMillis()) "已过期，跨年请手动改年份" else "请确认年份"
-        return review("无发送时间，暂按 $year 年推断，$note", checkTime = true,
+    if (dateWarning != null && cancellation == null) {
+        return review(dateWarning, checkTime = true,
             patch = TaskPatch(title = title.takeIf { matchedExisting == null }, category = category.takeIf { matchedExisting == null },
                 deadlineMillis = parsedDeadline, placeKeyword = parsedPlace, detailAppend = detail))
     }
@@ -155,9 +165,8 @@ internal fun parseCampusEventClause(
             )
         }
 
-        if (messageTimestampMillis == null && !isChangeIntent &&
-            (newDeadline != null || newPlace != null) && matchedExisting.sourceTimestampMillis > 0) {
-            return review("发送时间未知，安排与已确认事项冲突。请选择原事项后再次核对", listOf(matchedExisting),
+        if (!isChangeIntent && (newDeadline != null || newPlace != null)) {
+            return review("时间或地点与已确认事项冲突。请选择原事项后再次核对", listOf(matchedExisting),
                 patch = TaskPatch(deadlineMillis = newDeadline, placeKeyword = newPlace, detailAppend = newDetail))
                 .copy(targetTask = null, pendingAction = ProposalAction.UPDATE)
         }
@@ -211,7 +220,7 @@ private data class CampusCancellation(val subjectText: String, val wholeTask: Bo
 private fun campusCancellation(clause: String): CampusCancellation? {
     if (!CANCELLATION_MENTION.containsMatchIn(clause)) return null
     val cancellation = CANCELLATION.find(clause) ?: return CampusCancellation(clause, false)
-    if (clause.startsWith("取消集合环节")) return CampusCancellation("", false, "取消集合环节，拍照照常")
+    if (clause.startsWith("取消集合环节")) return CampusCancellation("", false, clause)
     val before = clause.substring(0, cancellation.range.first).trim()
     val after = clause.substring(cancellation.range.last + 1).trim()
     val subject = before.ifEmpty { after }

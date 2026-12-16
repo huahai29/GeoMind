@@ -59,6 +59,7 @@ import com.geomind.app.ui.theme.BrandGreen
 @Composable
 internal fun TaskListScreen(
     tasks: List<TaskEntity>,
+    pendingReminderIds: Set<Long>,
     revisions: List<TaskRevisionEntity>,
     incompleteNotifications: List<IncompleteNotificationCard>,
     formatTime: (Long?) -> String,
@@ -268,6 +269,7 @@ internal fun TaskListScreen(
                     items(groupTasks, key = { "grp_${group.name}_${it.id}" }) { task ->
                         TaskCard(
                             task = task,
+                            pendingReminder = task.id in pendingReminderIds,
                             formatTime = formatTime,
                             onToggle = { onToggleComplete(task) },
                             onEdit = { onEdit(task) },
@@ -280,6 +282,7 @@ internal fun TaskListScreen(
             items(filtered, key = { "task_${it.id}" }) { task ->
                 TaskCard(
                     task = task,
+                    pendingReminder = task.id in pendingReminderIds,
                     formatTime = formatTime,
                     onToggle = { onToggleComplete(task) },
                     onEdit = { onEdit(task) },

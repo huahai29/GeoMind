@@ -245,7 +245,10 @@ class ImportRegressionTest {
             nowMillis = now
         )
         assertFalse(plan.isAllFeasible)
-        assertEquals("预计迟到 18 分钟", plan.stops.first().closeWarning)
+        // 步行 19 分钟、1 分钟后截止：到达时已迟 18 分钟，另需 4 分钟办理。
+        assertEquals(18, plan.stops.first().legWalkMinutes - 1)
+        assertEquals("预计办完时超过截止 22 分钟", plan.stops.first().closeWarning)
+        assertEquals("预计办完时超过截止 26 分钟", plan.stops.last().closeWarning)
         assertEquals(0, plan.stops.last().legWalkMinutes)
         assertEquals(0, plan.stops.last().legDistanceMeters)
         assertEquals(RouteDistanceSource.AMAP_WALK_ROADNET, plan.distanceSource)

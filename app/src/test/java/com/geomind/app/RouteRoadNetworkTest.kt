@@ -12,6 +12,8 @@ import com.geomind.app.service.AmapStatus
 import com.geomind.app.service.WalkMatrixResult
 import com.geomind.app.ui.routeRoadLabel
 import com.geomind.app.ui.unavailableRouteMapMessage
+import java.time.LocalDate
+import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -48,8 +50,9 @@ class RouteRoadNetworkTest {
         val tB = TaskEntity(id = 102, title = "打印报告", placeId = 2, placeKeyword = placeB.name)
         val placeMap = mapOf(1L to placeA, 2L to placeB, 3L to dest)
 
+        val noon = LocalDate.of(2026, 12, 16).atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         // 1. 纯离线直线估算时，认为先去直线更近的 A
-        val offlinePlan = engine.planRoute(start, listOf(tA, tB), placeMap, dest)
+        val offlinePlan = engine.planRoute(start, listOf(tA, tB), placeMap, dest, noon)
         assertEquals(RouteDistanceSource.OFFLINE_ESTIMATE, offlinePlan.distanceSource)
         assertEquals("隔墙菜鸟点", offlinePlan.stops.first().place.name)
 
@@ -86,7 +89,7 @@ class RouteRoadNetworkTest {
                 WalkLegMetrics(distanceMeters = 300, durationMinutes = 4, isRoadNetwork = true)
         )
 
-        val roadNetPlan = engine.planRouteWithWalkMatrix(start, listOf(tA, tB), placeMap, dest, matrix)
+        val roadNetPlan = engine.planRouteWithWalkMatrix(start, listOf(tA, tB), placeMap, dest, matrix, noon)
         assertEquals(RouteDistanceSource.AMAP_WALK_ROADNET, roadNetPlan.distanceSource)
         assertEquals("校门打印店", roadNetPlan.stops[0].place.name)
         assertEquals("隔墙菜鸟点", roadNetPlan.stops[1].place.name)

@@ -559,7 +559,7 @@ fun AmapPlacePickerDialog(
 
     var placeName by rememberSaveable(initialPlaceName) { mutableStateOf(initialPlaceName) }
     var nameEdited by rememberSaveable(initialPlaceName) { mutableStateOf(false) }
-    var closeHourText by remember { mutableStateOf("22") }
+    var closeHourText by rememberSaveable { mutableStateOf("22") }
     var isCommonDest by rememberSaveable(createDestination) { mutableStateOf(createDestination) }
     var latInput by rememberSaveable { mutableStateOf(initialCenter.latitude.toString()) }
     var lngInput by rememberSaveable { mutableStateOf(initialCenter.longitude.toString()) }
@@ -744,6 +744,11 @@ fun AmapPlacePickerDialog(
                 )
 
                 if (!editCoordinatesOnly) {
+                    Text(
+                        if (nameEdited) "已保留手动名称。清空后点选地图地点可重新填入。"
+                        else "点选地图上的地点标注可自动填入名称，也可以自己填写。",
+                        fontSize = 12.sp
+                    )
                     OutlinedTextField(
                         value = placeName,
                         onValueChange = { placeName = it; nameEdited = it.isNotBlank() },

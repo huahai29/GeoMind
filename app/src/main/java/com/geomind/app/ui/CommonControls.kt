@@ -41,7 +41,11 @@ internal fun BadgePill(text: String, bg: Color, fg: Color) {
 }
 
 @Composable
-internal fun PermissionRow(title: String, granted: Boolean, onAction: () -> Unit) {
+internal fun PermissionRow(
+    title: String, granted: Boolean,
+    status: String = if (granted) "已授权 ✓" else "未授权，请前往开启",
+    onAction: (() -> Unit)?
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -50,24 +54,15 @@ internal fun PermissionRow(title: String, granted: Boolean, onAction: () -> Unit
         Column(modifier = Modifier.weight(1f)) {
             Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Text(
-                text = if (granted) "已授权 ✓" else "未授权（可点右侧前往开启）",
+                text = status,
                 fontSize = 11.sp,
                 color = if (granted) BrandGreen else BrandAmber
             )
         }
-        TextButton(onClick = onAction) {
+        if (onAction != null) TextButton(onClick = onAction) {
             Text(if (granted) "去管理" else "去开启")
         }
     }
-}
-
-internal fun backgroundGuide(manufacturer: String): String = when (manufacturer.lowercase()) {
-    "vivo", "iqoo" -> "① 电池中允许知途后台高耗电  ② 权限管理中允许自启动"
-    "xiaomi", "redmi" -> "① 应用省电策略设为无限制  ② 允许后台自启动"
-    "oppo", "oneplus", "realme" -> "① 应用耗电管理允许后台活动  ② 允许自启动"
-    "huawei", "honor" -> "① 在兼容 Android 的系统中打开应用启动管理  ② 改为手动并允许自启动、后台活动"
-    "samsung" -> "① 从深度休眠应用中移出知途  ② 应用电池设置选择不受限制"
-    else -> "① 打开知途应用详情中的电池设置  ② 允许后台使用并选择不受限制"
 }
 
 internal fun Context.openSystemSettings(intent: Intent) {

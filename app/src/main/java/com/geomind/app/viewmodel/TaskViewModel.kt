@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 
@@ -30,6 +31,8 @@ internal class TaskViewModel @javax.inject.Inject constructor(
     private val _toastMessage = session._toastMessage
     private val _selectedTaskIds = session._selectedTaskIds
     private val _selectedDestinationId = session._selectedDestinationId
+    val pendingReminderIds = repository.observePendingTaskIds().map { it.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
     val recentRevisions: StateFlow<List<TaskRevisionEntity>> = repository.observeRecentRevisions()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

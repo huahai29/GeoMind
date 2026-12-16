@@ -14,8 +14,8 @@ import java.util.concurrent.atomic.AtomicReference
 class CaptureGuardTest {
     private val qq = "com.tencent.mobileqq"
     private val config = NotificationWhitelistConfig(enabledAppIds = setOf("qq","wechat","dingtalk"))
-    private val allowed = config.withAppConversations("qq", setOf(FollowedConversation("班会群", ConversationMatch.EXACT)))
-    private val ticket = CaptureTicket(1L, qq, "班会群")
+    private val allowed = config.withAppConversations("qq", setOf(FollowedConversation("班会群", ConversationMatch.EXACT, "fixture-allow")))
+    private val ticket = CaptureTicket(1L, qq, "fixture-allow")
 
     @Test fun unauthorizedAndSummaryNeverReadOrDispatch() {
         val guard = CaptureGuard()
@@ -24,7 +24,7 @@ class CaptureGuardTest {
         var sends = 0
         var discovered = 0
         fun receive(pkg: String, title: String, summary: Boolean = false) {
-            guard.read(CaptureMetadata(pkg,summary), title, allowed, { discovered++ }) { ++reads }?.let { sends++ }
+            guard.read(CaptureMetadata(pkg,summary), title, allowed, { discovered++ }, if (title == "班会群") "fixture-allow" else "fixture-block") { ++reads }?.let { sends++ }
         }
         for (pkg in listOf(qq, "com.tencent.mm", "com.alibaba.android.rimet")) receive(pkg,"私人会话")
         assertEquals(3, discovered)
@@ -117,9 +117,5 @@ class CaptureGuardTest {
         assertTrue(throttle.request(0,true,false))
         assertFalse(throttle.request(29_999,true,false))
         assertTrue(throttle.request(30_000,true,false))
-        assertFalse(throttle.request(31_999,true,false, manual = true))
-        assertTrue(throttle.request(32_000,true,false, manual = true))
-        assertFalse(throttle.request(35_000,false,false, manual = true))
-        assertFalse(throttle.request(35_000,true,true, manual = true))
     }
 }

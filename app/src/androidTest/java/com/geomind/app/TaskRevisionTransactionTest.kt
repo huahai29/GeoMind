@@ -176,8 +176,20 @@ class TaskRevisionTransactionTest {
             val task = TaskEntity(title = "班会", version = 2, remindAtMillis = 6000L)
             val id = withDatabase(Room.databaseBuilder(context, GeoMindDatabase::class.java, fixture).build()) { db ->
                 val taskId = db.taskDao().insert(task)
-                db.taskRevisionDao().insert(revision(taskId, 2).copy(confirmedAtMillis = 1000L))
                 val sql = db.openHelper.writableDatabase
+                // 不能只倒退 user_version；真实 v1 的 tasks 不含 v7 新增的三列。
+                sql.execSQL("""CREATE TABLE tasks_v1 (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL,
+                    category TEXT NOT NULL, sourceType TEXT NOT NULL, sourceApp TEXT, sourceQuote TEXT,
+                    sourceTimestampMillis INTEGER NOT NULL, deadlineMillis INTEGER, remindAtMillis INTEGER,
+                    alarmRequestCode INTEGER NOT NULL, placeId INTEGER, placeKeyword TEXT, version INTEGER NOT NULL,
+                    isCompleted INTEGER NOT NULL, updatedAtMillis INTEGER NOT NULL)""")
+                sql.execSQL("""INSERT INTO tasks_v1 SELECT id, title, detail, category, sourceType, sourceApp,
+                    sourceQuote, sourceTimestampMillis, deadlineMillis, remindAtMillis, alarmRequestCode, placeId,
+                    placeKeyword, version, isCompleted, updatedAtMillis FROM tasks""")
+                sql.execSQL("DROP TABLE tasks")
+                sql.execSQL("ALTER TABLE tasks_v1 RENAME TO tasks")
+                db.taskRevisionDao().insert(revision(taskId, 2).copy(confirmedAtMillis = 1000L))
                 // 还原 v1 表和索引，然后构造旧版允许的同版本重复历史。
                 sql.execSQL("DROP TABLE legacy_task_revisions")
                 sql.execSQL("DROP TABLE task_write_receipts")
@@ -195,7 +207,8 @@ class TaskRevisionTransactionTest {
             }
             val migrated = Room.databaseBuilder(context, GeoMindDatabase::class.java, fixture)
                 .addMigrations(GeoMindDatabase.MIGRATION_1_2, GeoMindDatabase.MIGRATION_2_3,
-                    GeoMindDatabase.MIGRATION_3_4, GeoMindDatabase.MIGRATION_4_5, GeoMindDatabase.MIGRATION_5_6).build()
+                    GeoMindDatabase.MIGRATION_3_4, GeoMindDatabase.MIGRATION_4_5, GeoMindDatabase.MIGRATION_5_6,
+                    GeoMindDatabase.MIGRATION_6_7).build()
             withDatabase(migrated) { db ->
                 assertEquals(task.copy(id = id), db.taskDao().getById(id))
                 val history = db.taskRevisionDao().observeRevisionsForTask(id).first()

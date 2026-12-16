@@ -28,6 +28,8 @@ internal class TaskRepository @javax.inject.Inject constructor(private val db: G
     fun observePlaces() = placeDao.observeAllPlaces()
     fun observeRecentRevisions() = revisionDao.observeRecentRevisions()
     fun observeTask(id: Long) = taskDao.observeTask(id)
+    fun observePendingTaskIds() = db.reminderChangeDao().observePendingTaskIds()
+    suspend fun proposalTasks() = taskDao.getProposalTasks()
     suspend fun activeTasks() = taskDao.getActiveTasks()
     suspend fun allPlaces() = placeDao.getAllPlaces()
 

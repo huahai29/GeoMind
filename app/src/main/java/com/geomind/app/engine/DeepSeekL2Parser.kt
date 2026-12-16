@@ -12,6 +12,8 @@ import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
@@ -26,6 +28,7 @@ import kotlin.coroutines.resumeWithException
 
 internal class CloudPermission(
     private val allowed: () -> Boolean,
+    val waitsForPermit: Boolean = true,
     val onSend: () -> Unit
 ) : () -> Boolean {
     override fun invoke() = allowed()
@@ -96,16 +99,33 @@ class DeepSeekL2Parser(
         if (!allowRequest()) throw IOException("云解析授权已关闭")
         val requestBytes = requestJson.toString().toByteArray(Charsets.UTF_8)
         if (requestBytes.size > MAX_REQUEST_BYTES) throw IOException("云解析请求过大")
-        if (!cloudCalls.tryAcquire()) throw IOException("已有云解析正在进行")
+        // Background notifications can wait within the existing total deadline.
+        // Foreground imports keep the immediate offline fallback when the relay is busy.
+        if ((allowRequest as? CloudPermission)?.waitsForPermit == true) {
+            cloudCalls.acquire()
+        } else if (!cloudCalls.tryAcquire()) throw IOException("已有云解析正在进行")
 
         val responseBodyText = try {
+            currentCoroutineContext().ensureActive()
+            if (!allowRequest()) throw IOException("云解析授权已撤销")
             val token = accessToken()
             if (token.isBlank()) throw IOException("云解析访问令牌未配置")
+            val body = requestBytes.toRequestBody(JSON_MEDIA_TYPE)
+            // Recheck again at the payload write boundary, not just during route/connection setup.
+            val guardedBody = object : RequestBody() {
+                override fun contentType() = body.contentType()
+                override fun contentLength() = body.contentLength()
+                override fun writeTo(sink: BufferedSink) {
+                    if (!allowRequest()) throw IOException("云解析授权已撤销")
+                    (allowRequest as? CloudPermission)?.onSend?.invoke()
+                    body.writeTo(sink)
+                }
+            }
             val request = Request.Builder()
                 .url(config.endpointUrl)
                 .header("Authorization", "Bearer $token")
                 .header("Content-Type", "application/json")
-                .post(requestBytes.toRequestBody(JSON_MEDIA_TYPE))
+                .post(guardedBody)
                 .build()
 
             currentCoroutineContext().ensureActive()
@@ -113,7 +133,6 @@ class DeepSeekL2Parser(
             // OkHttp 排队和建连期间可能撤权，在真正发送每次网络请求前再核对。
             val guarded = client.newBuilder().addNetworkInterceptor { chain ->
                 if (!allowRequest()) throw IOException("云解析授权已撤销")
-                (allowRequest as? CloudPermission)?.onSend?.invoke()
                 chain.proceed(chain.request())
             }.build()
             guarded.newCall(request).awaitBody()
@@ -275,17 +294,24 @@ class DeepSeekL2Parser(
             var timeUncertain = obj.optBoolean("time_uncertain", false)
 
             // 防错守卫 3：消息发送时间未知时，若原文仅含相对日期（不含明确年月日/月日），禁止采信模型臆测的日期
-            if (messageTimestampMillis == null && deadlineMillis != null && !EXPLICIT_DATE_REGEX.containsMatchIn(restoredQuote)) {
-                deadlineMillis = null
-                timeUncertain = true
-            }
-            if (messageTimestampMillis == null && RELATIVE_DATE_HINT_REGEX.containsMatchIn(restoredQuote)) {
-                timeUncertain = true
+            if (messageTimestampMillis == null) {
+                // 模型不决定缺失年份，也不能把非法月日修正为另一天。
+                val timeText = CampusNotice.timeText(restoredQuote)
+                if (MessageTime.yearless(timeText)) {
+                    deadlineMillis = MessageTime.schedule(timeText, null)?.start
+                    timeUncertain = true
+                } else if (MessageTime.hinted(timeText) || deadlineMillis != null) {
+                    deadlineMillis = MessageTime.schedule(timeText, null)?.start
+                    timeUncertain = timeUncertain || deadlineMillis == null
+                }
             }
 
             val changeSummary = session.restoreNullable(obj.boundedString("reason", 280) ?: obj.boundedString("change_summary", 280))
             val keepPlace = "地点" in preserve || "地点不变" in restoredQuote
-            if ("时间" in preserve || "时间不变" in restoredQuote) deadlineMillis = null
+            if ("时间" in preserve || "时间不变" in restoredQuote) {
+                deadlineMillis = null
+                timeUncertain = false
+            }
 
             val finalAction = if (parsedAction == ProposalAction.UPDATE &&
                 title == null &&
@@ -358,8 +384,6 @@ class DeepSeekL2Parser(
         private const val MAX_RESPONSE_BYTES = 128L * 1024
         private const val MAX_ITEMS = 12
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private val EXPLICIT_DATE_REGEX = Regex("""(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}|\d{1,2}月\d{1,2}[日号])""")
-        private val RELATIVE_DATE_HINT_REGEX = Regex("""今天|明天|明早|明晚|后天|本周|这周|下周|今晚|明上午""")
 
         fun defaultHttpClient(timeoutSeconds: Long = 20L): OkHttpClient =
             OkHttpClient.Builder()

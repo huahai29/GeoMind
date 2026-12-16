@@ -33,13 +33,10 @@ internal fun rememberReminderPermission(importVm: ImportViewModel, privacyVm: Pr
     val notificationRelay by privacyVm.notificationRelay.collectAsState()
     val coroutineScope = rememberCoroutineScope()
     val appContext = LocalContext.current
-    var askImportConsent by remember(notificationRelay) {
-        mutableStateOf(notificationRelay != null && NotificationCloudSettings.importConsent(appContext) == null)
-    }
-    if (askImportConsent) {
+    val importConsent by NotificationCloudSettings.imports.collectAsState()
+    if (notificationRelay != null && importConsent == null) {
         fun decide(allowed: Boolean) {
             NotificationCloudSettings.setImportConsent(appContext, allowed)
-            askImportConsent = false
         }
         AlertDialog(onDismissRequest = { decide(false) },
             title = { Text("允许粘贴和截图使用云解析？") },

@@ -1,6 +1,5 @@
 package com.geomind.app.ui
 
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -71,50 +70,42 @@ internal fun PrivacyCenterScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     val reconnect by NotificationCaptureStore.needsReconnect.collectAsState()
     val notifEnabled by NotificationCaptureStore.hasSystemAccess.collectAsState()
-    var alarm by remember(context) { mutableStateOf(TaskReminderScheduler.capabilities(context)) }
-    val reminderEnabled = alarm.canPost && alarm.sound
-    val fullScreenAlarmAllowed = alarm.fullScreen
-    val exactAlarmAllowed = alarm.exact
-
-    DisposableEffect(lifecycleOwner) {
+    var permissions by remember(context) { mutableStateOf(TaskReminderScheduler.capabilities(context)) }
+    DisposableEffect(lifecycleOwner, context) {
+        // Lifecycle 注册后若已在前台也会收到 ON_RESUME，即进入 Tab 3 和返回均检查。
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 NotificationCaptureStore.requestConnection(context)
-                val refreshed = TaskReminderScheduler.capabilities(context)
-                if (refreshed.exact != alarm.exact) onRescheduleReminders()
-                alarm = refreshed
+                val previous = permissions
+                permissions = TaskReminderScheduler.capabilities(context)
+                if (permissions.exact != previous.exact) onRescheduleReminders()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-
+    val reminderEnabled = permissions.canPost && permissions.sound
+    val fullScreenAlarmAllowed = permissions.fullScreen
+    val exactAlarmAllowed = permissions.exact
     val connected by NotificationCaptureStore.isListenerConnected.collectAsState()
     val grants = listOf(notifEnabled, reminderEnabled, fullScreenAlarmAllowed, exactAlarmAllowed)
     val ready = permissionsReady(grants, connected)
     var hidden by remember(lockEnabled) { mutableStateOf(com.geomind.app.PrivacySettings.hidden(context)) }
-    var confirm by remember { mutableStateOf<String?>(null) }
-    val allData = "本机全部数据"
-    val privacyData = "隐私诊断"
-    val alarmData = "提醒诊断"
-    val auditData = "解析审计"
+    var confirm by remember { mutableStateOf<ClearTarget?>(null) }
     confirm?.let { selection ->
         AlertDialog(onDismissRequest = { confirm = null },
-            title = { Text("清空" + selection + "？") },
-            text = { Text(if (selection == allData)
-                "将清除本机全部事项、地点、导入记录、白名单、云解析配置、历史和诊断记录，并撤销未触发的闹钟。此操作不可恢复。"
-                else "仅删除" + selection + "记录，保留待办和已设置的闹钟。此操作不可恢复。") },
+            title = { Text("清空${selection.label}？") },
+            text = { Text(selection.warning) },
             confirmButton = { TextButton(onClick = {
-                when (selection) {
-                    allData -> onClearAll()
-                    alarmData -> onClearTraces()
-                    privacyData -> onClearMetrics()
-                    auditData -> onClearAudit()
-                }
                 confirm = null
+                when (selection) {
+                    ClearTarget.ALL -> onClearAll()
+                    ClearTarget.REMINDERS -> onClearTraces()
+                    ClearTarget.PRIVACY -> onClearMetrics()
+                    ClearTarget.AUDIT -> onClearAudit()
+                }
             }) { Text("确认清空", color = BrandRed) } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } })
     }
@@ -125,30 +116,29 @@ internal fun PrivacyCenterScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text(when {
-                !notifEnabled -> "可先设置群名或联系人关键词。接收消息还需在下方授予通知使用权。"
-                !connected -> "通知使用权已授权，监听尚未连接。可先配置关键词，再到下方重新连接。"
-                else -> "通知监听已连接。请开启感知，选择 QQ 或微信，再添加群名或联系人关键词。"
-            }, fontSize = 12.sp)
-        }
-        item { NotificationWhitelistCard(whitelistConfig, onRemoved, onUpdateWhitelist) }
-        item {
             key(grants, connected, reconnect) {
                 Disclosure(if (ready) "系统权限已全部就绪（4/4）" else
-                "系统权限（" + grants.count { it } + "/4）" + if (notifEnabled && !connected) " · 已授权，监听未连接" else "",
+                "系统权限（" + grants.count { it } + "/4）" + if (!connected) " · 监听未连接" else "",
                     initiallyOpen = !ready, ready = ready) {
                     if (notifEnabled && !connected) {
-                        TextButton(onClick = { NotificationCaptureStore.requestConnection(context, manual = true) }) { Text("重新连接通知监听") }
+                        TextButton(onClick = { NotificationCaptureStore.requestConnection(context, manual = true) }) {
+                            Text("重新连接通知监听")
+                        }
                     }
-                    if (reconnect && notifEnabled && !connected) {
+                    if (notifEnabled && !connected && reconnect) {
                         Text("系统连接已断开，请点「去管理」将知途开关关闭再重新打开即可恢复", color = BrandAmber)
                         TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
                             Text("去管理")
                         }
                     }
                     PermissionRow(
-                        title = "通知使用权（QQ、微信等）",
+                        title = "通知使用权",
                         granted = notifEnabled,
+                        status = when {
+                            !notifEnabled -> "未授权，不会接收通知"
+                            !connected -> "已授权，等待系统连接"
+                            else -> "已连接 ✓"
+                        },
                         onAction = {
                             context.openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         }
@@ -157,9 +147,15 @@ internal fun PrivacyCenterScreen(
                     PermissionRow(
                         title = "本应用的提醒通知与铃声",
                         granted = reminderEnabled,
+                        status = when {
+                            !permissions.notifications -> "通知总开关已关闭"
+                            !permissions.channel -> "闹钟通知渠道已关闭"
+                            !permissions.sound -> "闹钟渠道静音或重要程度过低"
+                            else -> "通知与渠道铃声已开启 ✓"
+                        },
                         onAction = {
                             val manageReminder = Intent(
-                                if (notificationManager.areNotificationsEnabled()) {
+                                if (permissions.notifications) {
                                     Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS
                                 } else {
                                     Settings.ACTION_APP_NOTIFICATION_SETTINGS
@@ -174,6 +170,7 @@ internal fun PrivacyCenterScreen(
                         PermissionRow(
                             title = "锁屏全屏闹钟",
                             granted = fullScreenAlarmAllowed,
+                            status = if (fullScreenAlarmAllowed) "已授权 ✓" else "不影响精确调度，到点可通过闹钟通知提醒",
                             onAction = {
                                 val settingsIntent = Intent(
                                     Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
@@ -182,9 +179,13 @@ internal fun PrivacyCenterScreen(
                                 context.openSystemSettings(settingsIntent)
                             }
                         )
-                        HorizontalDivider()
+                    } else {
+                        PermissionRow("锁屏全屏闹钟", true, "此版本无需单独授权", null)
                     }
-                    PermissionRow(
+                    HorizontalDivider()
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                        PermissionRow("Android 精确闹钟权限", true, "此版本无需单独授权", null)
+                    } else PermissionRow(
                         title = "Android 精确闹钟权限（防漏定时提醒）",
                         granted = exactAlarmAllowed,
                         onAction = {
@@ -199,6 +200,7 @@ internal fun PrivacyCenterScreen(
                 }
             }
         }
+        item { NotificationWhitelistCard(whitelistConfig, onRemoved, onUpdateWhitelist) }
         item {
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -214,21 +216,26 @@ internal fun PrivacyCenterScreen(
                 }
             }
         }
-        item { PrivacyRecords { confirm = privacyData } }
+        item {
+            Text("合规说明与实测诊断", fontWeight = FontWeight.SemiBold, color = Color(0xFF475569), fontSize = 13.sp)
+        }
+        item { PrivacyRecords { confirm = ClearTarget.PRIVACY } }
         item {
             ReminderRecords(traces, tasks, hidden, onCheck = {
                 context.openSystemSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.fromParts("package", context.packageName, null)))
-            }, onClear = { confirm = alarmData })
+            }, onClear = { confirm = ClearTarget.REMINDERS })
         }
         item {
             Disclosure("隐私边界与数据存储说明") {
                 Text("事项、地点、变更历史、待核对消息和审计日志保存在本机，数据库未单独加密。已确认事项可能保留原文和取件码。")
-                Text("未获准的会话不读正文。候选会话发现仅使用通知标题。截图识字在本机完成，云解析需另行授权。高德授权后地图、定位和路网查询可能发送位置与路线坐标。")
+                Text("QQ、微信和钉钉只处理明确授权的系统会话，不按群名或关键词放行。部分应用或旧版 Android 不提供可核验会话，可手动粘贴或导入截图。其他应用可按 App 授权，加入会话后仅监听所选；移出最后一条不恢复整 App 接收。候选资料仅暂存内存。")
+                Text("截图在本机识字。云解析需另行授权。高德授权后地图、定位和路网查询可能发送位置与路线坐标。")
             }
         }
         item {
-            Disclosure("实测诊断与解析审计") {
+            Disclosure("实测诊断与解析审计 · ${logs.size} 条") {
+                RelayDiagnostics(onEnableRelay, onConfigureRelay)
                 Text("当前设备 · " + NotificationCaptureStore.currentDeviceLabel, fontSize = 12.sp)
                 notificationMetrics.forEach { m ->
                     Text("• ${m.sourceName} · 完整正文 ${m.completeBodyCount}/${m.receivedCount} · 空壳 ${m.emptyShellCount} · 残缺 ${m.truncatedCount} · 平均 ${m.avgLatencyMs}ms · 队列满 ${m.queueFullCount}", fontSize = 12.sp)
@@ -236,7 +243,7 @@ internal fun PrivacyCenterScreen(
                 logs.groupingBy { Triple(it.sourcePkg, it.routeLayer, it.userAction) }.eachCount().forEach { (key, count) ->
                     Text("[${key.second}] ${key.first} · ${key.third.name} · $count 条", fontSize = 12.sp)
                 }
-                TextButton(onClick = { confirm = auditData }) { Text("清空解析审计") }
+                TextButton(onClick = { confirm = ClearTarget.AUDIT }) { Text("清空解析审计") }
             }
         }
         item {
@@ -253,7 +260,7 @@ internal fun PrivacyCenterScreen(
             }
         }
         item {
-            OutlinedButton(onClick = { confirm = allData }, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { confirm = ClearTarget.ALL }, modifier = Modifier.fillMaxWidth()) {
                 Text("清空本机全部数据", color = BrandRed)
             }
         }

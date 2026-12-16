@@ -39,6 +39,7 @@ import com.geomind.app.ui.theme.BrandGreenSoft
 @Composable
 internal fun TaskCard(
     task: TaskEntity,
+    pendingReminder: Boolean,
     formatTime: (Long?) -> String,
     onToggle: () -> Unit,
     onEdit: () -> Unit,
@@ -95,7 +96,14 @@ internal fun TaskCard(
                     }
                 }
                 task.remindAtMillis?.takeIf { !task.isCompleted }?.let {
-                    BadgePill("🔔 提醒 ${formatTime(it)}", BrandBlueSoft, BrandBlue)
+                    when (task.reminderResolution) {
+                        com.geomind.app.data.entity.ReminderResolution.MISSED ->
+                            BadgePill("已错过提醒 ${formatTime(it)}", BrandAmberSoft, BrandAmber)
+                        com.geomind.app.data.entity.ReminderResolution.SUBMITTED ->
+                            BadgePill("通知已提交 ${formatTime(it)}", BrandBlueSoft, BrandBlue)
+                        null -> if (pendingReminder) BadgePill("提醒待同步 ${formatTime(it)}", BrandAmberSoft, BrandAmber)
+                            else BadgePill("🔔 提醒 ${formatTime(it)}", BrandBlueSoft, BrandBlue)
+                    }
                 }
                 task.deadlineMillis?.let {
                     BadgePill("⏰ 截止 ${formatTime(it)}", BrandAmberSoft, BrandAmber)

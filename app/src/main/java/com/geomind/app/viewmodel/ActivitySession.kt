@@ -42,6 +42,7 @@ internal class ActivitySession @Inject constructor(
         .stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val _pendingProposals = MutableStateFlow<List<ParsedProposalItem>>(emptyList())
+    var clearingLocalData = false
     val locks = OperationLocks()
     val taskWrites = locks.writes
     val imports = locks.imports

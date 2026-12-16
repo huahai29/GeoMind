@@ -9,6 +9,8 @@ import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.TaskPatch
 import com.geomind.app.engine.PatchField
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -16,11 +18,15 @@ import java.security.MessageDigest
 internal object NotificationInbox {
     const val RETENTION_MS = 7 * 24 * 60 * 60 * 1000L
 
-    fun fingerprint(packageName: String, text: String, receivedAt: Long): String {
-        val key = JSONArray().put(packageName).put(text).put(receivedAt).toString()
+    fun fingerprint(packageName: String, text: String, receivedAt: Long, conversationKey: String? = null): String {
+        val parts = JSONArray().put(packageName).put(text).put(receivedAt)
+        if (conversationKey != null) parts.put(conversationKey)
+        val key = parts.toString()
         return MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
             .joinToString("") { "%02x".format(it) }
     }
+
+    private class CaptureRevoked : RuntimeException()
 
     suspend fun publish(
         db: GeoMindDatabase,
@@ -29,22 +35,27 @@ internal object NotificationInbox {
         onInserted: (List<NotificationInboxEntry>) -> Unit = {},
         allowed: () -> Boolean
     ) {
-        db.withTransaction {
-            if (!allowed()) return@withTransaction
-            val inbox = db.notificationInboxDao()
-            val inserted = entries.filter { inbox.insert(it) != -1L }
-            if (allowed()) {
+        try {
+            db.withTransaction {
+                if (!allowed()) return@withTransaction
+                val inbox = db.notificationInboxDao()
+                val inserted = entries.filter { inbox.insert(it) != -1L }
+                inbox.prune(now - RETENTION_MS)
+                // Roll back the whole write (including pruning) when consent changes mid-transaction.
+                currentCoroutineContext().ensureActive()
+                if (!allowed()) throw CaptureRevoked()
                 onInserted(inserted)
-            } else {
-                inserted.forEach { inbox.delete(it.id) }
+                currentCoroutineContext().ensureActive()
             }
-            inbox.prune(now - RETENTION_MS)
+        } catch (_: CaptureRevoked) {
+            // This is an expected discard, not an offline retry.
         }
     }
 
     fun entry(
-        id: String, packageName: String, title: String, receivedAt: Long, proposal: ParsedProposalItem
-    ): NotificationInboxEntry = NotificationInboxEntry(id, packageName, title, receivedAt, encode(proposal))
+        id: String, packageName: String, title: String, receivedAt: Long, proposal: ParsedProposalItem,
+        conversationKey: String? = null
+    ): NotificationInboxEntry = NotificationInboxEntry(id, packageName, title, receivedAt, encode(proposal), conversationKey)
 
     internal fun encode(proposal: ParsedProposalItem, keepEvidence: Boolean = false): String {
         val patch = proposal.patch
@@ -81,7 +92,8 @@ internal object NotificationInbox {
         return decode(db, entry.id, raw).copy(
             sourceType = SourceType.NOTIFICATION,
             notificationPackage = entry.packageName,
-            notificationTitle = entry.notificationTitle
+            notificationTitle = entry.notificationTitle,
+            notificationConversationKey = entry.conversationKey
         )
     }
 
@@ -116,7 +128,9 @@ internal object NotificationInbox {
             referenceTimestampMillis = item.longOrNull("referenceAt"),
             routeLayer = item.getString("layer"),
             sourceType = item.stringOrNull("type")?.let(SourceType::valueOf) ?: SourceType.SHARE_OCR,
-            candidates = (0 until candidates.length()).mapNotNull { db.taskDao().getById(candidates.getLong(it)) },
+            candidates = (0 until candidates.length()).mapNotNull {
+                db.taskDao().getById(candidates.getLong(it))?.takeUnless { task -> task.isCompleted }
+            },
             operationId = id
         )
     }

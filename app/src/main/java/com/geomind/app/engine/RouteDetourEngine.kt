@@ -2,7 +2,9 @@ package com.geomind.app.engine
 
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
-import java.util.Calendar
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -77,6 +79,9 @@ class RouteDetourEngine {
         private const val WALK_METERS_PER_MINUTE = 75.0
         private const val PATH_TORTUOSITY_FACTOR = 1.25
         private const val DEFAULT_TASK_STAY_MINUTES = 4
+        private const val EXACT_ORDER_LIMIT = 8
+        private const val INSERTION_ORDER_LIMIT = 32
+        private const val MILLIS_PER_MINUTE = 60_000L
 
         fun legKey(lat1: Double, lon1: Double, lat2: Double, lon2: Double): String =
             String.format(Locale.US, "%.5f,%.5f->%.5f,%.5f", lat1, lon1, lat2, lon2)
@@ -105,9 +110,20 @@ class RouteDetourEngine {
         walkMatrix: Map<String, WalkLegMetrics> = emptyMap(),
         nowMillis: Long = System.currentTimeMillis()
     ): RoutePlanResult {
+        val zone = ZoneId.systemDefault()
+        val date = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+        // 地点只记录关门时刻、没有开门时段。只规划本次出门，不能假定次日已重新营业。
+        val closingTimes = mutableMapOf<Int, Long>()
+        fun closesAt(hour: Int?) = hour?.takeIf { it in 0..23 }?.let { closeHour ->
+            closingTimes.getOrPut(closeHour) {
+                val boundary = if (closeHour == 0) date.plusDays(1).atStartOfDay(zone)
+                    else date.atTime(closeHour, 0).atZone(zone)
+                boundary.toInstant().toEpochMilli()
+            }
+        }
         val paired = selectedTasks.mapNotNull { task ->
             val place = task.placeId?.let { placeMap[it] } ?: return@mapNotNull null
-            task to place
+            Visit(task, place, closesAt(place.closeHour))
         }
 
         val directMetric = destination?.let {
@@ -122,7 +138,7 @@ class RouteDetourEngine {
                     start,
                     destination?.let { GeoPoint(it.name, it.latitude, it.longitude) }
                 )
-            val source = if (directMetric != null && directMetric.isRoadNetwork) {
+            val source = if (directMetric?.let { it.requiresWalking() && it.isRoadNetwork } == true) {
                 RouteDistanceSource.AMAP_WALK_ROADNET
             } else {
                 RouteDistanceSource.OFFLINE_ESTIMATE
@@ -144,22 +160,139 @@ class RouteDetourEngine {
             )
         }
 
-        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
-        val startMinuteOfDay = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
-
-        // 大路线只查询离线排序选出的路段，避免因缺失的备选路段改变这个顺序。
-        val orderMatrix = if (paired.map { it.second.id }.distinct().size <= MAX_MATRIX_STOPS) {
+        // 大路线只查询离线顺序经过的路段；用同一估算矩阵排序，避免缺失备选路段改变顺序。
+        val orderMatrix = if (paired.map { it.place.id }.distinct().size <= MAX_MATRIX_STOPS) {
             walkMatrix
         } else {
             emptyMap()
         }
-        val ordered = if (paired.size <= 7) {
-            findExactBestOrder(start, paired, destination, startMinuteOfDay, nowMillis, orderMatrix)
-        } else {
-            findGreedyOrder(start, paired, orderMatrix)
+        val ordered = orderVisits(start, paired, destination, nowMillis, orderMatrix)
+        return evaluateOrder(start, ordered, destination, nowMillis, zone, directMetric, walkMatrix)
+    }
+
+    private data class Visit(val task: TaskEntity, val place: PlaceEntity, val closesAtMillis: Long?) {
+        val cutoffMillis = minOf(task.deadlineMillis ?: Long.MAX_VALUE, closesAtMillis ?: Long.MAX_VALUE)
+
+        fun lateBy(finishMillis: Long): Long =
+            if (finishMillis <= cutoffMillis) 0L else saturatingLateBy(finishMillis, cutoffMillis)
+    }
+
+    /** 每项只按其最严边界计一次，先少错过，再少迟到，最后少走路（包括到指定终点）。 */
+    private data class OrderCost(val missed: Int, val lateMillis: Long, val meters: Long) : Comparable<OrderCost> {
+        override fun compareTo(other: OrderCost): Int =
+            missed.compareTo(other.missed).takeUnless { it == 0 }
+                ?: lateMillis.compareTo(other.lateMillis).takeUnless { it == 0 }
+                ?: meters.compareTo(other.meters)
+    }
+
+    private fun WalkLegMetrics.requiresWalking() = distanceMeters != 0 || durationMinutes != 0
+
+    private fun orderVisits(
+        start: GeoPoint,
+        visits: List<Visit>,
+        destination: PlaceEntity?,
+        nowMillis: Long,
+        walkMatrix: Map<String, WalkLegMetrics>
+    ): List<Visit> {
+        val points = listOf(start) + visits.map { GeoPoint(it.place.name, it.place.latitude, it.place.longitude) } +
+            listOfNotNull(destination?.let { GeoPoint(it.name, it.latitude, it.longitude) })
+        fun leg(from: Int, to: Int): WalkLegMetrics {
+            val a = points[from]
+            val b = points[to]
+            return resolveLeg(a.latitude, a.longitude, b.latitude, b.longitude, walkMatrix)
+        }
+        val legs = if (visits.size <= INSERTION_ORDER_LIMIT) {
+            Array(visits.size + 1) { from -> Array(points.size) { to -> leg(from, to) } }
+        } else null
+        fun lookup(from: Int, to: Int) = legs?.get(from)?.get(to) ?: leg(from, to)
+        fun score(order: IntArray): OrderCost {
+            var from = 0
+            var meters = 0L
+            var finishMillis = nowMillis
+            var missed = 0
+            var late = 0L
+            for (index in order) {
+                val to = index + 1
+                val metric = lookup(from, to)
+                meters += metric.distanceMeters
+                finishMillis += (metric.durationMinutes.toLong() + DEFAULT_TASK_STAY_MINUTES) * MILLIS_PER_MINUTE
+                val tardiness = visits[index].lateBy(finishMillis)
+                if (tardiness > 0) {
+                    missed++
+                    late += tardiness.coerceAtMost(Long.MAX_VALUE - late)
+                }
+                from = to
+            }
+            if (destination != null) meters += lookup(from, points.lastIndex).distanceMeters
+            return OrderCost(missed, late, meters)
         }
 
-        return evaluateOrder(start, ordered, destination, startMinuteOfDay, nowMillis, directMetric, walkMatrix)
+        val indices = visits.indices
+        val ordered = if (visits.size <= EXACT_ORDER_LIMIT) {
+            exactOrder(visits.size, ::score)
+        } else {
+            var from = 0
+            val remaining = indices.toMutableList()
+            val nearest = IntArray(visits.size) {
+                val next = remaining.minByOrNull { lookup(from, it + 1).distanceMeters }!!
+                remaining.remove(next)
+                from = next + 1
+                next
+            }
+            val earliest = indices.sortedBy { visits[it].cutoffMillis }
+            val deadlineFirst = if (visits.size <= INSERTION_ORDER_LIMIT) {
+                // 由最紧迫事项起步，把后续事项插到整体最可行的位置。
+                earliest.fold(IntArray(0)) { partial, index ->
+                    var best: IntArray? = null
+                    var bestCost: OrderCost? = null
+                    for (position in 0..partial.size) {
+                        val trial = IntArray(partial.size + 1) { slot ->
+                            when {
+                                slot < position -> partial[slot]
+                                slot == position -> index
+                                else -> partial[slot - 1]
+                            }
+                        }
+                        val cost = score(trial)
+                        if (bestCost == null || cost < bestCost) {
+                            best = trial
+                            bestCost = cost
+                        }
+                    }
+                    checkNotNull(best)
+                }
+            } else earliest.toIntArray() // 超长列表仅比较两个种子，不增加三次方复杂度。
+            if (score(deadlineFirst) < score(nearest)) deadlineFirst else nearest
+        }
+        return ordered.map { visits[it] }
+    }
+
+    private fun exactOrder(size: Int, score: (IntArray) -> OrderCost): IntArray {
+        val order = IntArray(size)
+        val used = BooleanArray(size)
+        var bestOrder = IntArray(size)
+        var bestCost: OrderCost? = null
+        fun permute(depth: Int) {
+            if (depth == size) {
+                val cost = score(order)
+                val previous = bestCost
+                if (previous == null || cost < previous) {
+                    bestCost = cost
+                    bestOrder = order.copyOf()
+                }
+                return
+            }
+            for (index in 0 until size) {
+                if (!used[index]) {
+                    used[index] = true
+                    order[depth] = index
+                    permute(depth + 1)
+                    used[index] = false
+                }
+            }
+        }
+        permute(0)
+        return bestOrder
     }
 
     private fun resolveLeg(
@@ -169,130 +302,25 @@ class RouteDetourEngine {
         lon2: Double,
         walkMatrix: Map<String, WalkLegMetrics>
     ): WalkLegMetrics {
-        walkMatrix[legKey(lat1, lon1, lat2, lon2)]?.let { return it }
-        val estMeters = walkDistanceMeters(lat1, lon1, lat2, lon2)
         val samePoint = lat1 == lat2 && lon1 == lon2
+        if (!samePoint && walkMatrix.isNotEmpty()) {
+            walkMatrix[legKey(lat1, lon1, lat2, lon2)]?.let { return it }
+        }
+        val estMeters = walkDistanceMeters(lat1, lon1, lat2, lon2)
         return WalkLegMetrics(
             distanceMeters = estMeters,
             durationMinutes = toWalkMinutes(estMeters),
             polylinePoints = listOf(GeoPoint("", lat1, lon1), GeoPoint("", lat2, lon2)),
-            isRoadNetwork = samePoint
+            isRoadNetwork = false
         )
-    }
-
-    private fun findExactBestOrder(
-        start: GeoPoint,
-        items: List<Pair<TaskEntity, PlaceEntity>>,
-        destination: PlaceEntity?,
-        startMinuteOfDay: Int,
-        nowMillis: Long,
-        walkMatrix: Map<String, WalkLegMetrics>
-    ): List<Pair<TaskEntity, PlaceEntity>> {
-        // 下标 0 为起点，1..n 为各事项，最后一个可选下标为终点。
-        val points = listOf(start) + items.map { (_, p) -> GeoPoint(p.name, p.latitude, p.longitude) } +
-            listOfNotNull(destination?.let { GeoPoint(it.name, it.latitude, it.longitude) })
-        val legs = Array(items.size + 1) { i ->
-            val from = points[i]
-            Array(points.size) { j ->
-                val to = points[j]
-                resolveLeg(from.latitude, from.longitude, to.latitude, to.longitude, walkMatrix)
-            }
-        }
-        val order = IntArray(items.size)
-        val used = BooleanArray(items.size)
-        var bestOrder = items
-        var bestCost = Double.MAX_VALUE
-
-        fun permute(depth: Int) {
-            if (depth == items.size) {
-                val cost = computeOrderCost(items, order, legs, startMinuteOfDay, nowMillis)
-                if (cost < bestCost) {
-                    bestCost = cost
-                    bestOrder = order.map { items[it] }
-                }
-                return
-            }
-            for (i in items.indices) {
-                if (!used[i]) {
-                    used[i] = true
-                    order[depth] = i
-                    permute(depth + 1)
-                    used[i] = false
-                }
-            }
-        }
-        permute(0)
-        return bestOrder
-    }
-
-    private fun findGreedyOrder(
-        start: GeoPoint,
-        items: List<Pair<TaskEntity, PlaceEntity>>,
-        walkMatrix: Map<String, WalkLegMetrics>
-    ): List<Pair<TaskEntity, PlaceEntity>> {
-        val remaining = items.toMutableList()
-        val result = mutableListOf<Pair<TaskEntity, PlaceEntity>>()
-        var curLat = start.latitude
-        var curLng = start.longitude
-        while (remaining.isNotEmpty()) {
-            val next = remaining.minByOrNull { (_, place) ->
-                resolveLeg(curLat, curLng, place.latitude, place.longitude, walkMatrix).distanceMeters
-            }!!
-            result.add(next)
-            remaining.remove(next)
-            curLat = next.second.latitude
-            curLng = next.second.longitude
-        }
-        return result
-    }
-
-    private fun computeOrderCost(
-        items: List<Pair<TaskEntity, PlaceEntity>>,
-        order: IntArray,
-        legs: Array<Array<WalkLegMetrics>>,
-        startMinuteOfDay: Int,
-        nowMillis: Long
-    ): Double {
-        var totalMeters = 0.0
-        var elapsedMin = 0
-        var penalty = 0.0
-        var from = 0
-
-        for (index in order) {
-            val (task, place) = items[index]
-            val leg = legs[from][index + 1]
-            totalMeters += leg.distanceMeters
-            elapsedMin += leg.durationMinutes
-            val arrivalMin = startMinuteOfDay + elapsedMin
-
-            // 闭馆时间硬惩罚：若到达时已超过关门时间，大幅加权以优先安排快关门的地点
-            place.closeHour?.let { closeH ->
-                val closeMin = closeH * 60
-                if (arrivalMin > closeMin - 10) {
-                    penalty += 5000.0 + (arrivalMin - closeMin) * 100.0
-                }
-            }
-            // 截止时间紧迫度惩罚
-            task.deadlineMillis?.let { ddl ->
-                val arriveMillis = nowMillis + elapsedMin * 60_000L
-                if (arriveMillis > ddl) {
-                    penalty += 4000.0
-                }
-            }
-            elapsedMin += DEFAULT_TASK_STAY_MINUTES
-            from = index + 1
-        }
-
-        legs[from].getOrNull(items.size + 1)?.let { totalMeters += it.distanceMeters }
-        return totalMeters + penalty
     }
 
     private fun evaluateOrder(
         start: GeoPoint,
-        order: List<Pair<TaskEntity, PlaceEntity>>,
+        order: List<Visit>,
         destination: PlaceEntity?,
-        startMinuteOfDay: Int,
         nowMillis: Long,
+        zone: ZoneId,
         directMetric: WalkLegMetrics?,
         walkMatrix: Map<String, WalkLegMetrics>
     ): RoutePlanResult {
@@ -302,41 +330,40 @@ class RouteDetourEngine {
         var curLng = start.longitude
         var totalMeters = 0
         var totalWalkMin = 0
-        var elapsedMin = 0
+        var elapsedMin = 0L
         var allFeasible = true
-        var allRoadNetwork = (directMetric == null || directMetric.isRoadNetwork)
         val routeLegs = mutableListOf<WalkLegMetrics>()
 
-        for ((task, place) in order) {
+        val closingFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+        for (visit in order) {
+            val (task, place, closesAt) = visit
             val leg = resolveLeg(curLat, curLng, place.latitude, place.longitude, walkMatrix)
             routeLegs.add(leg)
-            if (!leg.isRoadNetwork) allRoadNetwork = false
             appendPolyline(combinedPolyline, leg.polylinePoints)
 
             totalMeters += leg.distanceMeters
             totalWalkMin += leg.durationMinutes
             elapsedMin += leg.durationMinutes
-            val arrivalMin = startMinuteOfDay + elapsedMin
+            val arrivalAt = nowMillis + elapsedMin * MILLIS_PER_MINUTE
+            val finishAt = arrivalAt + DEFAULT_TASK_STAY_MINUTES * MILLIS_PER_MINUTE
+            val arrival = Instant.ofEpochMilli(arrivalAt).atZone(zone)
+            val arrivalMin = arrival.hour * 60 + arrival.minute
 
-            var warning: String? = null
-            place.closeHour?.let { closeH ->
-                val closeMin = closeH * 60
-                val left = closeMin - arrivalMin
+            val warnings = mutableListOf<String>()
+            if (visit.lateBy(finishAt) > 0L) allFeasible = false
+            closesAt?.let { cutoff ->
+                val closingHour = Instant.ofEpochMilli(cutoff).atZone(zone).format(closingFormat)
                 when {
-                    left <= 0 -> {
-                        warning = "预计到达已超过 ${closeH}:00 关门时间"
-                        allFeasible = false
-                    }
-                    left <= 25 -> {
-                        warning = "距 ${closeH}:00 关门仅剩约 ${left} 分钟，建议优先"
-                    }
+                    finishAt > cutoff -> warnings.add("预计无法在 ${closingHour} 关门前办完")
+                    cutoff - finishAt <= 25 * MILLIS_PER_MINUTE ->
+                        warnings.add("预计办完距 ${closingHour} 关门约 ${(cutoff - finishAt) / MILLIS_PER_MINUTE} 分钟")
                 }
             }
             task.deadlineMillis?.let { deadline ->
-                val late = nowMillis + elapsedMin * 60_000L - deadline
-                if (late > 0) {
-                    allFeasible = false
-                    warning = listOfNotNull(warning, "预计迟到 ${(late + 59_999L) / 60_000L} 分钟").joinToString(" · ")
+                if (finishAt > deadline) {
+                    val late = saturatingLateBy(finishAt, deadline)
+                    val lateMinutes = late / MILLIS_PER_MINUTE + if (late % MILLIS_PER_MINUTE == 0L) 0 else 1
+                    warnings.add("预计办完时超过截止 ${lateMinutes} 分钟")
                 }
             }
 
@@ -347,7 +374,7 @@ class RouteDetourEngine {
                     legDistanceMeters = leg.distanceMeters,
                     legWalkMinutes = leg.durationMinutes,
                     arrivalMinuteOfDay = arrivalMin,
-                    closeWarning = warning,
+                    closeWarning = warnings.joinToString(" · ").takeIf { it.isNotEmpty() },
                     isRoadNetworkLeg = leg.isRoadNetwork
                 )
             )
@@ -361,7 +388,6 @@ class RouteDetourEngine {
         }
         if (finalLeg != null) {
             routeLegs.add(finalLeg)
-            if (!finalLeg.isRoadNetwork) allRoadNetwork = false
             appendPolyline(combinedPolyline, finalLeg.polylinePoints)
         }
 
@@ -373,6 +399,9 @@ class RouteDetourEngine {
         val directMin = directMetric?.durationMinutes
         val detour = directMin?.let { (totalWalkMin - it).coerceAtLeast(0) }
 
+        val hasRoadLeg = routeLegs.any { it.requiresWalking() && it.isRoadNetwork }
+        val fullyOnRoad = hasRoadLeg && routeLegs.all { !it.requiresWalking() || it.isRoadNetwork } &&
+            (directMetric == null || !directMetric.requiresWalking() || directMetric.isRoadNetwork)
         return RoutePlanResult(
             startPoint = start,
             destination = destination,
@@ -384,7 +413,7 @@ class RouteDetourEngine {
             directToDestMinutes = directMin,
             detourMinutes = detour,
             isAllFeasible = allFeasible,
-            distanceSource = if (allRoadNetwork) {
+            distanceSource = if (fullyOnRoad) {
                 RouteDistanceSource.AMAP_WALK_ROADNET
             } else {
                 RouteDistanceSource.OFFLINE_ESTIMATE
@@ -413,6 +442,10 @@ class RouteDetourEngine {
         return (meters / WALK_METERS_PER_MINUTE).roundToInt().coerceAtLeast(1)
     }
 }
+
+// 若遗留截止时间早到无法以 Long 表示差值，仍须把它视为已过期。
+private fun saturatingLateBy(finishAt: Long, cutoff: Long): Long =
+    (finishAt - cutoff).takeIf { it >= 0 } ?: Long.MAX_VALUE
 
 private fun straightDistanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
     val earthRadius = 6371000.0

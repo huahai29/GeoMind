@@ -21,6 +21,7 @@ import com.geomind.app.viewmodel.ProposalViewModel
 import com.geomind.app.viewmodel.RouteViewModel
 import com.geomind.app.viewmodel.TaskViewModel
 import kotlinx.coroutines.launch
+import com.geomind.app.service.NotificationCaptureStore
 
 @Composable
 internal fun GeoMindApp(
@@ -71,6 +72,7 @@ internal fun GeoMindApp(
             val incompleteNotifications by privacyVm.incompleteNotifications.collectAsState()
             TaskListScreen(
                 tasks = tasks,
+                pendingReminderIds = taskVm.pendingReminderIds.collectAsState().value,
                 revisions = revisions,
                 incompleteNotifications = incompleteNotifications,
                 formatTime = appVm::formatTime,
@@ -162,6 +164,7 @@ internal fun GeoMindApp(
                 onClearAudit = privacyVm::clearAudit,
                 onClearTraces = privacyVm::clearReminderTraces,
                 onRemoved = { appId, entry ->
+                    val removedAt = NotificationCaptureStore.generation
                     coroutineScope.launch {
                         snackbarHostState.currentSnackbarData?.dismiss()
                         val undo = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
@@ -169,15 +172,17 @@ internal fun GeoMindApp(
                                 duration = SnackbarDuration.Indefinite)
                         }
                         if (undo == SnackbarResult.ActionPerformed) privacyVm.updateWhitelistConfig { current ->
-                            if (current.allApps().none { it.id == appId }) current
-                            else current.withAppConversations(appId, current.conversationsForApp(appId) + entry)
+                            current.restoreRemoval(appId, entry, removedAt, NotificationCaptureStore.generation)
                         }
                     }
                 },
                 onUpdateWhitelist = privacyVm::updateWhitelistConfig,
                 onClearMetrics = privacyVm::clearNotificationMetrics,
                 onRescheduleReminders = importVm::rescheduleAllRemindersNow,
-                onClearAll = privacyVm::clearAllLocalData
+                onClearAll = {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    privacyVm.clearAllLocalData()
+                }
             )
         }
     )
