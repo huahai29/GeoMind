@@ -48,4 +48,4 @@
 | --- | --- | --- | --- | --- | --- |
 | 提交号、机型和系统 | 起终点代号、网络、权限 | 路网 / 混合 / 估算 | 直达与途经各记一组 | 单独记录 | 通过数 / 尝试数、异常步骤、脱敏附件 |
 
-[地图生命周期](../app/src/main/java/com/geomind/app/ui/AmapRouteMapCard.kt) · [路线页](../app/src/main/java/com/geomind/app/ui/GeoMindApp.kt) · [定位与路网服务](../app/src/main/java/com/geomind/app/service/AmapWalkingRouteService.kt) · [路线状态](../app/src/main/java/com/geomind/app/viewmodel/GeoMindViewModel.kt) · [地图回归用例](../app/src/test/java/com/geomind/app/RouteMapRegressionTest.kt)
+[地图生命周期](../app/src/main/java/com/geomind/app/ui/AmapRouteMapCard.kt) · [路线页](../app/src/main/java/com/geomind/app/ui/GeoRouteScreen.kt) · [定位与路网服务](../app/src/main/java/com/geomind/app/service/AmapWalkingRouteService.kt) · [路线状态](../app/src/main/java/com/geomind/app/viewmodel/RouteViewModel.kt) · [地图回归用例](../app/src/test/java/com/geomind/app/RouteMapRegressionTest.kt)

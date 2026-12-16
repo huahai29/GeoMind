@@ -12,12 +12,14 @@
 
 ## 系统架构
 
+[架构拆分与验收](./docs/architecture-refactor.md) 记录当前分支的页面、状态所有权、依赖注入和数据库事务边界。
+
 ```mermaid
 flowchart TB
     A["清单、分享与通知"] --> B["本地解析与提议生成"]
     B <-->|可选语义补充| C["团队中转与 DeepSeek Flash"]
     B --> D["Compose 核对界面"]
-    D -->|用户确认| E["ViewModel 协调写入"]
+    D -->|用户确认| E["ProposalViewModel 与 ConfirmProposalUseCase"]
     E --> F[("Room 事项与变更记录")]
     F -->|待同步记录| G["提醒调度器"]
     G --> H["Android 闹钟与通知"]
