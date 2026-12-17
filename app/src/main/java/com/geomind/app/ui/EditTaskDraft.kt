@@ -4,10 +4,10 @@ import android.os.Bundle
 import com.geomind.app.data.entity.TaskEntity
 
 internal data class EditTaskFields(
-    val title: String, val detail: String, val place: String, val placeId: Long?, val reminder: Long?
+    val title: String, val detail: String, val place: String, val placeId: Long?, val reminder: Long?, val deadline: Long? = null
 ) {
     constructor(task: TaskEntity) : this(
-        task.title, task.detail, task.placeKeyword.orEmpty(), task.placeId, task.remindAtMillis
+        task.title, task.detail, task.placeKeyword.orEmpty(), task.placeId, task.remindAtMillis, task.deadlineMillis
     )
 
     fun pack(): Bundle = Bundle().apply {
@@ -15,6 +15,7 @@ internal data class EditTaskFields(
         putString("detail", detail)
         putString("place", place)
         placeId?.let { putLong("placeId", it) }
+        deadline?.let { putLong("deadline", it) }
         reminder?.let { putLong("reminder", it) }
     }
 
@@ -23,7 +24,8 @@ internal data class EditTaskFields(
             bundle.getString("title").orEmpty(), bundle.getString("detail").orEmpty(),
             bundle.getString("place").orEmpty(),
             bundle.getLong("placeId").takeIf { bundle.containsKey("placeId") },
-            bundle.getLong("reminder").takeIf { bundle.containsKey("reminder") }
+            bundle.getLong("reminder").takeIf { bundle.containsKey("reminder") },
+            bundle.getLong("deadline").takeIf { bundle.containsKey("deadline") }
         )
     }
 }
@@ -44,6 +46,7 @@ internal data class EditTaskDraft(
             detail = if (current.detail == base.detail) latest.detail else current.detail,
             place = if (locationChanged) current.place else latest.place,
             placeId = if (locationChanged) current.placeId else latest.placeId,
+            deadline = if (current.deadline == base.deadline) latest.deadline else current.deadline,
             reminder = if (current.reminder == base.reminder) latest.reminder else current.reminder
         ), conflict = true)
     }

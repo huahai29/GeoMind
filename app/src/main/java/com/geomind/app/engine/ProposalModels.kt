@@ -59,7 +59,7 @@ data class ParsedProposalItem(
 internal val ParsedProposalItem.completionConflict: Boolean
     get() {
         val target = targetTask ?: return false
-        return routeLayer == ConversationCompletion.LAYER && (
+        return (routeLayer == ConversationCompletion.LAYER || routeLayer == IMPORT_COMPLETION) && (
             patch.placeKeyword != null && (target.placeId != null || !target.placeKeyword.isNullOrBlank()) ||
                 patch.deadlineMillis != null && target.deadlineMillis != null
             )
@@ -79,10 +79,10 @@ internal val ParsedProposalItem.canCreateDelivery: Boolean
     get() = action == ProposalAction.NEEDS_REVIEW && patch.category == TaskCategory.DELIVERY && patch.title != null
 
 internal fun ParsedProposalItem.withReviewedDeadline(deadline: Long): ParsedProposalItem {
-    require(canChooseDeadline)
+    require(canChooseDeadline || action == ProposalAction.CREATE)
     return copy(
         action = if (targetTask == null) ProposalAction.CREATE else ProposalAction.UPDATE,
-        patch = patch.copy(deadlineMillis = deadline),
+        patch = patch.copy(deadlineMillis = deadline, clear = patch.clear - PatchField.DEADLINE),
         candidates = emptyList(),
         timeUncertain = false,
         changeSummary = "已核对日期和时间"

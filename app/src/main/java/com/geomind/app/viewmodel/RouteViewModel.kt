@@ -38,6 +38,16 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal data class RouteDestination(val placeId: Long, val taskId: Long? = null) {
+    fun resolve(tasks: List<TaskEntity>): RouteDestination? {
+        if (taskId == null) return this
+        val task = tasks.find { it.id == taskId && !it.isCompleted } ?: return null
+        return task.placeId?.let { copy(placeId = it) }
+    }
+
+    fun errands(ids: Set<Long>) = if (taskId == null) ids else ids - taskId
+}
+
 @dagger.hilt.android.lifecycle.HiltViewModel
 internal class RouteViewModel @javax.inject.Inject constructor(
     private val session: ActivitySession,
@@ -50,12 +60,12 @@ internal class RouteViewModel @javax.inject.Inject constructor(
     private val places = session.places
     private val _toastMessage = session._toastMessage
     private val _selectedTaskIds = session._selectedTaskIds
-    private val _selectedDestinationId = session._selectedDestinationId
+    private val _routeDestination = session._routeDestination
     val amapStatus = amapAccess.status
 
     val selectedTaskIds: StateFlow<Set<Long>> = _selectedTaskIds.asStateFlow()
 
-    val selectedDestinationId: StateFlow<Long?> = _selectedDestinationId.asStateFlow()
+    val routeDestination: StateFlow<RouteDestination?> = _routeDestination.asStateFlow()
 
     // 厦大翔安校区的高德地图 POI（GCJ-02）。
     private val demoStart = GeoPoint("演示起点 · 厦大翔安校区", 24.608429, 118.309669)
@@ -118,10 +128,11 @@ internal class RouteViewModel @javax.inject.Inject constructor(
         tasks,
         places,
         selectedTaskIds,
-        selectedDestinationId,
+        routeDestination,
         routeStart
-    ) { allTasks, allPlaces, selectedIds, destId, startPoint ->
-        RouteInputs(allTasks, allPlaces, selectedIds, destId, startPoint)
+    ) { allTasks, allPlaces, selectedIds, destination, startPoint ->
+        val target = destination?.resolve(allTasks)
+        RouteInputs(allTasks, allPlaces, target?.errands(selectedIds) ?: selectedIds, target?.placeId, startPoint)
     }
 
     // 路线页面停留期间更新迟到与闭馆预警，无需重新请求网络。
@@ -175,23 +186,42 @@ internal class RouteViewModel @javax.inject.Inject constructor(
 
     init {
         viewModelScope.launch {
+            tasks.collect { active ->
+                val current = _routeDestination.value ?: return@collect
+                val resolved = current.resolve(active)
+                if (resolved != current) {
+                    _routeDestination.value = resolved
+                    session.refreshRequests.trySend(Unit)
+                }
+            }
+        }
+        viewModelScope.launch {
             for (request in session.refreshRequests) refreshWalkingRoadNetwork(silent = true)
         }
     }
 
     fun toggleSelectTaskForRoute(taskId: Long) {
+        if (taskId == _routeDestination.value?.taskId) return
         val current = _selectedTaskIds.value
         _selectedTaskIds.value = if (taskId in current) current - taskId else current + taskId
         refreshWalkingRoadNetwork(silent = true)
     }
 
     fun selectDestination(placeId: Long?) {
-        _selectedDestinationId.value = placeId
+        _routeDestination.value = placeId?.let { RouteDestination(it) }
+        refreshWalkingRoadNetwork(silent = true)
+    }
+
+    fun selectDestinationTask(taskId: Long) {
+        val task = tasks.value.find { it.id == taskId && !it.isCompleted } ?: return
+        val target = RouteDestination(task.placeId ?: return, taskId)
+        _selectedTaskIds.value = target.errands(_selectedTaskIds.value)
+        _routeDestination.value = target
         refreshWalkingRoadNetwork(silent = true)
     }
 
     private fun walkingRouteInputs() = WalkingRouteInputs(
-        routeStart.value, _selectedTaskIds.value, _selectedDestinationId.value
+        routeStart.value, _selectedTaskIds.value, _routeDestination.value?.placeId
     )
 
     /**

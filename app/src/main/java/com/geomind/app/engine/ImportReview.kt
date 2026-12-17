@@ -1,0 +1,65 @@
+package com.geomind.app.engine
+
+import com.geomind.app.data.entity.TaskEntity
+
+internal const val IMPORT_COMPLETION = "IMPORT_COMPLETION"
+
+internal fun importCompletion(
+    raw: String, source: String, sent: Long?, reference: Long?, tasks: List<TaskEntity>
+): ParsedProposalItem? {
+    val patch = CompletionFragment.parse(raw, reference) ?: return null
+    val candidates = tasks.filter {
+        val missing = it.missingScheduleFields()
+        missing.isNotEmpty() &&
+            (patch.placeKeyword == null || PatchField.PLACE in missing) &&
+            (patch.deadlineMillis == null || PatchField.DEADLINE in missing)
+    }
+    return ParsedProposalItem(
+        ProposalAction.NEEDS_REVIEW, patch = patch, candidates = candidates,
+        sourceApp = source, sourceTimestampMillis = sent, referenceTimestampMillis = reference,
+        evidenceQuote = raw, routeLayer = IMPORT_COMPLETION, pendingAction = ProposalAction.UPDATE,
+        changeSummary = "请选择要补全的事项，确认后才会保存"
+    )
+}
+
+internal val ParsedProposalItem.canStartNew: Boolean
+    get() = action == ProposalAction.NEEDS_REVIEW && pendingAction == ProposalAction.UPDATE &&
+        targetTask == null && (candidates.isEmpty() || routeLayer == IMPORT_COMPLETION) &&
+        !evidenceQuote.contains("取消") && !evidenceQuote.contains("停课")
+
+internal fun ParsedProposalItem.startNew(title: String): ParsedProposalItem {
+    require(canStartNew && title.isNotBlank())
+    val name = title.trim()
+    return copy(action = ProposalAction.CREATE, pendingAction = null, candidates = emptyList(),
+        patch = patch.copy(title = name, category = patch.category ?: CampusNotice.category(name)),
+        changeSummary = null)
+}
+
+internal fun ParsedProposalItem.suggestedTitle(): String? {
+    val prefix = MessageTime.beforeChange(evidenceQuote) ?: evidenceQuote
+    return patch.title ?: CampusNotice.inferTitle(prefix, MessageTime.eventSubject(prefix))
+        .takeUnless { it == "校园通知" } ?: subject?.takeIf { it.isNotBlank() }
+}
+
+// 对照的是原场次，只有变更后的时间才应进入增量修改。
+internal fun ParsedProposalItem.isPlaceOnlyChange(): Boolean {
+    if (patch.placeKeyword.isNullOrBlank() || patch.deadlineMillis != null ||
+        PatchField.DEADLINE in patch.clear) return false
+    val target = MessageTime.target(evidenceQuote)
+    return !MessageTime.hinted(target) && !Regex("推迟|顺延|改期|延期|提前|延后|时间待定").containsMatchIn(evidenceQuote)
+}
+
+internal fun ParsedProposalItem.matchesSelectedOccurrence(original: String?, deadline: Long?): Boolean {
+    if (MessageTime.matchesOccurrence(original, referenceTimestampMillis, deadline)) return true
+    // 无发送日期的“明天”无法定位到某一天。仅手动选定的换地点允许核对原时刻，明确的日期或时刻不符仍拦截。
+    if (action != ProposalAction.UPDATE || referenceTimestampMillis != null || deadline == null ||
+        original == null || !isPlaceOnlyChange() || !timeUncertain) return false
+    val clock = original.replace(Regex("大后天|后天|明天|今天|昨天"), "")
+    return clock != original && !MessageTime.hasDateHint(clock) && MessageTime.matchesOccurrence(clock, null, deadline)
+}
+
+private val carryPrefix = Regex("""^(?:必带/要求|必带|要求|请携带|携带|记得带|需带|请带|带上)[：:\s]*""")
+internal fun mergedRequirements(vararg notes: String?): String? =
+    notes.filterNotNull().flatMap { it.split('·') }.map(String::trim).filter(String::isNotEmpty)
+        .distinctBy { it.replace(carryPrefix, "").replace(Regex("""\s+"""), "") }
+        .joinToString(" · ").ifEmpty { null }

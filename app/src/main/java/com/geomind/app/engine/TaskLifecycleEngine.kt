@@ -280,7 +280,7 @@ object TaskUpdateEngine {
             ProposalAction.UPDATE -> MessageTime.beforeChange(proposal.evidenceQuote)
             else -> null
         }
-        if (!MessageTime.matchesOccurrence(original, proposal.referenceTimestampMillis, latest.deadlineMillis)) {
+        if (!proposal.matchesSelectedOccurrence(original, latest.deadlineMillis)) {
             return proposal.copy(action = ProposalAction.NEEDS_REVIEW, patch = TaskPatch(), targetTask = null,
                 pendingAction = null, candidates = emptyList(), timeUncertain = false,
                 changeSummary = "原场次时间与所选事项不符，请核对清单，不会自动变更或取消")

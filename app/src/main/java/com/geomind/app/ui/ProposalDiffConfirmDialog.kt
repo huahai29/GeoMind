@@ -55,6 +55,8 @@ internal fun ProposalDiffConfirmDialog(
     onSelect: (TaskEntity) -> Unit,
     onSelectDeadline: (Long) -> Unit,
     onCreateDelivery: () -> Unit,
+    onStartNew: (String) -> Unit,
+    onCorrectOcr: (String?, String?) -> Boolean,
     onConfirm: (Long?, Boolean, Long?, Set<PatchField>) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -63,15 +65,18 @@ internal fun ProposalDiffConfirmDialog(
     fun date(millis: Long?) = millis?.let { reviewDate.format(java.util.Date(it)) } ?: "未设"
     val reviewKey = "${proposal.operationId}/${proposal.action}/${proposal.targetTask?.id}/${proposal.targetTask?.version}"
     var keepTime by rememberSaveable(reviewKey) { mutableStateOf(false) }
-    var keepPlace by rememberSaveable(reviewKey) { mutableStateOf(false) }
+    var keepPlace by rememberSaveable(reviewKey, proposal.patch.placeKeyword) { mutableStateOf(false) }
     val kept = buildSet {
         if (keepTime) add(PatchField.DEADLINE)
         if (keepPlace) add(PatchField.PLACE)
     }
     val reviewed = proposal.keepingOriginal(kept)
     val target = proposal.targetTask
-    val supplement = proposal.routeLayer == ConversationCompletion.LAYER
+    val importedFragment = proposal.routeLayer == com.geomind.app.engine.IMPORT_COMPLETION
+    val supplement = proposal.routeLayer == ConversationCompletion.LAYER || importedFragment
     val conflict = proposal.completionConflict
+    val warning = conflict || proposal.action == ProposalAction.STALE_SOURCE ||
+        listOf("冲突", "不符").any { it in proposal.changeSummary.orEmpty() }
     val defaultReminder = remember(reviewed) {
         if (proposal.action == ProposalAction.UPDATE) proposal.targetTask?.let {
             TaskUpdateEngine.previewReminder(it, reviewed.patch, System.currentTimeMillis())
@@ -80,7 +85,7 @@ internal fun ProposalDiffConfirmDialog(
     var explicitReminder by rememberSaveable(reviewKey) { mutableStateOf<Long?>(null) }
     var hasExplicitChoice by rememberSaveable(reviewKey) { mutableStateOf(false) }
     val chosenRemindAtMillis = if (hasExplicitChoice) explicitReminder else defaultReminder
-    var selectedPlaceId by rememberSaveable(reviewKey) { mutableStateOf<Long?>(null) }
+    var selectedPlaceId by rememberSaveable(reviewKey, proposal.patch.placeKeyword) { mutableStateOf<Long?>(null) }
     val placeChoices = if (proposal.action == ProposalAction.CREATE || proposal.action == ProposalAction.UPDATE) {
         TaskUpdateEngine.placeCandidates(reviewed.patch.placeKeyword, places)
     } else emptyList()
@@ -107,9 +112,9 @@ internal fun ProposalDiffConfirmDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         icon = {
             Icon(
-                imageVector = if (proposal.action == ProposalAction.STALE_SOURCE) Icons.Rounded.WarningAmber else Icons.Rounded.NotificationsActive,
+                imageVector = if (warning) Icons.Rounded.WarningAmber else Icons.Rounded.NotificationsActive,
                 contentDescription = null,
-                tint = if (proposal.action == ProposalAction.STALE_SOURCE) BrandRed else BrandBlue
+                tint = if (warning) BrandRed else BrandBlue
             )
         },
         title = { Text(badgeTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
@@ -161,6 +166,7 @@ internal fun ProposalDiffConfirmDialog(
                         fontSize = 13.sp,
                         color = if (proposal.timeUncertain) BrandAmber else Color(0xFF0F172A)
                     )
+                    TextButton(enabled = !saving, onClick = { showDeadlinePicker = true }) { Text("修改时间") }
                     AlarmPickerControlRow(
                         remindAtMillis = chosenRemindAtMillis,
                         formatTime = formatTime,
@@ -183,25 +189,10 @@ internal fun ProposalDiffConfirmDialog(
                                 color = BrandRed, fontWeight = FontWeight.Bold)
                         }
                     }
-                    if (proposal.canChooseDeadline && proposal.patch.deadlineMillis != null) {
-                        Text("待核对时间：${date(proposal.patch.deadlineMillis)}", color = BrandAmber)
-                    }
-                    if (proposal.action == ProposalAction.NEEDS_REVIEW && proposal.pendingAction == ProposalAction.UPDATE) {
-                        proposal.patch.placeKeyword?.let { Text("消息地点  $it", color = BrandBlue) }
-                        proposal.patch.deadlineMillis?.let { Text("消息时间  ${date(it)}", color = BrandBlue) }
-                        proposal.patch.detailAppend?.let { Text("补充要求  $it", color = BrandBlue) }
-                    }
-                    var manualLink by remember(proposal) { mutableStateOf(false) }
-                    if (proposal.pendingAction != null) {
-                        TextButton(onClick = { manualLink = !manualLink }) {
-                            Text(if (manualLink) "收起未完成清单" else "手动关联已有事项")
-                        }
-                        if (manualLink && active.isEmpty()) Text("当前没有未完成事项，可忽略此消息")
-                    }
-                    val candidates = proposal.candidates.mapNotNull { candidate -> active.find { it.id == candidate.id } }
-                    (if (manualLink) active else candidates).forEach { task ->
-                        TextButton(enabled = !saving, onClick = { onSelect(task) }) {
-                            Text("${task.title} · ${task.placeKeyword.orEmpty()} · ${date(task.deadlineMillis)} · ${task.detail.take(40)}")
+                    if (proposal.action == ProposalAction.NEEDS_REVIEW) {
+                        ReviewCandidates(proposal, active, saving, ::date, onSelect, onStartNew)
+                        if (proposal.canChooseDeadline && proposal.patch.deadlineMillis != null) {
+                            TextButton(enabled = !saving, onClick = { showDeadlinePicker = true }) { Text("修改时间") }
                         }
                     }
                     if (proposal.canCreateDelivery) {
@@ -218,14 +209,16 @@ internal fun ProposalDiffConfirmDialog(
                 if (reviewed.patch.deadlineMillis?.let { it <= System.currentTimeMillis() } == true) {
                     Text("解析出的时间已过，请核对后再确认。", color = BrandRed)
                 } else if (proposal.action == ProposalAction.UPDATE && proposal.timeUncertain) {
-                    Text("时间不确定，请对照原文核对。", color = BrandAmber)
+                    Text(if (proposal.patch.deadlineMillis == null && target?.deadlineMillis != null)
+                        "时间待核对，默认沿用原事项时间。" else "时间不确定，请对照原文核对。", color = BrandAmber)
                 }
 
                 HorizontalDivider()
                 if (proposal.action == ProposalAction.CREATE && proposal.sourceTimestampMillis == null) {
                     Text("消息发送时间未知，请核对原文中的日期和时间。", fontSize = 11.sp, color = BrandAmber)
                 }
-                val source = if (supplement) "同会话补充" else proposal.routeLayer
+                if (proposal.sourceType == SourceType.SHARE_OCR) OcrCorrection(proposal, saving, onCorrectOcr)
+                val source = if (importedFragment) "本地补全" else if (supplement) "同会话补充" else proposal.routeLayer
                 Text("来源：${proposal.sourceApp} · $source", fontSize = 11.sp, color = Color.Gray)
                 val notificationBody = proposal.notificationBody
                 if (proposal.sourceType == SourceType.NOTIFICATION) {
@@ -249,9 +242,13 @@ internal fun ProposalDiffConfirmDialog(
             }
         },
         confirmButton = {
-            Button(enabled = !saving && (placeChoices.size <= 1 || validPlaceId != null), onClick = {
+            val inferred = proposal.patch.deadlineMillis?.takeIf { it > System.currentTimeMillis() && proposal.canChooseDeadline }
+            if (proposal.action == ProposalAction.NEEDS_REVIEW && !proposal.canChooseDeadline) {
+                TextButton(enabled = !saving, onClick = onDismiss) { Text("暂不修改") }
+            } else Button(enabled = !saving && (placeChoices.size <= 1 || validPlaceId != null), onClick = {
                 when {
                     keepAll -> onDismiss()
+                    inferred != null -> onSelectDeadline(inferred)
                     proposal.canChooseDeadline -> showDeadlinePicker = true
                     else -> onConfirm(chosenRemindAtMillis, hasExplicitChoice, validPlaceId, kept)
                 }
@@ -260,11 +257,12 @@ internal fun ProposalDiffConfirmDialog(
                     if (saving) "正在保存…" else when (proposal.action) {
                         ProposalAction.UPDATE -> when {
                             keepAll -> "保留原安排"
+                            importedFragment -> "确认补全到该事项"
                             supplement && !conflict -> "确认补充"
                             else -> "确认更新"
                         }
                         ProposalAction.CANCEL -> "确认取消并撤销提醒"
-                        ProposalAction.NEEDS_REVIEW -> if (proposal.canChooseDeadline) "选择日期和时间" else "暂不修改"
+                        ProposalAction.NEEDS_REVIEW -> if (inferred != null) "按此时间继续" else "选择日期和时间"
                         ProposalAction.DUPLICATE -> "知道了，保留原事项"
                         ProposalAction.STALE_SOURCE -> "知道了（保留新安排）"
                         else -> if (chosenRemindAtMillis != null) "确认写入并设闹钟" else "确认写入清单"
@@ -273,7 +271,8 @@ internal fun ProposalDiffConfirmDialog(
             }
         },
         dismissButton = {
-            if (proposal.action != ProposalAction.DUPLICATE && proposal.action != ProposalAction.STALE_SOURCE && !keepAll) {
+            if ((proposal.action != ProposalAction.NEEDS_REVIEW || proposal.canChooseDeadline) &&
+                proposal.action != ProposalAction.DUPLICATE && proposal.action != ProposalAction.STALE_SOURCE && !keepAll) {
                 TextButton(enabled = !saving, onClick = onDismiss) {
                     Text(if (proposal.action == ProposalAction.UPDATE) "放弃变更" else "忽略此条")
                 }

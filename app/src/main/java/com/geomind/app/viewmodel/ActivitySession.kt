@@ -48,7 +48,7 @@ internal class ActivitySession @Inject constructor(
     val imports = locks.imports
     val ocrImports = OcrImportCoordinator(scope, imports)
     val _selectedTaskIds = MutableStateFlow<Set<Long>>(emptySet())
-    val _selectedDestinationId = MutableStateFlow<Long?>(null)
+    val _routeDestination = MutableStateFlow<RouteDestination?>(null)
     val _toastMessage = MutableStateFlow<String?>(null)
 
     val refreshRequests = Channel<Unit>(Channel.CONFLATED)

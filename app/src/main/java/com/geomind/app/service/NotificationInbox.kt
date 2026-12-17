@@ -71,6 +71,7 @@ internal object NotificationInbox {
             put("deadline", patch.deadlineMillis)
             put("place", patch.placeKeyword)
             put("pendingAction", proposal.pendingAction?.name)
+            if (keepEvidence) put("subject", proposal.subject)
             put("placeId", patch.placeId)
             put("reminderOffset", patch.reminderOffsetMillis)
             put("clear", JSONArray(patch.clear.map { it.name }))
@@ -118,6 +119,7 @@ internal object NotificationInbox {
                     (0 until array.length()).map { PatchField.valueOf(array.getString(it)) }.toSet()
                 }.orEmpty()
             ),
+            subject = item.stringOrNull("subject"),
             pendingAction = item.stringOrNull("pendingAction")?.let(ProposalAction::valueOf),
             timeUncertain = item.optBoolean("timeUncertain"),
             changeSummary = item.stringOrNull("summary"),

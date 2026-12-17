@@ -48,7 +48,7 @@ internal fun EditTaskDialog(
     places: List<PlaceEntity>,
     formatTime: (Long?) -> String,
     onDismiss: () -> Unit,
-    onSave: (String, String, String?, Long?, Long?) -> Unit
+    onSave: (String, String, String?, Long?, Long?, Long?) -> Unit
 ) {
     var draft by rememberSaveable(stateSaver = Saver(
         save = { it.pack() }, restore = EditTaskDraft::unpack
@@ -96,6 +96,9 @@ internal fun EditTaskDialog(
                     }
                 }
                 HorizontalDivider()
+                DeadlineControl(draft.current.deadline, !saving) {
+                    draft = draft.copy(current = draft.current.copy(deadline = it))
+                }
                 if (ambiguousPlace) Text("有多个同名地点，请选择具体地点。", color = BrandAmber)
                 AlarmPickerControlRow(
                     remindAtMillis = selectedRemindAtMillis,
@@ -112,7 +115,7 @@ internal fun EditTaskDialog(
                     detail,
                     placeKeyword.takeIf { it.isNotBlank() },
                     selectedPlaceId,
-                    selectedRemindAtMillis
+                    selectedRemindAtMillis, draft.current.deadline
                 )
             }) {
                 Text(

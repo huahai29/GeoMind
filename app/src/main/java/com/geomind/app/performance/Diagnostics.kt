@@ -37,6 +37,7 @@ internal object Diagnostics {
     private lateinit var app: Context
     private val store by lazy { SampleStore(app) }
     private val prefs get() = app.getSharedPreferences("performance", Context.MODE_PRIVATE)
+    @OptIn(ExperimentalCoroutinesApi::class)
     private val serial by lazy { Dispatchers.IO.limitedParallelism(1) }
     private val scope by lazy { CoroutineScope(SupervisorJob() + serial) }
     private val pending = AtomicInteger()

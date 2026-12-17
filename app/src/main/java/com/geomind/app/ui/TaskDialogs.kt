@@ -87,14 +87,14 @@ internal fun TaskDialogs.Render(
             places = places,
             formatTime = appVm::formatTime,
             onDismiss = { showAddDialog = false },
-            onAddManual = { title, detail, cat, placeId, customPlace, hours, remindMillis ->
+            onAddManual = { title, detail, cat, placeId, customPlace, deadline, remindMillis ->
                 taskVm.addManualTask(
                     title = title,
                     detail = detail,
                     category = cat,
                     placeId = placeId,
                     placeKeywordOverride = customPlace,
-                    deadlineHoursFromNow = hours,
+                    deadlineMillis = deadline,
                     customRemindAtMillis = remindMillis,
                     onSaved = { requestReminderPermission(remindMillis) }
                 )
@@ -113,61 +113,66 @@ internal fun TaskDialogs.Render(
     // 弹窗 1.5：手动编辑事项（默认保留原状态，支持月历+滚轮自由设置/编辑/关闭闹钟）
     editingTask?.takeIf { it.id == editingTaskId }?.let { target ->
         editStateHolder.SaveableStateProvider(target.id) {
-        val operationId = rememberSaveable { UUID.randomUUID().toString() }
-        var savingEdit by remember(target.id) { mutableStateOf(false) }
-        EditTaskDialog(
-            task = target,
-            saving = savingEdit,
-            places = places,
-            formatTime = appVm::formatTime,
-            onDismiss = closeEdit,
-            onSave = { title, detail, placeKw, explicitPlaceId, newRemindAtMillis ->
-                savingEdit = true
-                taskVm.editTask(
-                    task = target,
-                    newTitle = title,
-                    newDetail = detail,
-                    newPlaceKeyword = placeKw,
-                    explicitPlaceId = explicitPlaceId,
-                    newRemindAtMillis = newRemindAtMillis,
-                    operationId = operationId,
-                    onFinished = { savingEdit = false },
-                    onConflict = { latest -> if (editingTask?.id == latest.id) editingTask = latest },
-                    onSaved = {
-                        requestReminderPermission(newRemindAtMillis)
-                        if (editingTaskId == target.id) closeEdit()
-                    }
-                )
-            }
-        )
+            val operationId = rememberSaveable { UUID.randomUUID().toString() }
+            var savingEdit by remember(target.id) { mutableStateOf(false) }
+            EditTaskDialog(
+                task = target,
+                saving = savingEdit,
+                places = places,
+                formatTime = appVm::formatTime,
+                onDismiss = closeEdit,
+                onSave = { title, detail, placeKw, explicitPlaceId, newRemindAtMillis, newDeadline ->
+                    savingEdit = true
+                    taskVm.editTask(
+                        task = target,
+                        newTitle = title,
+                        newDetail = detail,
+                        newPlaceKeyword = placeKw,
+                        explicitPlaceId = explicitPlaceId,
+                        newRemindAtMillis = newRemindAtMillis,
+                        newDeadlineMillis = newDeadline,
+                        operationId = operationId,
+                        onFinished = { savingEdit = false },
+                        onConflict = { latest -> if (editingTask?.id == latest.id) editingTask = latest },
+                        onSaved = {
+                            requestReminderPermission(newRemindAtMillis)
+                            if (editingTaskId == target.id) closeEdit()
+                        }
+                    )
+                }
+            )
         }
     }
 
     // 弹窗 2：事项补充与变更核对（默认不擅自设闹钟，支持按需点选闹钟时间）
     val currentProposal = proposals.firstOrNull()
     if (currentProposal != null) {
-        ProposalDiffConfirmDialog(
-            proposal = currentProposal,
-            active = tasks.filterNot { it.isCompleted },
-            places = places,
-            remainingCount = proposals.size,
-            saving = isConfirming,
-            formatTime = appVm::formatTime,
-            onSelect = { proposalVm.selectCandidate(currentProposal, it) },
-            onSelectDeadline = { proposalVm.selectProposalDeadline(currentProposal, it) },
-            onCreateDelivery = { proposalVm.createDeliveryFromProposal(currentProposal) },
-            onConfirm = { chosenRemindMillis, hasExplicitChoice, selectedPlaceId, keepOriginal ->
-                proposalVm.confirmProposal(
-                    proposal = currentProposal,
-                    chosenRemindAtMillis = chosenRemindMillis,
-                    hasExplicitRemindChoice = hasExplicitChoice,
-                    selectedPlaceId = selectedPlaceId,
-                    keepOriginal = keepOriginal,
-                    onSaved = requestReminderPermission
-                )
-            },
-            onDismiss = { proposalVm.dismissProposal(currentProposal) }
-        )
+        androidx.compose.runtime.key(currentProposal.operationId) {
+            ProposalDiffConfirmDialog(
+                proposal = currentProposal,
+                active = tasks.filterNot { it.isCompleted },
+                places = places,
+                remainingCount = proposals.size,
+                saving = isConfirming,
+                formatTime = appVm::formatTime,
+                onSelect = { proposalVm.selectCandidate(currentProposal, it) },
+                onSelectDeadline = { proposalVm.selectProposalDeadline(currentProposal, it) },
+                onStartNew = { proposalVm.startNewTask(currentProposal, it) },
+                onCorrectOcr = { text, place -> proposalVm.correctOcr(currentProposal, text, place) },
+                onCreateDelivery = { proposalVm.createDeliveryFromProposal(currentProposal) },
+                onConfirm = { chosenRemindMillis, hasExplicitChoice, selectedPlaceId, keepOriginal ->
+                    proposalVm.confirmProposal(
+                        proposal = currentProposal,
+                        chosenRemindAtMillis = chosenRemindMillis,
+                        hasExplicitRemindChoice = hasExplicitChoice,
+                        selectedPlaceId = selectedPlaceId,
+                        keepOriginal = keepOriginal,
+                        onSaved = requestReminderPermission
+                    )
+                },
+                onDismiss = { proposalVm.dismissProposal(currentProposal) }
+            )
+        }
     }
 
     // 弹窗 3：防误触确认已解决（确认后移入「已解决」文件夹，底部附带 5 秒「撤销」按钮）

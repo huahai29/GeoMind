@@ -11,6 +11,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -585,7 +587,6 @@ fun AmapPlacePickerDialog(
         rememberAmapView { mapFailed = true }
     }
     var marker by remember(mapView) { mutableStateOf<Marker?>(null) }
-
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         title = {
@@ -600,7 +601,7 @@ fun AmapPlacePickerDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 saveNotice?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
                 if (mapView != null) {
                     Text("点地图或地点图标选点，也可以拖动后使用地图中心。", fontSize = 12.sp)
@@ -761,16 +762,15 @@ fun AmapPlacePickerDialog(
                     OutlinedTextField(
                         value = closeHourText,
                         onValueChange = { closeHourText = it },
-                        label = { Text("闭馆/关门小时（0-23，留空不限）") },
+                        label = { Text("闭馆小时") }, supportingText = { Text("0–23，留空表示不限") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("设为常用「下一站」快捷终点", fontSize = 12.sp)
+                        Text("设为常用「下一站」快捷终点", Modifier.weight(1f), fontSize = 13.sp)
                         Switch(checked = isCommonDest, onCheckedChange = { isCommonDest = it })
                     }
                 }

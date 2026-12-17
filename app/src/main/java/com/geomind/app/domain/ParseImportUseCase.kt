@@ -6,6 +6,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
+import com.geomind.app.engine.importCompletion
 import com.geomind.app.engine.HybridTaskParseRouter
 import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.ParsedProposalItem
@@ -20,6 +21,8 @@ internal class ParseImportUseCase @javax.inject.Inject constructor(
         knownPlaces: List<PlaceEntity>, referenceTimestampMillis: Long?, ticket: ImportCaptureGate.Ticket
     ): List<ParsedProposalItem> {
         currentCoroutineContext().ensureActive()
+        importCompletion(rawText, sourceApp, messageTimestampMillis,
+            referenceTimestampMillis, activeTasks)?.let { return listOf(it) }
         val gate = NotificationCloudSettings.importGate
         val connection = if (gate.allowsCloud(ticket)) NotificationCloudSettings.connection(ctx) else null
         val router = connection?.router ?: HybridTaskParseRouter(localParser)

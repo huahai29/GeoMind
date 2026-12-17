@@ -22,13 +22,16 @@ internal object MessageTime {
     fun beforeChange(text: String) = change.find(text)?.let { text.substring(0, it.range.first) }
 
     private val subjectDate = Regex("${absolute.pattern}|${week.pattern}|${relative.pattern}|凌晨|上午|早上|中午|下午|晚上")
-    private val subjectPrefix = Regex("""^(?:关于|另外|顺便|请注意[：:]?|通知[：:]|原定(?:于)?|的|[\s，、：:])+""")
+    private val subjectPrefix = Regex("""^(?:关于|另外|顺便通知|顺便|请注意[：:]?|通知[：:]|原定(?:于)?|的|[\s，、：:])+""")
 
     fun eventSubject(text: String): String {
         val clean = text.replace(subjectPrefix, "")
         val datePrefix = generateSequence(clean) { remaining ->
             val date = subjectDate.find(remaining)?.takeIf { it.range.first == 0 }
-            date?.let { remaining.substring(it.range.last + 1).replace(subjectPrefix, "") }
+            val time = date ?: clock.find(remaining)?.takeIf {
+                it.range.first == 0 && remaining.getOrNull(it.range.last + 1) == '的'
+            }
+            time?.let { remaining.substring(it.range.last + 1).replace(subjectPrefix, "") }
         }.last()
         val dateStart = subjectDate.find(datePrefix)?.range?.first ?: datePrefix.length
         val clockStart = clock.find(datePrefix)?.range?.first ?: datePrefix.length
