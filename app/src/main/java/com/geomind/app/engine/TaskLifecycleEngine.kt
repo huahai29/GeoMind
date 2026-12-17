@@ -447,10 +447,10 @@ object TaskUpdateEngine {
 
     fun placeCandidates(keyword: String?, knownPlaces: List<PlaceEntity>): List<PlaceEntity> {
         val kw = keyword?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
-        val exact = knownPlaces.filter { it.name.equals(kw, ignoreCase = true) }
+        val exact = knownPlaces.filter { ClassroomNumber.same(it.name, kw) }
         if (exact.isNotEmpty()) return exact
         return knownPlaces.filter { place ->
-            place.aliases.split(",", "，").any { alias -> alias.trim().equals(kw, ignoreCase = true) }
+            place.aliases.split(",", "，").any { alias -> ClassroomNumber.same(alias, kw) }
         }
     }
 
@@ -466,7 +466,7 @@ object TaskUpdateEngine {
         knownPlaces: List<PlaceEntity>
     ): Triple<Long?, String?, Boolean> {
         val normalizedIncoming = incomingPlaceKeyword?.trim()?.takeIf { it.isNotEmpty() }
-        if (normalizedIncoming == null || normalizedIncoming == oldPlaceKeyword) {
+        if (normalizedIncoming == null || ClassroomNumber.same(normalizedIncoming, oldPlaceKeyword)) {
             return Triple(oldPlaceId, oldPlaceKeyword, false)
         }
         val matched = matchKnownPlace(normalizedIncoming, knownPlaces)

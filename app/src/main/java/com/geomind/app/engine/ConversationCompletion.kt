@@ -93,7 +93,12 @@ internal class ConversationCompletion {
                 else "同一会话近期有多项安排，请选择要补充的事项"
         )
         val missing = target.missingScheduleFields()
-        val patch = fragment.patch
+        val patch = fragment.patch.copy(
+            placeKeyword = fragment.patch.placeKeyword?.takeUnless { ClassroomNumber.same(it, target.placeKeyword) }
+        )
+        if (patch == TaskPatch()) {
+            return fragment.copy(action = ProposalAction.DUPLICATE, pendingAction = null, changeSummary = "已记录该地点")
+        }
         val conflictsWithPlace = patch.placeKeyword != null && PatchField.PLACE !in missing
         val conflictsWithTime = patch.deadlineMillis != null && PatchField.DEADLINE !in missing
         if (conflictsWithPlace || conflictsWithTime) {
@@ -104,7 +109,7 @@ internal class ConversationCompletion {
             return fragment.copy(action = ProposalAction.DUPLICATE, pendingAction = null, changeSummary = "已记录这条要求")
         }
         return fragment.copy(
-            action = ProposalAction.UPDATE, pendingAction = null, targetTask = target,
+            action = ProposalAction.UPDATE, pendingAction = null, targetTask = target, patch = patch,
             candidates = emptyList(), changeSummary = "同一会话的补充信息，请核对后确认"
         )
     }

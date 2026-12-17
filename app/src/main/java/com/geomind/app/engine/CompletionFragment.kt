@@ -4,9 +4,9 @@ package com.geomind.app.engine
 internal object CompletionFragment {
     private val separator = Regex("""[，,；;。\n]+""")
     private val unsafe = Regex("""改|换到|变更|不变|提前|另行|待定|应该|大概|好像|或|还是|不在|取消""")
+    private val locationPrefix = Regex("""^(?:地点|教室|场地)\s*(?:在|是|为)?[：:]?\s*""")
     private val venue = Regex(
-        """(?:地点|教室|场地)\s*(?:在|是|为)?[：:]?\s*""" +
-            """((?:[\p{IsHan}\d]{0,12}(?:楼|馆|中心|操场|礼堂|厅|会议室|教室|[一二三四五六]教)\s*)?(?:[A-Za-z]?\d{2,5}室?)?)"""
+        """((?:[\p{IsHan}\d]{0,12}(?:楼|馆|中心|操场|礼堂|厅|会议室|教室|[一二三四五六]教)\s*)?(?:[A-Za-z]?\d{2,5}室?)?)"""
     )
     private val requirement = Regex(
         """(?:每组|每人|大家)?(?:请|务必)?(?:记得|需要|需|务必)?(?:携带|带上|准备好|(?<=[请得需要必组人家])带)""" +
@@ -27,7 +27,8 @@ internal object CompletionFragment {
         var deadline: Long? = null
         for (part in parts) {
             val clause = part.trim()
-            val label = venue.matchEntire(clause)?.groupValues?.get(1)?.trim()
+            val location = locationPrefix.find(clause)?.let { clause.substring(it.range.last + 1).trim() }
+            val label = location?.let(ClassroomNumber::display)?.takeIf { venue.matches(it) }
             val time = scheduledTime.matchEntire(clause)?.groupValues?.get(1)
             when {
                 label != null && place == null -> {

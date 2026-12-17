@@ -119,7 +119,7 @@ internal fun parseCampusEventClause(
             TaskPatch(title = title, category = category, placeKeyword = parsedPlace, detailAppend = listOfNotNull(detail, placeWarning).joinToString(" · ").ifBlank { null })
         } else {
             TaskPatch(
-                placeKeyword = parsedPlace?.takeUnless { it == matchedExisting.placeKeyword },
+                placeKeyword = parsedPlace?.takeUnless { ClassroomNumber.same(it, matchedExisting.placeKeyword) },
                 detailAppend = carryNote?.takeUnless { it in matchedExisting.detail }
             )
         }
@@ -128,7 +128,7 @@ internal fun parseCampusEventClause(
 
     if (matchedExisting != null) {
         // 增量 Patch：仅填写本句明确改动的字段，未提及字段保持 null
-        val newPlace = parsedPlace?.takeIf { cancellation == null && it != matchedExisting.placeKeyword }
+        val newPlace = parsedPlace?.takeIf { cancellation == null && !ClassroomNumber.same(it, matchedExisting.placeKeyword) }
         val newDeadline = parsedDeadline?.takeIf { cancellation == null && it != matchedExisting.deadlineMillis }
         val newDetail = (requirementChange?.let(::listOf) ?: listOfNotNull(carryNote, rangeNote))
             .filterNot { it in matchedExisting.detail }.joinToString(" · ").ifBlank { null }
@@ -244,7 +244,7 @@ internal fun taskEventName(task: TaskEntity, knownPlaces: List<PlaceEntity>): St
     val suffix = TITLE_SUFFIX.find(task.title)
     val place = suffix?.groupValues?.get(1)
     val name = if (suffix != null && place != null &&
-        (place == task.placeKeyword || extractRawPlace(place) == place || knownPlaces.any { it.name == place })
+        (ClassroomNumber.same(place, task.placeKeyword) || extractRawPlace(place) == place || knownPlaces.any { it.name == place })
     ) task.title.substring(0, suffix.range.first) else task.title
     return normalizedEventName(name)
 }

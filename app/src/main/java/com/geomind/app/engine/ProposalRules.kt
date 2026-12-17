@@ -105,7 +105,7 @@ internal fun TaskEntity.matchesImport(item: ParsedProposalItem): Boolean {
         val code = PickupCodes.read(patch.detailAppend.orEmpty())
         if (code != null) return code == PickupCodes.read(detail) && placeKeyword == patch.placeKeyword
     }
-    if (deadlineMillis != patch.deadlineMillis || placeKeyword != patch.placeKeyword) return false
+    if (deadlineMillis != patch.deadlineMillis || !ClassroomNumber.same(placeKeyword, patch.placeKeyword)) return false
     return sourceQuote == item.evidenceQuote ||
         (deadlineMillis != null && title == patch.title && detail == patch.detailAppend.orEmpty())
 }

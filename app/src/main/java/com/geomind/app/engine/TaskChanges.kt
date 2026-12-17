@@ -58,7 +58,7 @@ internal object ChangeIntent {
         val current = item.targetTask ?: return item
         if (item.sourceTimestampMillis != null || item.action != ProposalAction.UPDATE) return item
         val changesSchedule = item.patch.deadlineMillis?.let { it != current.deadlineMillis } == true ||
-            item.patch.placeKeyword?.let { it != current.placeKeyword } == true
+            item.patch.placeKeyword?.let { !ClassroomNumber.same(it, current.placeKeyword) } == true
         if (!changesSchedule) return item
         return item.copy(action = ProposalAction.NEEDS_REVIEW, pendingAction = ProposalAction.UPDATE,
             targetTask = null, candidates = listOf(current),
@@ -88,7 +88,7 @@ internal object ChangeIntent {
         val exactEvidence = tasks.filter { !it.isCompleted && quote.isNotBlank() &&
             (targetId == null || it.id == targetId) &&
             it.sourceQuote?.let(::canonical) == quote &&
-            (patch.placeKeyword == null || patch.placeKeyword == it.placeKeyword) &&
+            (patch.placeKeyword == null || ClassroomNumber.same(patch.placeKeyword, it.placeKeyword)) &&
             (patch.deadlineMillis == null || patch.deadlineMillis == it.deadlineMillis) }
         if (exactEvidence.size == 1 && !separateSession(item.evidenceQuote)) {
             val existing = exactEvidence.single()
@@ -106,7 +106,7 @@ internal object ChangeIntent {
             patch.deadlineMillis != null && it.deadlineMillis == patch.deadlineMillis
         }.ifEmpty {
             sameTopic.filter {
-                it.sourceQuote == item.evidenceQuote || it.placeKeyword == patch.placeKeyword ||
+                it.sourceQuote == item.evidenceQuote || ClassroomNumber.same(it.placeKeyword, patch.placeKeyword) ||
                     it.sourceApp == item.sourceApp || it.sourceType != item.sourceType ||
                     it.version > 1 || sentAt == null || sentAt <= it.sourceTimestampMillis
             }
@@ -115,7 +115,7 @@ internal object ChangeIntent {
         val task = candidates.singleOrNull()
         val delta = patch.copy(title = null, category = null,
             deadlineMillis = patch.deadlineMillis?.takeUnless { it == task?.deadlineMillis },
-            placeKeyword = patch.placeKeyword?.takeUnless { it == task?.placeKeyword },
+            placeKeyword = patch.placeKeyword?.takeUnless { ClassroomNumber.same(it, task?.placeKeyword) },
             detailAppend = patch.detailAppend?.takeUnless { it.isBlank() || task != null && it in task.detail })
         if (task == null || reviewCreation || delta.deadlineMillis != null || delta.placeKeyword != null) {
             if (task != null && (item.sourceTimestampMillis ?: Long.MAX_VALUE) < task.sourceTimestampMillis)

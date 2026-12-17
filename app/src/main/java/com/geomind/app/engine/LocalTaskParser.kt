@@ -194,7 +194,7 @@ class LocalTaskParser(
             patch = TaskPatch(), changeSummary = "已有多个同名事项，请核对对应场次")
         val patch = TaskPatch(
             deadlineMillis = incoming.deadlineMillis?.takeUnless { it == target.deadlineMillis },
-            placeKeyword = incoming.placeKeyword?.takeUnless { it == target.placeKeyword },
+            placeKeyword = incoming.placeKeyword?.takeUnless { ClassroomNumber.same(it, target.placeKeyword) },
             detailAppend = incoming.detailAppend?.takeUnless { it.isBlank() || it in target.detail }
         )
         val updated = item.copy(action = if (patch == TaskPatch()) ProposalAction.DUPLICATE else ProposalAction.UPDATE,
