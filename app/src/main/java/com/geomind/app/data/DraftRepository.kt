@@ -22,5 +22,6 @@ internal class DraftRepository @javax.inject.Inject constructor(private val db: 
     suspend fun consume(id: String) = shares.consume(id)
     suspend fun insert(session: ShareImportSession) = shares.insert(session)
     suspend fun next() = shares.next()
-    suspend fun finish(id: String, items: List<ParsedProposalItem>) = ShareImports.finish(db, id, items)
+    suspend fun finish(id: String, items: List<ParsedProposalItem>, allowed: () -> Boolean) =
+        ShareImports.finish(db, id, items, allowed)
 }

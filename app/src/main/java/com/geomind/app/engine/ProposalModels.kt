@@ -47,6 +47,7 @@ data class ParsedProposalItem(
     val candidates: List<TaskEntity> = emptyList(),
     val notificationPackage: String? = null,
     val notificationTitle: String = "",
+    val notificationConversationKey: String? = null,
     val referenceTimestampMillis: Long? = sourceTimestampMillis,
     val operationId: String = UUID.randomUUID().toString(),
     val importSessionId: String? = null,
@@ -63,7 +64,7 @@ internal val ParsedProposalItem.reviewSummary: String
     }
 
 internal val ParsedProposalItem.canChooseDeadline: Boolean
-    get() = action == ProposalAction.NEEDS_REVIEW && timeUncertain && (targetTask != null || patch.title != null && pendingAction == null)
+    get() = action == ProposalAction.NEEDS_REVIEW && timeUncertain && (targetTask != null || patch.title != null && patch.title != "校园通知" && pendingAction == null)
 
 internal val ParsedProposalItem.canCreateDelivery: Boolean
     get() = action == ProposalAction.NEEDS_REVIEW && patch.category == TaskCategory.DELIVERY && patch.title != null

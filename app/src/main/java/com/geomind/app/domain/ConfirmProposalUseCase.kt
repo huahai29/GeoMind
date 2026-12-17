@@ -50,7 +50,8 @@ internal class ConfirmProposalUseCase @javax.inject.Inject constructor(
         var update: TaskUpdateResult? = null
         var replacement: ParsedProposalItem? = null
         var needsPlaceSelection = false
-        if (chosenRemindAtMillis != null && chosenRemindAtMillis <= System.currentTimeMillis()) {
+        if ((hasExplicitRemindChoice || proposal.action == ProposalAction.CREATE) &&
+            chosenRemindAtMillis != null && chosenRemindAtMillis <= System.currentTimeMillis()) {
             return Confirmation("闹钟已过期，请重新选择或关闭闹钟", keep = true)
         }
         val message = db.withTransaction {
@@ -72,7 +73,7 @@ internal class ConfirmProposalUseCase @javax.inject.Inject constructor(
             val now = System.currentTimeMillis()
             val text = when (proposal.action) {
                 ProposalAction.CREATE -> {
-                    val active = taskDao.getActiveTasks()
+                    val active = taskDao.getProposalTasks()
                     if (active.any { it.matchesImport(proposal) }) {
                         "该事项已存在，已保留原事项"
                     } else {

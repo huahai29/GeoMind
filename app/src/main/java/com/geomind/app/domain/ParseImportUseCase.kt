@@ -1,6 +1,9 @@
 package com.geomind.app.domain
 
 import com.geomind.app.GeoMindApplication
+import com.geomind.app.service.ImportCaptureGate
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.engine.HybridTaskParseRouter
@@ -14,16 +17,17 @@ internal class ParseImportUseCase @javax.inject.Inject constructor(
 ) {
     suspend operator fun invoke(
         rawText: String, sourceApp: String, messageTimestampMillis: Long?, activeTasks: List<TaskEntity>,
-        knownPlaces: List<PlaceEntity>, referenceTimestampMillis: Long?
+        knownPlaces: List<PlaceEntity>, referenceTimestampMillis: Long?, ticket: ImportCaptureGate.Ticket
     ): List<ParsedProposalItem> {
-        val connection = if (NotificationCloudSettings.importConsent(ctx) == true)
-            NotificationCloudSettings.connection(ctx) else null
+        currentCoroutineContext().ensureActive()
+        val gate = NotificationCloudSettings.importGate
+        val connection = if (gate.allowsCloud(ticket)) NotificationCloudSettings.connection(ctx) else null
         val router = connection?.router ?: HybridTaskParseRouter(localParser)
         return router.parse(rawText, sourceApp, messageTimestampMillis, activeTasks, knownPlaces,
-            referenceTimestampMillis = referenceTimestampMillis) {
-            connection != null && NotificationCloudSettings.isCurrent(connection) &&
-                NotificationCloudSettings.importConsent(ctx) == true
-        }.proposals
+            referenceTimestampMillis = referenceTimestampMillis,
+            allowCloud = gate.permission(ticket) {
+                connection != null && NotificationCloudSettings.isImportConnectionCurrent(ticket, connection)
+            }).proposals
     }
 
 }

@@ -26,16 +26,18 @@ internal fun parseRequestedAction(
         request.prefixHasDate && !MessageTime.hasDateHint(request.timeText)
     }
     val schedule = MessageTime.schedule(request.timeText, reference)
+    val checkYear = reference == null && MessageTime.yearless(request.timeText)
     val detail = listOfNotNull(
         schedule?.rangeText?.let { "活动时间：$it" },
         "地点不明确，请核对原文".takeIf { place?.uncertain == true }
     ).joinToString(" · ").ifBlank { null }
     return ParsedProposalItem(
-        action = if (schedule == null) ProposalAction.NEEDS_REVIEW else ProposalAction.CREATE,
+        action = if (schedule == null || checkYear) ProposalAction.NEEDS_REVIEW else ProposalAction.CREATE,
         patch = TaskPatch(title = request.title, deadlineMillis = schedule?.start, placeKeyword = place?.name,
             detailAppend = detail, category = TaskCategory.LIFE),
-        timeUncertain = schedule == null,
-        changeSummary = "请对照原文选择行动的日期和时间".takeIf { schedule == null },
+        timeUncertain = schedule == null || checkYear,
+        changeSummary = if (checkYear) MessageTime.reviewHint(schedule?.start)
+            else "请对照原文选择行动的日期和时间".takeIf { schedule == null },
         evidenceQuote = clause, sourceApp = sourceApp, sourceTimestampMillis = messageTimestampMillis,
         maskedPreview = maskedPreview
     )

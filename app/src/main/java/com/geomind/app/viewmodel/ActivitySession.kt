@@ -42,6 +42,7 @@ internal class ActivitySession @Inject constructor(
         .stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val _pendingProposals = MutableStateFlow<List<ParsedProposalItem>>(emptyList())
+    var clearingLocalData = false
     val locks = OperationLocks()
     val taskWrites = locks.writes
     val imports = locks.imports
@@ -52,18 +53,21 @@ internal class ActivitySession @Inject constructor(
 
     val refreshRequests = Channel<Unit>(Channel.CONFLATED)
 
-    suspend fun syncTaskReminder(result: TaskUpdateResult) {
-        reconcileTaskReminders()
+    suspend fun syncTaskReminder(result: TaskUpdateResult): Boolean {
+        val synced = reconcileTaskReminders()
         val id = result.updatedTask.id
         if (id in _selectedTaskIds.value) {
             if (result.placeBindingCleared || result.updatedTask.isCompleted) _selectedTaskIds.value -= id
             refreshRequests.trySend(Unit)
         }
+        return synced
     }
 
-    suspend fun reconcileTaskReminders() {
-        if (!TaskReminderScheduler.reconcilePendingReminders(application)) {
+    suspend fun reconcileTaskReminders(): Boolean {
+        val synced = TaskReminderScheduler.reconcilePendingReminders(application)
+        if (!synced) {
             _toastMessage.value = "事项变更已保存，闹钟待同步"
         }
+        return synced
     }
 }

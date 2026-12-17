@@ -41,6 +41,24 @@ interface ReminderTraceDao {
     @Query("DELETE FROM reminder_traces")
     suspend fun clear()
 
+    @Query("SELECT * FROM reminder_traces WHERE instance=:instance ORDER BY id DESC LIMIT 1")
+    suspend fun lastInstance(instance: String): ReminderTrace?
+
+    @Transaction
+    suspend fun recordSchedule(event: ReminderTrace, created: Long, requested: String) {
+        val last = lastInstance(event.instance)
+        if (last == null) {
+            insert(event.event("创建", "v" + event.version + " · " + requested, created))
+        } else {
+            // 授权弹窗和重启可能反复触发同一失败，保留一次即可。
+            if (last.stage == "调度" && last.result == event.result &&
+                (event.result.startsWith("未调度") || event.result.contains("失败"))) return
+            insert(event.event("操作", "重新调度"))
+        }
+        insert(event)
+        prune()
+    }
+
     @Transaction
     suspend fun record(event: ReminderTrace) {
         insert(event)

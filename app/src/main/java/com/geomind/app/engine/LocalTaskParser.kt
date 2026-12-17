@@ -48,16 +48,24 @@ class LocalTaskParser(
                 val item = when {
                     parsed.action == ProposalAction.CANCEL && ChangeIntent.question(trimmed) ->
                         parsed.copy(action = ProposalAction.NEEDS_REVIEW, changeSummary = "疑问句不是取消指令，请核对原安排")
+                    parsed.action == ProposalAction.CREATE && ChangeIntent.matches(clause) &&
+                        parsed.patch.category in listOf(TaskCategory.BILL, TaskCategory.DELIVERY) ->
+                        parsed.copy(action = ProposalAction.NEEDS_REVIEW,
+                            patch = TaskPatch(deadlineMillis = parsed.patch.deadlineMillis, placeKeyword = parsed.patch.placeKeyword),
+                            candidates = activeTasks.filter { !it.isCompleted && it.category == parsed.patch.category },
+                            pendingAction = ProposalAction.UPDATE, changeSummary = "变更通知未匹配原事项，请手动关联或忽略")
                     parsed.patch.category in listOf(TaskCategory.BILL, TaskCategory.DELIVERY) -> parsed
                     parsed.action == ProposalAction.CREATE && ChangeIntent.decision(parsed) == RouteDecision.NEED_CLOUD ->
-                        parsed.copy(action = ProposalAction.NEEDS_REVIEW, patch = parsed.patch.copy(title = null),
+                        parsed.copy(action = ProposalAction.NEEDS_REVIEW,
+                            patch = if (ChangeIntent.matches(clause)) parsed.patch.copy(title = null) else parsed.patch,
                             pendingAction = ProposalAction.UPDATE.takeIf { ChangeIntent.matches(clause) },
                             changeSummary = "请核对消息含义或手动关联已有事项")
                     else -> ChangeIntent.reconcile(parsed, activeTasks)
                 }
                 val past = item.patch.deadlineMillis?.let { it <= System.currentTimeMillis() } == true
-                proposals.add(item.copy(
-                    timeUncertain = past || item.timeUncertain,
+                val guarded = ChangeIntent.protectUnknownChange(item)
+                proposals.add(guarded.copy(
+                    timeUncertain = past || guarded.timeUncertain,
                     referenceTimestampMillis = referenceTimestampMillis
                 ))
             }
@@ -129,13 +137,18 @@ class LocalTaskParser(
     fun selectCandidate(item: ParsedProposalItem, task: TaskEntity, places: List<PlaceEntity>): ParsedProposalItem {
         require(!task.isCompleted && (task in item.candidates || item.pendingAction != null))
         item.pendingAction?.let { intended ->
+            val patch = if (intended == ProposalAction.UPDATE && item.routeLayer == HybridTaskParseRouter.ROUTE_LAYER_L1 &&
+                item.patch.deadlineMillis != null) {
+                item.patch.copy(deadlineMillis = MessageTime.onOriginalDay(item.evidenceQuote, item.referenceTimestampMillis,
+                    task.deadlineMillis) ?: item.patch.deadlineMillis)
+            } else item.patch
             val unclear = item.timeUncertain && intended == ProposalAction.UPDATE
-            val noFields = intended == ProposalAction.UPDATE && item.patch == TaskPatch()
-            val linked = item.copy(targetTask = task, candidates = emptyList(), pendingAction = null,
+            val noFields = intended == ProposalAction.UPDATE && patch == TaskPatch()
+            val linked = item.copy(targetTask = task, patch = patch, candidates = emptyList(), pendingAction = null,
                 action = if (unclear || noFields) ProposalAction.NEEDS_REVIEW else intended,
                 changeSummary = when {
                     intended == ProposalAction.CANCEL -> "确认取消「" + task.title + "」并撤销提醒"
-                    unclear -> "请核对新的日期和时间"
+                    unclear -> item.changeSummary?.takeIf { "年份" in it } ?: "请核对新的日期和时间"
                     noFields -> "未识别具体变更，请按原文手动修改"
                     else -> "请核对「" + task.title + "」的变更"
                 })
@@ -152,6 +165,7 @@ class LocalTaskParser(
             sourceType = item.sourceType,
             notificationPackage = item.notificationPackage,
             notificationTitle = item.notificationTitle,
+            notificationConversationKey = item.notificationConversationKey,
             notificationBody = item.notificationBody,
             referenceTimestampMillis = item.referenceTimestampMillis,
             operationId = item.operationId,
@@ -170,7 +184,7 @@ class LocalTaskParser(
         // 查询与用户确认之间，上一条通知可能刚写进清单。重新提议差异，由用户确认。
         val latestClause = item.evidenceQuote.substringAfterLast('；')
         val existing = activeTasks.filter { task ->
-            task.category != TaskCategory.DELIVERY && task.category != TaskCategory.BILL &&
+            !task.isCompleted && task.category != TaskCategory.DELIVERY && task.category != TaskCategory.BILL &&
                 taskEventName(task, knownPlaces) == name &&
                 (incoming.deadlineMillis != null && task.deadlineMillis == incoming.deadlineMillis ||
                     MessageTime.change.containsMatchIn(latestClause))

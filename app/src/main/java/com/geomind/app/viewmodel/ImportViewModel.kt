@@ -16,6 +16,7 @@ import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ScreenshotOcrEngine
 import com.geomind.app.engine.distinctProposals
 import com.geomind.app.service.NotificationCaptureStore
+import com.geomind.app.service.ImportCaptureGate
 import com.geomind.app.service.NotificationCloudSettings
 import com.geomind.app.service.NotificationInbox
 import com.geomind.app.service.ShareImports
@@ -42,6 +43,7 @@ internal class ImportViewModel @javax.inject.Inject constructor(
     private val parseImport: ParseImportUseCase,
     private val screenshotOcrEngine: ScreenshotOcrEngine
 ) : AndroidViewModel(session.application) {
+    private val importGate get() = NotificationCloudSettings.importGate
     private val taskWrites = session.taskWrites
     private val imports = session.imports
     private val ocrImports = session.ocrImports
@@ -73,7 +75,7 @@ internal class ImportViewModel @javax.inject.Inject constructor(
                     val cutoff = System.currentTimeMillis() - NotificationInbox.RETENTION_MS
                     val persisted = if (!store.hasSystemAccess.value) emptyList() else drafts.notifications()
                         .asSequence()
-                        .filter { it.receivedAt >= cutoff && store.config.value.allowsNotification(it.packageName, it.notificationTitle) }
+                        .filter { it.receivedAt >= cutoff && store.config.value.allowsCapture(it.packageName, it.conversationKey) }
                         .sortedWith(compareBy({ it.receivedAt }, { it.id }))
                         .toList()
                         .mapNotNull { entry ->
@@ -141,10 +143,16 @@ internal class ImportViewModel @javax.inject.Inject constructor(
         if (items.size < uris.size) _toastMessage.value = "单次最多接收 9 张截图，已取前 9 张"
         val source = if (text != null) "系统分享文本" else "系统分享截屏"
         val encodedUris = if (items.isEmpty()) null else JSONArray(items.map(Uri::toString)).toString()
+        if (session.clearingLocalData) return
+        val ticket = NotificationCloudSettings.importTicket(allowCloud = authorized)
         viewModelScope.launch {
             try {
-                drafts.insert(ShareImportSession(id, source, text, encodedUris, System.currentTimeMillis()))
-                if (authorized) imports.withLock { drainShareImports() }
+                importGate.run(ticket) {
+                    imports.withLock {
+                        drafts.insert(ShareImportSession(id, source, text, encodedUris, System.currentTimeMillis()))
+                        if (authorized) drainShareImports(ticket, cloudSessionId = id)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -155,9 +163,12 @@ internal class ImportViewModel @javax.inject.Inject constructor(
 
     internal fun resumeShares() {
         shareProcessingAllowed = true
+        if (session.clearingLocalData) return
+        // A disk-restored session never inherits a new grant by reopening the app.
+        val ticket = NotificationCloudSettings.importTicket(allowCloud = false)
         viewModelScope.launch {
             try {
-                imports.withLock { drainShareImports() }
+                importGate.run(ticket) { imports.withLock { drainShareImports(ticket) } }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -168,13 +179,17 @@ internal class ImportViewModel @javax.inject.Inject constructor(
 
     internal fun pauseShares() {
         shareProcessingAllowed = false
+        importGate.invalidate()
     }
 
-    private suspend fun drainShareImports() {
-        while (shareProcessingAllowed) {
+    private suspend fun drainShareImports(ticket: ImportCaptureGate.Ticket, cloudSessionId: String? = null) {
+        while (shareProcessingAllowed && importGate.isCurrent(ticket)) {
             val share = drafts.next() ?: return
-            if (!shareProcessingAllowed) return
-            val deliver: suspend (List<ParsedProposalItem>) -> Unit = { drafts.finish(share.id, it) }
+            if (!shareProcessingAllowed || !importGate.isCurrent(ticket)) return
+            val perShare = if (share.id == cloudSessionId) ticket else ticket.copy(permittedAtEntry = false)
+            val deliver: suspend (List<ParsedProposalItem>) -> Unit = {
+                drafts.finish(share.id, it) { shareProcessingAllowed && importGate.isCurrent(ticket) }
+            }
             if (ShareImports.isExpired(share)) {
                 deliver(emptyList())
                 _toastMessage.value = "分享已过期，请重新分享"
@@ -182,7 +197,7 @@ internal class ImportViewModel @javax.inject.Inject constructor(
             }
             val text = share.sharedText
             val parsed = if (text != null) {
-                parseIncomingText(text, share.source, null, deliver)
+                parseIncomingText(text, share.source, null, perShare, deliver)
             } else {
                 val requested = ShareImports.imageUris(share)
                 val readable = withContext(Dispatchers.IO) {
@@ -195,15 +210,18 @@ internal class ImportViewModel @javax.inject.Inject constructor(
                     _toastMessage.value = "共享图片已失效，请在相册重新选择或从来源应用重新分享"
                     continue
                 }
-                if (!shareProcessingAllowed) return
-                parseScreenshots(readable.map(Uri::parse), share.source, deliver)
+                if (!shareProcessingAllowed || !importGate.isCurrent(ticket)) return
+                parseScreenshots(readable.map(Uri::parse), share.source, perShare, deliver)
             }
             if (!parsed) return
         }
     }
 
-    private suspend fun enqueueProposals(proposals: List<ParsedProposalItem>) = taskWrites.withLock {
+    private suspend fun enqueueProposals(
+        ticket: ImportCaptureGate.Ticket, proposals: List<ParsedProposalItem>
+    ) = taskWrites.withLock {
         currentCoroutineContext().ensureActive()
+        if (!importGate.isCurrent(ticket)) return@withLock
         val config = NotificationCaptureStore.config.value
         _pendingProposals.value = (_pendingProposals.value + proposals.filter(config::allowsProposal)).distinctProposals()
     }
@@ -228,23 +246,28 @@ internal class ImportViewModel @javax.inject.Inject constructor(
         sourceApp: String,
         messageTimestampMillis: Long? = null
     ) {
+        if (session.clearingLocalData) return
+        val ticket = NotificationCloudSettings.importTicket()
         viewModelScope.launch {
-            imports.withLock { parseIncomingText(rawText, sourceApp, messageTimestampMillis) }
+            importGate.run(ticket) {
+                imports.withLock { parseIncomingText(rawText, sourceApp, messageTimestampMillis, ticket) }
+            }
         }
     }
 
     private suspend fun parseIncomingText(
         rawText: String, sourceApp: String, messageTimestampMillis: Long?,
-        deliver: suspend (List<ParsedProposalItem>) -> Unit = ::enqueueProposals
+        ticket: ImportCaptureGate.Ticket,
+        deliver: suspend (List<ParsedProposalItem>) -> Unit = { enqueueProposals(ticket, it) }
     ): Boolean {
         _isParsing.value = true
         _parsingStatusText.value = "端侧解析中…"
         try {
-            val active = repository.activeTasks()
+            val active = repository.proposalTasks()
             val allPlaces = repository.allPlaces()
             val proposals = withContext(Dispatchers.Default) {
                 localParser.pastedSegments(rawText, messageTimestampMillis).flatMap { segment ->
-                    parseImport(segment.text, sourceApp, segment.sent, active, allPlaces, segment.reference)
+                    parseImport(segment.text, sourceApp, segment.sent, active, allPlaces, segment.reference, ticket)
                         .map { it.copy(sourceType = SourceType.SHARE_TEXT) }
                 }.distinctProposals()
             }
@@ -272,8 +295,9 @@ internal class ImportViewModel @javax.inject.Inject constructor(
         uris: List<Uri>,
         sourcePrefix: String = "截屏离线OCR"
     ) {
-        if (uris.isEmpty()) return
-        ocrImports.submit { parseScreenshots(uris, sourcePrefix) }
+        if (uris.isEmpty() || session.clearingLocalData) return
+        val ticket = NotificationCloudSettings.importTicket()
+        ocrImports.submit { importGate.run(ticket) { parseScreenshots(uris, sourcePrefix, ticket) } }
     }
 
     fun cancelScreenshotImport() {
@@ -282,7 +306,9 @@ internal class ImportViewModel @javax.inject.Inject constructor(
     }
 
     private suspend fun parseScreenshots(
-        uris: List<Uri>, sourcePrefix: String, deliver: suspend (List<ParsedProposalItem>) -> Unit = ::enqueueProposals
+        uris: List<Uri>, sourcePrefix: String,
+        ticket: ImportCaptureGate.Ticket,
+        deliver: suspend (List<ParsedProposalItem>) -> Unit = { enqueueProposals(ticket, it) }
     ): Boolean {
         _isParsing.value = true
         val ctx = getApplication<GeoMindApplication>()
@@ -293,7 +319,7 @@ internal class ImportViewModel @javax.inject.Inject constructor(
                 }
             }
 
-            val active = repository.activeTasks()
+            val active = repository.proposalTasks()
             val allPlaces = repository.allPlaces()
             val allProposals = mutableListOf<ParsedProposalItem>()
 
@@ -312,7 +338,8 @@ internal class ImportViewModel @javax.inject.Inject constructor(
                         messageTimestampMillis = segment.extractedMessageTimestampMillis,
                         activeTasks = active,
                         knownPlaces = allPlaces,
-                        referenceTimestampMillis = segment.referenceTimestampMillis
+                        referenceTimestampMillis = segment.referenceTimestampMillis,
+                        ticket = ticket
                     )
                 }
                 allProposals.addAll(proposals)

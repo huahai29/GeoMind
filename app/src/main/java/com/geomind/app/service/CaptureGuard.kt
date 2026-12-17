@@ -1,6 +1,7 @@
 package com.geomind.app.service
 
 import com.geomind.app.engine.NotificationWhitelistConfig
+import com.geomind.app.engine.cleanConversationTitle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -9,6 +10,23 @@ internal data class CaptureMetadata(
     val pkg: String, val summary: Boolean, val conversation: Boolean = false, val title: Boolean = false,
     val bigTitle: Boolean = false, val styleConversation: Boolean = false, val subText: Boolean = false
 )
+
+/**
+ * A MessagingStyle heading can identify a sender rather than the conversation.
+ * Never downgrade conflicting or generic conversation keys to that heading.
+ * Preserve the raw count suffix: the extractor still needs it to identify previews.
+ */
+internal fun trustedConversationTitle(
+    conversation: String?, hiddenConversation: String?, title: String?, messagingStyle: Boolean
+): String? {
+    val explicit = listOfNotNull(conversation, hiddenConversation).filter { it.isNotBlank() }
+    if (explicit.isNotEmpty()) {
+        val identity = explicit.map(::cleanConversationTitle).distinct().singleOrNull()
+        return explicit.first().takeUnless { identity.isNullOrEmpty() }
+    }
+    if (messagingStyle) return null
+    return title?.takeIf { cleanConversationTitle(it).isNotEmpty() }
+}
 
 internal data class GuardRecord(val time: Long, val fields: CaptureMetadata, val result: String)
 internal data class PrivacyCounts(
@@ -30,20 +48,21 @@ internal class CaptureGuard {
 
     fun <T> read(
         meta: CaptureMetadata, title: String?, config: NotificationWhitelistConfig,
-        discover: (String?) -> Unit, reader: () -> T?
+        discover: (String?) -> Unit, conversationKey: String? = null, reader: () -> T?
     ): T? {
         if (!config.isPackageAllowed(meta.pkg)) return null
         if (meta.summary) {
             state.update { it.copy(summaries = it.summaries + 1).record(meta, "汇总跳过") }
             return null
         }
-        discover(title)
-        if (!config.allowsNotification(meta.pkg, title)) {
+        // Candidate discovery cannot update this capture's immutable authorization snapshot.
+        if (conversationKey != null && !title.isNullOrBlank()) discover(title)
+        if (!config.allowsCapture(meta.pkg, conversationKey)) {
             state.update { it.copy(blocked = it.blocked + 1).record(meta, "未授权拦截") }
             return null
         }
         // 在唯一的正文读取入口计数，元数据探测不算读取。
-        observeRead(config.allowsNotification(meta.pkg, title))
+        observeRead(config.allowsCapture(meta.pkg, conversationKey))
         val result = reader()
         state.update { it.copy(authorized = it.authorized + 1).record(meta, "已授权解析") }
         return result
@@ -58,16 +77,21 @@ internal class CaptureGuard {
     }
 }
 
-internal data class CaptureTicket(val generation: Long, val pkg: String, val title: String?) {
+internal data class CaptureTicket(val generation: Long, val pkg: String, val conversationKey: String?) {
     fun valid(current: Long, access: Boolean, config: NotificationWhitelistConfig, connectionCurrent: Boolean) =
-        generation == current && access && connectionCurrent && config.allowsNotification(pkg, title)
+        generation == current && access && connectionCurrent && config.allowsCapture(pkg, conversationKey)
 }
 
 internal class RebindThrottle {
     private var last: Long? = null
+    fun reset() { last = null }
+
+    fun stillWaiting(startedAt: Long, granted: Boolean, connected: Boolean) =
+        granted && !connected && last == startedAt
+
     fun request(now: Long, granted: Boolean, connected: Boolean, manual: Boolean = false): Boolean {
-        val interval = if (manual) 2_000L else 30_000L
-        if (!granted || connected || last?.let { now - it < interval } == true) return false
+        val cooldown = if (manual) 2_000L else 30_000L
+        if (!granted || connected || last?.let { now - it < cooldown } == true) return false
         last = now
         return true
     }

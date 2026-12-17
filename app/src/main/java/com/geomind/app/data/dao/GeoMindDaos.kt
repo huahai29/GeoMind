@@ -9,6 +9,7 @@ import androidx.room.Update
 import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
+import com.geomind.app.data.entity.ReminderResolution
 import com.geomind.app.data.entity.TaskRevisionEntity
 import com.geomind.app.data.entity.TaskWriteReceipt
 import com.geomind.app.data.entity.ReminderChange
@@ -26,6 +27,15 @@ interface TaskDao {
 
     @Query("SELECT * FROM tasks WHERE isCompleted = 0")
     suspend fun getActiveTasks(): List<TaskEntity>
+
+    // 仅提议关联查最近 30 天的取消标记；路线、提醒和云端输入都不需要这些历史。
+    @Query("SELECT * FROM tasks WHERE isCompleted = 0 OR cancelledAtMillis >= :since")
+    suspend fun getProposalTasks(since: Long = System.currentTimeMillis() - 30 * 86_400_000L): List<TaskEntity>
+
+    @Query("""UPDATE tasks SET reminderResolution = :resolution
+        WHERE id = :id AND version = :version AND alarmRequestCode = :code
+        AND remindAtMillis = :planned AND isCompleted = 0 AND reminderResolution IS NULL""")
+    suspend fun resolveReminder(id: Long, version: Int, code: Int, planned: Long, resolution: ReminderResolution): Int
 
     @Query("SELECT * FROM tasks WHERE placeId = :placeId")
     suspend fun getTasksAtPlace(placeId: Long): List<TaskEntity>
@@ -84,14 +94,20 @@ interface ReminderChangeDao {
     @Insert
     suspend fun insert(change: ReminderChange)
 
+    @Query("SELECT DISTINCT taskId FROM pending_reminder_changes")
+    fun observePendingTaskIds(): Flow<List<Long>>
+
     @Query("SELECT id FROM pending_reminder_changes ORDER BY id")
     suspend fun pendingIds(): List<Long>
 
-    @Query("SELECT * FROM pending_reminder_changes WHERE id = :id")
-    suspend fun get(id: Long): ReminderChange?
+    @Query("SELECT taskId FROM pending_reminder_changes GROUP BY taskId ORDER BY MIN(id)")
+    suspend fun pendingTaskIds(): List<Long>
 
-    @Query("DELETE FROM pending_reminder_changes WHERE id = :id")
-    suspend fun delete(id: Long)
+    @Query("SELECT * FROM pending_reminder_changes WHERE taskId = :taskId ORDER BY id")
+    suspend fun forTask(taskId: Long): List<ReminderChange>
+
+    @Query("DELETE FROM pending_reminder_changes WHERE taskId = :taskId")
+    suspend fun deleteForTask(taskId: Long)
 }
 
 @Dao
@@ -164,7 +180,7 @@ interface NotificationInboxDao {
     @Query("SELECT EXISTS(SELECT 1 FROM notification_inbox WHERE id = :id AND payload IS NOT NULL)")
     suspend fun containsPending(id: String): Boolean
 
-    @Query("UPDATE notification_inbox SET payload = NULL, notificationTitle = '' WHERE id = :id")
+    @Query("UPDATE notification_inbox SET payload = NULL, notificationTitle = '', conversationKey = NULL WHERE id = :id")
     suspend fun consume(id: String)
 
     @Query("DELETE FROM notification_inbox WHERE id = :id")

@@ -77,11 +77,11 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(
     fun disableNotificationRelay() {
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { NotificationCloudSettings.disable(getApplication()) }
+                withContext(Dispatchers.IO) { NotificationCloudSettings.disable(getApplication(), retainCustom = true) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _toastMessage.value = "无法清除已保存的代理配置"
+                _toastMessage.value = "本次已关闭云解析，但无法保存关闭状态，请重试"
             }
         }
     }
@@ -115,17 +115,26 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(
     }
 
     fun clearAllLocalData() {
+        if (session.clearingLocalData) return
+        session.clearingLocalData = true
+        NotificationCaptureStore.setClearing(true)
+        NotificationCloudSettings.importGate.invalidate()
         ocrImports.cancel()
         viewModelScope.launch {
-            locks.exclusively {
-                repository.clearData { NotificationCaptureStore.clearLocalSettings(getApplication()) }
-                _pendingProposals.value = emptyList()
-                _selectedTaskIds.value = emptySet()
-                _selectedDestinationId.value = null
-                session.reconcileTaskReminders()
-                clearReminderTraces()
-                withContext(Dispatchers.IO) { NotificationCloudSettings.disable(getApplication()) }
-                _toastMessage.value = "已清空本机事项、地点、待核对提议、历史记录与诊断日志"
+            try {
+                locks.exclusively {
+                    repository.clearData { NotificationCaptureStore.clearLocalSettings(getApplication()) }
+                    _pendingProposals.value = emptyList()
+                    _selectedTaskIds.value = emptySet()
+                    _selectedDestinationId.value = null
+                    session.reconcileTaskReminders()
+                    clearReminderTraces()
+                    withContext(Dispatchers.IO) { NotificationCloudSettings.disable(getApplication()) }
+                    _toastMessage.value = "已清空本机事项、地点、待核对提议、历史记录与诊断日志"
+                }
+            } finally {
+                NotificationCaptureStore.setClearing(false)
+                session.clearingLocalData = false
             }
         }
     }
