@@ -146,28 +146,32 @@ internal fun TaskDialogs.Render(
     // 弹窗 2：事项补充与变更核对（默认不擅自设闹钟，支持按需点选闹钟时间）
     val currentProposal = proposals.firstOrNull()
     if (currentProposal != null) {
-        ProposalDiffConfirmDialog(
-            proposal = currentProposal,
-            active = tasks.filterNot { it.isCompleted },
-            places = places,
-            remainingCount = proposals.size,
-            saving = isConfirming,
-            formatTime = appVm::formatTime,
-            onSelect = { proposalVm.selectCandidate(currentProposal, it) },
-            onSelectDeadline = { proposalVm.selectProposalDeadline(currentProposal, it) },
-            onCreateDelivery = { proposalVm.createDeliveryFromProposal(currentProposal) },
-            onConfirm = { chosenRemindMillis, hasExplicitChoice, selectedPlaceId, keepOriginal ->
-                proposalVm.confirmProposal(
-                    proposal = currentProposal,
-                    chosenRemindAtMillis = chosenRemindMillis,
-                    hasExplicitRemindChoice = hasExplicitChoice,
-                    selectedPlaceId = selectedPlaceId,
-                    keepOriginal = keepOriginal,
-                    onSaved = requestReminderPermission
-                )
-            },
-            onDismiss = { proposalVm.dismissProposal(currentProposal) }
-        )
+        androidx.compose.runtime.key(currentProposal.operationId) {
+            ProposalDiffConfirmDialog(
+                proposal = currentProposal,
+                active = tasks.filterNot { it.isCompleted },
+                places = places,
+                remainingCount = proposals.size,
+                saving = isConfirming,
+                formatTime = appVm::formatTime,
+                onSelect = { proposalVm.selectCandidate(currentProposal, it) },
+                onSelectDeadline = { proposalVm.selectProposalDeadline(currentProposal, it) },
+                onStartNew = { proposalVm.startNewTask(currentProposal, it) },
+                onCorrectOcr = { text, place -> proposalVm.correctOcr(currentProposal, text, place) },
+                onCreateDelivery = { proposalVm.createDeliveryFromProposal(currentProposal) },
+                onConfirm = { chosenRemindMillis, hasExplicitChoice, selectedPlaceId, keepOriginal ->
+                    proposalVm.confirmProposal(
+                        proposal = currentProposal,
+                        chosenRemindAtMillis = chosenRemindMillis,
+                        hasExplicitRemindChoice = hasExplicitChoice,
+                        selectedPlaceId = selectedPlaceId,
+                        keepOriginal = keepOriginal,
+                        onSaved = requestReminderPermission
+                    )
+                },
+                onDismiss = { proposalVm.dismissProposal(currentProposal) }
+            )
+        }
     }
 
     // 弹窗 3：防误触确认已解决（确认后移入「已解决」文件夹，底部附带 5 秒「撤销」按钮）

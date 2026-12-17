@@ -394,8 +394,8 @@ class TaskRevisionTransactionTest {
                 val dao = db.shareImportDao()
                 assertEquals(original, dao.next())
                 assertEquals(-1L, dao.insert(original))
-                ShareImports.finish(db, original.id, listOf(proposal))
-                ShareImports.finish(db, original.id, listOf(proposal))
+                ShareImports.finish(db, original.id, listOf(proposal, proposal.copy(patch = TaskPatch(title = "取快递"))))
+                ShareImports.finish(db, original.id, listOf(proposal, proposal.copy(patch = TaskPatch(title = "取快递"))))
                 assertEquals(-1L, dao.insert(original))
                 val newShare = original.copy(id = "share-2", createdAt = 200)
                 assertTrue(dao.insert(newShare) != -1L)
@@ -403,16 +403,17 @@ class TaskRevisionTransactionTest {
             }
             withDatabase(Room.databaseBuilder(context, GeoMindDatabase::class.java, name).build()) { db ->
                 val dao = db.shareImportDao()
-                val draft = ShareImports.restore(db, dao.drafts().single())
+                val draft = ShareImports.restore(db, dao.drafts().first())
                 assertEquals(original.id, draft.importSessionId)
                 assertEquals(proposal.patch, draft.patch)
                 ShareImports.finish(db, "share-2", listOf(proposal))
-                assertEquals(listOf("share-1:0", "share-2:0"), dao.drafts().map { it.id })
+                assertEquals(listOf("share-1:0", "share-1:1", "share-2:0"), dao.drafts().map { it.id })
                 db.withTransaction {
                     db.taskDao().insert(TaskEntity(title = "实验"))
                     assertEquals(1, dao.consume(draft.operationId))
                 }
-                assertEquals(listOf("share-2:0"), dao.drafts().map { it.id })
+                assertEquals(listOf("share-1:1", "share-2:0"), dao.drafts().map { it.id })
+                assertEquals("取快递", ShareImports.restore(db, dao.drafts().first()).patch.title)
             }
         } finally {
             context.deleteDatabase(name)

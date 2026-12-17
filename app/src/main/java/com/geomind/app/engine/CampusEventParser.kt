@@ -103,7 +103,8 @@ internal fun parseCampusEventClause(
             listOfNotNull(dateWarning, if (candidates.isEmpty()) "未匹配到原安排，请手动关联已有事项或忽略"
                 else "请选择对应事项，若均不匹配请忽略").joinToString("；"),
             candidates,
-            checkTime = cancellation == null && (inferredDate || parsedDeadline == null && MessageTime.hinted(target)) && "时间不变" !in clause,
+            checkTime = cancellation == null && (inferredDate || parsedDeadline == null && (MessageTime.hinted(target) ||
+                referenceTimestampMillis == null && occurrence?.let(MessageTime::hinted) == true)) && "时间不变" !in clause,
             patch = if (wholeCancellation) TaskPatch() else TaskPatch(deadlineMillis = parsedDeadline,
                 placeKeyword = parsedPlace, detailAppend = requirementChange ?: detail)
         ).copy(subject = subject, pendingAction = if (wholeCancellation) ProposalAction.CANCEL else ProposalAction.UPDATE)
