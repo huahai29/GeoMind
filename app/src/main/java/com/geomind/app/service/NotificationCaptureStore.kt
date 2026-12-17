@@ -10,6 +10,9 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.room.withTransaction
 import com.geomind.app.data.GeoMindDatabase
 import com.geomind.app.data.entity.NotificationInboxEntry
+import com.geomind.app.data.entity.TaskEntity
+import com.geomind.app.engine.ConversationCompletion
+import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.AppGroup
 import com.geomind.app.engine.ConversationMatch
 import com.geomind.app.engine.CustomMonitoredApp
@@ -103,7 +106,7 @@ object NotificationCaptureStore {
     private val _config = MutableStateFlow(NotificationWhitelistConfig())
     val config: StateFlow<NotificationWhitelistConfig> = _config.asStateFlow()
 
-    private data class BodyPreview(val packageName: String, val conversationKey: String?, val body: String)
+    private data class BodyPreview(val packageName: String, val conversationKey: String?, val body: String, val epoch: Long)
 
     // The inbox stores masked evidence. The full notification is available while this process lives.
     private val previews = LinkedHashMap<String, BodyPreview>()
@@ -111,7 +114,7 @@ object NotificationCaptureStore {
     @Synchronized
     internal fun rememberPreview(entries: List<NotificationInboxEntry>, body: String, expectedGeneration: Long) {
         if (generation != expectedGeneration) return
-        entries.forEach { previews[it.id] = BodyPreview(it.packageName, it.conversationKey, body) }
+        entries.forEach { previews[it.id] = BodyPreview(it.packageName, it.conversationKey, body, expectedGeneration) }
         while (previews.size > 200) previews.remove(previews.keys.first())
     }
 
@@ -187,7 +190,27 @@ object NotificationCaptureStore {
     private val captures = CaptureEpoch(this)
     val generation: Long get() = captures.current
 
-    internal fun invalidateCaptures() = captures.invalidate()
+    private val completions = ConversationCompletion()
+
+    @Synchronized
+    internal fun invalidateCaptures() {
+        completions.clear()
+        captures.invalidate()
+    }
+
+    private fun currentCapture(item: ParsedProposalItem): Boolean =
+        previews[item.operationId]?.epoch == generation && hasSystemAccess.value && config.value.allowsProposal(item)
+
+    @Synchronized
+    internal fun rememberConfirmed(item: ParsedProposalItem, task: TaskEntity) {
+        if (currentCapture(item)) completions.remember(item, task, System.currentTimeMillis())
+    }
+
+    @Synchronized
+    internal fun resolveFragment(item: ParsedProposalItem, tasks: List<TaskEntity>): ParsedProposalItem {
+        if (!currentCapture(item)) return item
+        return completions.resolve(item, tasks, System.currentTimeMillis())
+    }
 
     internal suspend fun processCapture(expected: Long, parse: suspend () -> Unit) =
         captures.process(expected, parse)

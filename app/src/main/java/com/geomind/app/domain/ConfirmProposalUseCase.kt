@@ -140,6 +140,10 @@ internal class ConfirmProposalUseCase @javax.inject.Inject constructor(
             text
         }
 
+        // 事务成功后才可作为下一条通知的上下文，回滚或重放不会产生候选。
+        if (proposal.sourceType == SourceType.NOTIFICATION) {
+            (newTask ?: update?.updatedTask)?.let { NotificationCaptureStore.rememberConfirmed(proposal, it) }
+        }
         return Confirmation(message, needsPlaceSelection, replacement, update, newTask)
     }
 
