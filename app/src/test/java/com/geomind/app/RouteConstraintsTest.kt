@@ -2,6 +2,11 @@ package com.geomind.app
 
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
+import com.geomind.app.engine.ArrivalRisk
+import com.geomind.app.engine.ArrivalTarget
+import com.geomind.app.engine.Errand
+import com.geomind.app.engine.RouteAdvice
+import com.geomind.app.engine.decideRoute
 import com.geomind.app.engine.GeoPoint
 import com.geomind.app.engine.RouteDetourEngine
 import com.geomind.app.engine.RouteDistanceSource
@@ -135,6 +140,92 @@ class RouteConstraintsTest {
             destination, mapOf(leg(start.longitude, destination.longitude, 100, 2)), at(12, 0))
         assertEquals(RouteDistanceSource.AMAP_WALK_ROADNET, online.distanceSource)
         assertEquals(listOf(false, true), online.routeLegs.map { it.isRoadNetwork })
+    }
+
+    private val depart = at(13, 0)
+    private val printer = place(10, 118.301)
+    private val parcel = place(11, 118.302)
+    private val hall = place(12, 118.303)
+    private val print = Errand(task(printer), 5, confirmedRequired = true)
+    private val pickup = Errand(task(parcel), 3)
+    private val roads = mapOf(
+        leg(start.longitude, hall.longitude, 300, 4),
+        leg(start.longitude, printer.longitude, 150, 2),
+        leg(printer.longitude, hall.longitude, 225, 3),
+        leg(start.longitude, parcel.longitude, 75, 1),
+        leg(parcel.longitude, hall.longitude, 225, 3),
+        leg(printer.longitude, parcel.longitude, 75, 1),
+        leg(parcel.longitude, printer.longitude, 150, 2)
+    )
+
+    private fun decide(
+        budget: Int, items: List<Errand> = listOf(print, pickup),
+        reserve: Int = 2, matrix: Map<String, WalkLegMetrics> = roads
+    ) = engine.decideRoute(start, ArrivalTarget(hall, depart + budget * MINUTE, reserve),
+        items, listOf(printer, parcel).associateBy { it.id }, depart, matrix)
+
+    @Test fun exactBudgetKeepsRequiredPrintEvenThoughPickupAloneIsFaster() {
+        val result = decide(12)
+        assertEquals(RouteAdvice.DO_REQUIRED, result.advice)
+        assertEquals(4, result.direct.totalMinutes)
+        val via = requireNotNull(result.via)
+        assertEquals(printer, via.plan.stops.single().place)
+        assertEquals(10, via.totalMinutes)
+        assertEquals(6, via.extraMinutes)
+        assertEquals(1, via.plan.detourMinutes)
+        assertEquals(at(13, 10), via.arrivalMillis)
+        assertEquals(0L, via.slackMillis)
+        assertEquals(ArrivalRisk.TIGHT, via.risk)
+        assertEquals(RouteDistanceSource.AMAP_WALK_ROADNET, via.plan.distanceSource)
+    }
+
+    @Test fun distinguishesReserveShortfallFromActualLateness() {
+        val short = decide(11)
+        assertEquals(RouteAdvice.REQUIRED_BLOCKED, short.advice)
+        assertEquals(ArrivalRisk.TIGHT, short.via?.risk)
+        assertEquals(-MINUTE, short.via?.slackMillis)
+        assertEquals(ArrivalRisk.LATE, decide(9).via?.risk)
+        assertEquals(RouteAdvice.DIRECT_LATE, decide(3).advice)
+        assertEquals(RouteAdvice.DIRECT, decide(4, listOf(pickup)).advice)
+        assertEquals(ArrivalRisk.AT_RISK, decide(17, listOf(print)).via?.risk)
+        assertEquals(ArrivalRisk.COMFORTABLE, decide(22, listOf(print)).via?.risk)
+    }
+
+    @Test fun addsPickupOnlyWhenBothFitIncludingTheirOwnStayTimes() {
+        val both = decide(16)
+        assertEquals(RouteAdvice.DO_BOTH, both.advice)
+        assertEquals(14, both.via?.totalMinutes)
+        assertEquals(8, both.via?.stayMinutes)
+        val urgent = pickup.copy(task = pickup.task.copy(deadlineMillis = at(13, 4)))
+        assertEquals(parcel, decide(16, listOf(print, urgent)).via?.plan?.stops?.first()?.place)
+        val tooEarly = print.copy(task = print.task.copy(deadlineMillis = at(13, 6)))
+        assertEquals(RouteAdvice.REQUIRED_BLOCKED, decide(30, listOf(tooEarly, pickup)).advice)
+    }
+
+    @Test fun unresolvedPreparationCannotBeSilentlyDropped() {
+        val missing = print.copy(task = print.task.copy(placeId = null))
+        val blocked = decide(40, listOf(missing, pickup))
+        assertEquals(RouteAdvice.REQUIRED_BLOCKED, blocked.advice)
+        assertEquals(null, blocked.via)
+        val done = print.copy(task = print.task.copy(isCompleted = true))
+        assertEquals(RouteAdvice.DO_OPTIONAL, decide(12, listOf(done, pickup)).advice)
+        val cancelled = pickup.copy(task = pickup.task.copy(cancelledAtMillis = depart))
+        assertEquals(RouteAdvice.DIRECT, decide(12, listOf(done, cancelled)).advice)
+    }
+
+    @Test fun missingRoadLegOrDirectBaselineMarksComparisonAsEstimated() {
+        for (matrix in listOf(roads - roads.keys.first(), roads - roads.keys.elementAt(1), emptyMap())) {
+            val result = decide(40, listOf(print), matrix = matrix)
+            assertEquals(RouteDistanceSource.OFFLINE_ESTIMATE, result.via?.plan?.distanceSource)
+        }
+    }
+
+    @Test fun fastestFeasibleOrderCanBeLongerInMeters() {
+        val matrix = roads + leg(printer.longitude, parcel.longitude, 500, 1) +
+            leg(parcel.longitude, printer.longitude, 100, 8)
+        val result = decide(16, matrix = matrix)
+        assertEquals(RouteAdvice.DO_BOTH, result.advice)
+        assertEquals(printer, result.via?.plan?.stops?.first()?.place)
     }
 
     private fun at(hour: Int, minute: Int): Long =
