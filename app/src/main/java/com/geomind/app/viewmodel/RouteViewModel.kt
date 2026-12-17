@@ -7,6 +7,11 @@ import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.engine.GeoPoint
 import com.geomind.app.engine.LocationUpdate
+import com.geomind.app.engine.LocationSample
+import com.geomind.app.engine.PreparationKey
+import com.geomind.app.engine.homeOpportunity
+import com.geomind.app.service.AmapStatus
+import kotlinx.coroutines.flow.flatMapLatest
 import com.geomind.app.engine.RouteDetourEngine
 import com.geomind.app.engine.RoutePlanResult
 import com.geomind.app.engine.WalkLegMetrics
@@ -67,6 +72,34 @@ internal class RouteViewModel @javax.inject.Inject constructor(
 
     private val _isLocating = MutableStateFlow(false)
     val isLocating: StateFlow<Boolean> = _isLocating.asStateFlow()
+
+    private val homeFix = MutableStateFlow<LocationSample?>(null)
+    private val preparation = MutableStateFlow<PreparationKey?>(null)
+    fun selectPreparation(key: PreparationKey?) { preparation.value = key }
+
+    // 首页订阅期间才检查授权和位置时效。没有样本时不启动定时器。
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val usableFix = combine(homeFix, amapStatus) { fix, status ->
+        fix.takeIf { status == AmapStatus.READY }
+    }.flatMapLatest { fix ->
+        kotlinx.coroutines.flow.flow {
+            if (fix != null) {
+                while (true) {
+                    val remaining = fix.elapsedMillis + 120_000L - android.os.SystemClock.elapsedRealtime()
+                    if (remaining <= 0L || !amapRouteService.hasLocationPermission(session.application)) break
+                    emit(fix)
+                    kotlinx.coroutines.delay(minOf(remaining, 15_000L))
+                }
+            }
+            emit(null)
+        }
+    }
+
+    val homeOpportunity = combine(tasks, places, usableFix, preparation, _walkMatrix) {
+        allTasks, allPlaces, fix, selected, matrix ->
+        routeEngine.homeOpportunity(allTasks, allPlaces, fix, fix != null, System.currentTimeMillis(),
+            android.os.SystemClock.elapsedRealtime(), selected, matrix)
+    }.flowOn(Dispatchers.Default)
 
     private data class RouteInputs(
         val allTasks: List<TaskEntity>,
@@ -233,6 +266,8 @@ internal class RouteViewModel @javax.inject.Inject constructor(
         _currentLocation.value = demoStart
         routeStart.value = demoStart
         hasGpsFix = false
+        homeFix.value = null
+        preparation.value = null
         amapRouteService.clearCache()
         if (allowed) {
             amapAccess.approve()
@@ -247,6 +282,7 @@ internal class RouteViewModel @javax.inject.Inject constructor(
      */
     fun refreshCurrentGpsLocation() {
         locationRefresh?.cancel()
+        homeFix.value = null
         val consentRevision = amapAccess.revision
         locationRefresh = viewModelScope.launch {
             _isLocating.value = true
@@ -269,7 +305,9 @@ internal class RouteViewModel @javax.inject.Inject constructor(
         }
     }
 
-    private fun applyGpsFix(point: GeoPoint) {
+    private fun applyGpsFix(sample: LocationSample) {
+        homeFix.value = sample
+        val point = sample.point
         val previous = _currentLocation.value.takeIf { hasGpsFix }
         val update = classifyLocationUpdate(previous, routeStart.value, point)
         if (update == LocationUpdate.IGNORE) {
@@ -295,6 +333,8 @@ internal class RouteViewModel @javax.inject.Inject constructor(
         _currentLocation.value = start
         routeStart.value = start
         hasGpsFix = false
+        homeFix.value = null
+        preparation.value = null
         refreshWalkingRoadNetwork(silent = true)
         val tasksAtPlace = tasks.value.filter { !it.isCompleted && it.placeId == place.id }
         if (tasksAtPlace.isEmpty()) {

@@ -27,6 +27,7 @@ import com.amap.api.services.route.RouteSearchV2
 import com.amap.api.services.route.WalkRouteResultV2
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.engine.GeoPoint
+import com.geomind.app.engine.LocationSample
 import com.geomind.app.engine.RouteDetourEngine
 import com.geomind.app.engine.WalkLegMetrics
 import kotlinx.coroutines.CancellationException
@@ -92,7 +93,7 @@ class AmapWalkingRouteService(private val access: AmapAccess) {
     suspend fun fetchCurrentLocation(
         context: Context,
         timeoutMillis: Long = 7000L
-    ): Result<GeoPoint> {
+    ): Result<LocationSample> {
         if (!hasLocationPermission(context)) {
             return Result.failure(SecurityException("尚未授予定位权限"))
         }
@@ -124,9 +125,9 @@ class AmapWalkingRouteService(private val access: AmapAccess) {
     private suspend fun tryAmapSingleLocation(
         appContext: Context,
         timeoutMillis: Long
-    ): Result<GeoPoint> = withContext(Dispatchers.Main.immediate) {
+    ): Result<LocationSample> = withContext(Dispatchers.Main.immediate) {
         val located = withTimeoutOrNull(timeoutMillis) {
-            suspendCancellableCoroutine<Result<GeoPoint>> { cont ->
+            suspendCancellableCoroutine<Result<LocationSample>> { cont ->
                 var client: AMapLocationClient? = null
                 fun safeDestroy() {
                     mainHandler.post {
@@ -166,7 +167,10 @@ class AmapWalkingRouteService(private val access: AmapAccess) {
                                     GeoPoint("当前位置 · $label", loc.latitude, loc.longitude)
                                 }
                                 cont.resume(
-                                    point?.let { Result.success(it) }
+                                    point?.let {
+                                        val age = (System.currentTimeMillis() - loc.time).coerceAtLeast(0L)
+                                        Result.success(LocationSample(it, SystemClock.elapsedRealtime() - age, loc.accuracy))
+                                    }
                                         ?: Result.failure(IllegalStateException("定位坐标转换失败"))
                                 )
                             } else {
@@ -193,7 +197,7 @@ class AmapWalkingRouteService(private val access: AmapAccess) {
      * Android 系统原生北斗/GPS 离线兜底定位（0 依赖，兼容 MuMu 等模拟器虚拟定位）
      */
     @SuppressLint("MissingPermission")
-    private suspend fun tryNativeLocation(appContext: Context): GeoPoint? {
+    private suspend fun tryNativeLocation(appContext: Context): LocationSample? {
         val manager = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
         val fine = ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
@@ -225,7 +229,9 @@ class AmapWalkingRouteService(private val access: AmapAccess) {
                 .minByOrNull { if (it.hasAccuracy()) it.accuracy else Float.MAX_VALUE }
             ?: return null
         val label = if (location == fresh) "当前位置 · 系统定位" else "近期位置 · 系统定位"
-        return toMapPoint(appContext, location, label)
+        return toMapPoint(appContext, location, label)?.let {
+            LocationSample(it, location.elapsedRealtimeNanos / 1_000_000L, location.accuracy)
+        }
     }
 
     private fun isUsableLocation(location: Location): Boolean {

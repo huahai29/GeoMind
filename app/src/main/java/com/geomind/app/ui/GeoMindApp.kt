@@ -11,6 +11,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.geomind.app.engine.HomeOpportunity
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.geomind.app.viewmodel.AppViewModel
@@ -71,7 +75,20 @@ internal fun GeoMindApp(
         tasks = {
             val revisions by taskVm.recentRevisions.collectAsState()
             val incompleteNotifications by privacyVm.incompleteNotifications.collectAsState()
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            val opportunity = remember(routeVm) { mutableStateOf<HomeOpportunity?>(null) }
+            LaunchedEffect(lifecycle, routeVm) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    try {
+                        routeVm.homeOpportunity.collect { opportunity.value = it }
+                    } finally {
+                        opportunity.value = null
+                    }
+                }
+            }
             TaskListScreen(
+                opportunity = opportunity.value,
+                onPreparation = routeVm::selectPreparation,
                 tasks = tasks,
                 pendingReminderIds = taskVm.pendingReminderIds.collectAsState().value,
                 revisions = revisions,

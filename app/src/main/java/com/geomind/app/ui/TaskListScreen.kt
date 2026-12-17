@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.sp
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskRevisionEntity
 import com.geomind.app.engine.AppGroup
+import com.geomind.app.engine.HomeOpportunity
+import com.geomind.app.engine.PreparationKey
 import com.geomind.app.engine.TaskAppGroupClassifier
 import com.geomind.app.engine.deadlineGroup
 import com.geomind.app.service.IncompleteNotificationCard
@@ -58,6 +60,8 @@ import com.geomind.app.ui.theme.BrandGreen
 
 @Composable
 internal fun TaskListScreen(
+    opportunity: HomeOpportunity?,
+    onPreparation: (PreparationKey?) -> Unit,
     tasks: List<TaskEntity>,
     pendingReminderIds: Set<Long>,
     revisions: List<TaskRevisionEntity>,
@@ -140,6 +144,12 @@ internal fun TaskListScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (selectedFilter == "ACTIVE" && opportunity != null) {
+            item(key = "home_opportunity") {
+                HomeOpportunityCard(opportunity, formatTime, onPreparation)
             }
         }
 
