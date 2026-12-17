@@ -28,8 +28,7 @@ internal fun ReviewCandidates(
     patch.placeKeyword?.let { Text("地点  " + it) }
     patch.deadlineMillis?.let { Text("待核对时间  " + date(it), color = BrandAmber) }
     patch.detailAppend?.takeIf(String::isNotBlank)?.let { Text("补充要求  " + it) }
-    val activeById = active.associateBy { it.id }
-    val candidates = item.candidates.mapNotNull { activeById[it.id] }
+    val candidates = item.candidates
     var manualLink by remember(item) { mutableStateOf(false) }
     if (item.pendingAction != null && active.isNotEmpty()) {
         TextButton(enabled = !saving, onClick = { manualLink = !manualLink }) {

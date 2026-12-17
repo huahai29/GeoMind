@@ -150,7 +150,7 @@ internal fun TaskDialogs.Render(
         androidx.compose.runtime.key(currentProposal.operationId) {
             ProposalDiffConfirmDialog(
                 proposal = currentProposal,
-                active = tasks.filterNot { it.isCompleted },
+                active = tasks.filter { !it.isCompleted && it.cancelledAtMillis == null },
                 places = places,
                 remainingCount = proposals.size,
                 saving = isConfirming,

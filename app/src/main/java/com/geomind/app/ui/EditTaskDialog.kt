@@ -55,6 +55,7 @@ internal fun EditTaskDialog(
     )) { mutableStateOf(EditTaskDraft(task)) }
     val (title, detail, placeKeyword, selectedPlaceId, selectedRemindAtMillis) = draft.current
     var showAlarmPicker by rememberSaveable { mutableStateOf(false) }
+    var allowLate by androidx.compose.runtime.remember(task.version, draft.current.deadline, selectedRemindAtMillis) { mutableStateOf(false) }
     LaunchedEffect(task) { draft = draft.rebase(task) }
     val ambiguousPlace = placeKeyword != task.placeKeyword.orEmpty() && selectedPlaceId == null &&
         TaskUpdateEngine.placeCandidates(placeKeyword, places).size > 1
@@ -106,10 +107,13 @@ internal fun EditTaskDialog(
                     onOpenPicker = { showAlarmPicker = true },
                     onClear = { draft = draft.copy(current = draft.current.copy(reminder = null)) }
                 )
+                LateReminderWarning(task, draft.current.deadline, selectedRemindAtMillis, allowLate, saving, formatTime,
+                    { draft = draft.copy(current = draft.current.copy(reminder = it)) }, { allowLate = true })
             }
         },
         confirmButton = {
-            Button(enabled = !saving && title.isNotBlank() && !ambiguousPlace && !draft.needsRebase(task), onClick = {
+            Button(enabled = !saving && title.isNotBlank() && !ambiguousPlace && !draft.needsRebase(task) &&
+                (allowLate || !lateReminder(draft.current.deadline, selectedRemindAtMillis)), onClick = {
                 onSave(
                     title,
                     detail,

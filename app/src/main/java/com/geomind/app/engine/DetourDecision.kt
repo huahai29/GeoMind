@@ -59,16 +59,8 @@ fun RouteDetourEngine.decideRoute(
             preferFastest = true
         )
         val stay = items.sumOf { it.stayMinutes }
-        val arrival = nowMillis + (plan.totalWalkMinutes.toLong() + stay) * MINUTE
-        val slack = target.arriveByMillis - arrival - target.reserveMinutes * MINUTE
-        // 预留不足不等于实际迟到。5 / 10 分钟为首轮实走前的暂定分界。
-        val risk = when {
-            arrival > target.arriveByMillis -> ArrivalRisk.LATE
-            slack < 5 * MINUTE -> ArrivalRisk.TIGHT
-            slack < 10 * MINUTE -> ArrivalRisk.AT_RISK
-            else -> ArrivalRisk.COMFORTABLE
-        }
-        return TimedRoute(plan, stay, arrival, slack, risk)
+        val timing = plan.arrivalAt(nowMillis, stay, target.arriveByMillis, target.reserveMinutes)
+        return TimedRoute(plan, stay, timing.arrivalMillis, timing.slackMillis, timing.risk)
     }
 
     val direct = evaluate(emptyList())
@@ -97,4 +89,38 @@ fun RouteDetourEngine.decideRoute(
         requiredOnly != null -> DetourDecision(RouteAdvice.DO_REQUIRED, direct, requiredOnly)
         else -> DetourDecision(RouteAdvice.DIRECT, direct)
     }
+}
+
+data class ArrivalAssessment(
+    val deadlineMillis: Long, val arrivalMillis: Long, val stayMinutes: Int,
+    val slackMillis: Long, val risk: ArrivalRisk
+)
+
+internal fun RoutePlanResult.arrivalAt(
+    now: Long, stay: Int, deadline: Long, reserve: Int = HOME_RESERVE_MINUTES
+): ArrivalAssessment {
+    val arrival = now + (totalWalkMinutes.toLong() + stay) * MINUTE
+    val slack = deadline - arrival - reserve * MINUTE
+    val risk = when {
+        arrival > deadline -> ArrivalRisk.LATE
+        slack < 5 * MINUTE -> ArrivalRisk.TIGHT
+        slack < 10 * MINUTE -> ArrivalRisk.AT_RISK
+        else -> ArrivalRisk.COMFORTABLE
+    }
+    return ArrivalAssessment(deadline, arrival, stay, slack, risk)
+}
+
+/** 手选路线保留所有勾选项，和首页共用到场判定，但不自动删减途经事项。 */
+internal fun RouteDetourEngine.manualRoute(
+    start: GeoPoint, errands: List<TaskEntity>, places: Map<Long, PlaceEntity>,
+    destination: PlaceEntity?, event: TaskEntity?, matrix: Map<String, WalkLegMetrics>, now: Long
+): RoutePlanResult {
+    val deadline = event?.takeIf { destination != null && it.placeId == destination.id &&
+        !it.isCompleted && it.cancelledAtMillis == null && it.requiresArrival() }?.deadlineMillis
+    val stays = if (deadline != null) errands.associate { it.id to it.errandMinutes() } else emptyMap()
+    val plan = planRouteWithWalkMatrix(start, errands, places, destination, matrix, now,
+        stayMinutesById = stays, preferFastest = deadline != null)
+    if (deadline == null) return plan
+    val timing = plan.arrivalAt(now, plan.stops.sumOf { stays.getValue(it.task.id) }, deadline)
+    return plan.copy(arrivalAssessment = timing, isAllFeasible = plan.isAllFeasible && timing.slackMillis >= 0)
 }

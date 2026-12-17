@@ -63,7 +63,9 @@ data class RoutePlanResult(
     val isAllFeasible: Boolean,
     val distanceSource: RouteDistanceSource = RouteDistanceSource.OFFLINE_ESTIMATE,
     val routePolyline: List<GeoPoint> = emptyList(),
-    val routeLegs: List<WalkLegMetrics> = emptyList()
+    val routeLegs: List<WalkLegMetrics> = emptyList(),
+    val arrivalAssessment: ArrivalAssessment? = null,
+    val stopsFeasible: Boolean = isAllFeasible
 )
 
 /**

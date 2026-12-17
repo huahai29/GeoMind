@@ -16,6 +16,7 @@ import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.canChooseDeadline
 import com.geomind.app.engine.canCreateDelivery
 import com.geomind.app.engine.withReviewedDeadline
+import com.geomind.app.engine.liveChoices
 import com.geomind.app.engine.canStartNew
 import com.geomind.app.engine.startNew
 import com.geomind.app.engine.importCompletion
@@ -60,8 +61,10 @@ internal class ProposalViewModel @javax.inject.Inject constructor(
     }
 
     fun startNewTask(item: ParsedProposalItem, title: String) {
-        if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== item || !item.canStartNew || title.isBlank()) return
-        _pendingProposals.update { it.advanceReview(item, item.startNew(title)) }
+        if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== item || title.isBlank()) return
+        val current = item.liveChoices(session.tasks.value)
+        if (!current.canStartNew) return
+        _pendingProposals.update { it.advanceReview(item, current.startNew(title)) }
     }
 
     fun correctOcr(item: ParsedProposalItem, text: String?, place: String?): Boolean {

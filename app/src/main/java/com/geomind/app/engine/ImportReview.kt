@@ -22,10 +22,18 @@ internal fun importCompletion(
     )
 }
 
+/** 候选可能在排队时删除、完成或撤销。展示和点击时都按当前清单重新核对。 */
+internal fun ParsedProposalItem.liveChoices(tasks: List<TaskEntity>): ParsedProposalItem {
+    val active = tasks.filter { !it.isCompleted && it.cancelledAtMillis == null }.associateBy { it.id }
+    return copy(candidates = candidates.mapNotNull { active[it.id] })
+}
+
+private val withdrawn = Regex("取消|停课|作废|撤销|不再举行|不举行|不用来|不举办|暂停举行")
+
 internal val ParsedProposalItem.canStartNew: Boolean
     get() = action == ProposalAction.NEEDS_REVIEW && pendingAction == ProposalAction.UPDATE &&
         targetTask == null && (candidates.isEmpty() || routeLayer == IMPORT_COMPLETION) &&
-        !evidenceQuote.contains("取消") && !evidenceQuote.contains("停课")
+        !withdrawn.containsMatchIn(evidenceQuote)
 
 internal fun ParsedProposalItem.startNew(title: String): ParsedProposalItem {
     require(canStartNew && title.isNotBlank())

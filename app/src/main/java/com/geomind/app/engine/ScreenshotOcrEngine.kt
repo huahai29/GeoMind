@@ -78,6 +78,8 @@ object OcrBatchLimitPolicy {
  */
 object OcrChatTextProcessor {
 
+    // OCR 有时把上下两条通知识别为同一行。只拆有明确来源标记和取件码的后半段。
+    private val pickupHeader = Regex("【(?:菜鸟驿站|菜鸟|丰巢|快递柜)】")
     private val STATUS_BAR_NOISE_REGEX = Regex(
         """^(?:\d{1,2}:\d{2}|[45]G\+?|LTE|Wi-?Fi|HD|VoLTE|\d{1,3}%|中国移动|中国联通|中国电信|中国广电|返回|发送|按住说话|语音|表情|\+)$""",
         RegexOption.IGNORE_CASE
@@ -151,7 +153,12 @@ object OcrChatTextProcessor {
                 header = line
                 return@forEachIndexed
             }
-            cleaned.add(line)
+            val boundary = pickupHeader.find(line)?.range?.first
+            if (boundary != null && boundary > 0 && CampusNotice.startsEvent(line.take(boundary)) &&
+                PickupCodes.readNotice(line.drop(boundary)) != null) {
+                cleaned.add(line.take(boundary).trim())
+                cleaned.add(line.drop(boundary))
+            } else cleaned.add(line)
         }
         finishSegment()
         return segments
