@@ -6,7 +6,7 @@
 
 第二十届全国大学生软件创新大赛 · 赛题二「AI 融入日常」
 
-[下载 develop 测试包](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Adevelop) · [安装说明](#安装测试包) · [技术设计](./DESIGN.md) · [评测记录](./docs/evaluation.md) · [赛事资料](./docs/contest/README.md)
+[下载重构分支测试包](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Arefactor%2Farchitecture) · [安装说明](#安装测试包) · [技术设计](./DESIGN.md) · [评测记录](./docs/evaluation.md) · [赛事资料](./docs/contest/README.md)
 
 ## 明天换教室，原来的提醒怎么办？
 
@@ -59,7 +59,7 @@ flowchart TD
 
 | 用途 | GitHub Actions | Artifact 名称前缀 |
 | --- | --- | --- |
-| 日常测试 | [develop](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Adevelop) | `GeoMind-test-develop-` |
+| 日常测试 | [refactor/architecture](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Arefactor%2Farchitecture) | `GeoMind-test-refactor-architecture-` |
 | 整体验收 | [main](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Amain) | `GeoMind-acceptance-main-` |
 | 单项功能预览 | [手动运行功能分支](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml) | `GeoMind-preview-` |
 

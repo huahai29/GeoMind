@@ -45,6 +45,7 @@
 
 ## 5. 分支与小 PR 习惯
 
-- 日常功能、修复与文档 PR 的 `base` 选 `develop`（架构专项期间按对应基线分支提交），版本晋升由 `develop` 提向 `main`；
+- **主要开发分支为 `refactor/architecture`**。日常功能、修复和文档均从最新的 `origin/refactor/architecture` 创建任务分支，PR 的 `base` 选 `refactor/architecture`。
+- `develop` 冻结保留为重构前的历史基线。版本晋升由 `refactor/architecture` 提向 `main`。
 - **小 PR 标准**：围绕单一清晰目标，能够独立审查与回滚；功能开发、Bug 修复与纯重构尽量分开提交；
-- 本地可运行 `node .github/scripts/check-architecture.mjs --base origin/develop` 预先自检架构规则。
+- 本地可运行 `node .github/scripts/check-architecture.mjs --base origin/refactor/architecture` 预先自检架构规则。

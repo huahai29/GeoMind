@@ -5,12 +5,12 @@
 ## 开始一项改动
 
 1. 在[团队开发规划](./docs/development-plan.md)确认要解决的场景和验收条件。任务可以来自团队沟通或 Issue。有对应 Issue 时在 PR 附编号。
-2. 从最新 `origin/develop` 建短期分支。新增功能、调整数据库表或变更 JSON 协议前，先在设计文档说明影响，和团队对齐后开发。
+2. 从最新 `origin/refactor/architecture` 建短期分支。新增功能、调整数据库表或变更 JSON 协议前，先在设计文档说明影响，和团队对齐后开发。
 3. 一次 PR 聚焦一个问题。每个能独立验证的改动单独提交，提交说明写清用户可见行为或具体工程变化。
 
 ```shell
-git fetch origin develop
-git switch -c fix/reminder-version origin/develop
+git fetch origin refactor/architecture
+git switch -c fix/reminder-version origin/refactor/architecture
 ```
 
 | 改动 | 分支示例 | 提交示例 |
@@ -19,7 +19,7 @@ git switch -c fix/reminder-version origin/develop
 | 缺陷修复 | `fix/reminder-version` | `fix: 投递前复核事项版本` |
 | 文档 | `docs/route-checks` | `docs: 补充校园路线实走步骤` |
 
-提交前缀按用途选用 `feat:`、`fix:`、`refactor:`、`test:`、`docs:` 或 `ci:`。日常 PR 目标为 `develop`。版本晋升、紧急修复和分支清理按[分支与 PR](./docs/development-plan.md#分支与-pr)执行。
+提交前缀按用途选用 `feat:`、`fix:`、`refactor:`、`test:`、`docs:` 或 `ci:`。日常 PR 目标为 `refactor/architecture`。版本晋升、紧急修复和分支清理按[分支与 PR](./docs/development-plan.md#分支与-pr)执行。
 
 ## 代码放在哪里
 
@@ -56,7 +56,7 @@ git switch -c fix/reminder-version origin/develop
 | UI、通知、定位与提醒 | 按[验收计划](./docs/development-plan.md)用模拟器或真机复现，并覆盖异常路径 | 设备、版本、权限、操作步骤及脱敏证据 |
 | 中转 | `node --test cloud/notification-relay/worker.test.mjs`，涉及实际部署时补充端侧联调 | 测试实现、部署版本和回退结果 |
 
-[构建工作流](./.github/workflows/build-apk.yml)对进入 `develop` 或 `main` 的应用 PR 运行 Worker、JVM、Debug 构建、Lint、未签名 Release 构建及模拟器回归。仅修改 Markdown 或 `docs/` 时，PR 工作流按路径规则跳过。推送至上述分支后，检查对应提交的打包结果。同轮测试使用同一个成功产物。若构建失败，提交者优先排查，目标在 30 分钟内修复。
+[构建工作流](./.github/workflows/build-apk.yml)对进入 `refactor/architecture`、`develop` 或 `main` 的应用 PR 运行 Worker、JVM、Debug 构建、Lint、未签名 Release 构建及模拟器回归。仅修改 Markdown 或 `docs/` 时，PR 工作流按路径规则跳过。推送至上述分支后，检查对应提交的打包结果。同轮测试使用同一个成功产物。若构建失败，提交者优先排查，目标在 30 分钟内修复。
 
 ## 提交评审
 
