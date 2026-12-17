@@ -79,3 +79,23 @@ internal fun ParsedProposalItem.withReviewedDeadline(deadline: Long): ParsedProp
         changeSummary = "已核对日期和时间"
     )
 }
+
+/** 保留地点时一并保留坐标，保留时间时一并保留关联的提醒提前量。 */
+internal fun ParsedProposalItem.keepingOriginal(fields: Set<PatchField>): ParsedProposalItem {
+    if (action != ProposalAction.UPDATE || fields.isEmpty()) return this
+    var selected = patch
+    if (PatchField.PLACE in fields) {
+        selected = selected.copy(
+            placeKeyword = null, placeId = null,
+            clear = selected.clear - PatchField.PLACE - PatchField.PLACE_ID
+        )
+    }
+    if (PatchField.DEADLINE in fields) {
+        selected = selected.copy(
+            deadlineMillis = null, reminderOffsetMillis = null,
+            clear = selected.clear - PatchField.DEADLINE - PatchField.REMINDER_OFFSET
+        )
+    }
+    // 让写入引擎按实际采纳的字段生成历史摘要。
+    return copy(patch = selected, changeSummary = null)
+}

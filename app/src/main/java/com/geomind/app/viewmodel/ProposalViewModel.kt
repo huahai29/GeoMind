@@ -6,6 +6,8 @@ import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.domain.ConfirmProposalUseCase
 import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.ParsedProposalItem
+import com.geomind.app.engine.PatchField
+import com.geomind.app.engine.keepingOriginal
 import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.canChooseDeadline
 import com.geomind.app.engine.canCreateDelivery
@@ -52,6 +54,7 @@ internal class ProposalViewModel @javax.inject.Inject constructor(
         chosenRemindAtMillis: Long? = null,
         hasExplicitRemindChoice: Boolean = false,
         selectedPlaceId: Long? = null,
+        keepOriginal: Set<PatchField> = emptySet(),
         onSaved: (Long?) -> Unit
     ) {
         viewModelScope.launch {
@@ -60,7 +63,7 @@ internal class ProposalViewModel @javax.inject.Inject constructor(
             try {
                 val saved = taskWrites.withLock {
                     if (_pendingProposals.value.firstOrNull() !== proposal) return@withLock null
-                    saveProposal(proposal, chosenRemindAtMillis, hasExplicitRemindChoice, selectedPlaceId)
+                    saveProposal(proposal, chosenRemindAtMillis, hasExplicitRemindChoice, selectedPlaceId, keepOriginal)
                 }
                 if (saved != null) onSaved(saved.remindAtMillis)
             } catch (e: CancellationException) {
@@ -77,9 +80,13 @@ internal class ProposalViewModel @javax.inject.Inject constructor(
         proposal: ParsedProposalItem,
         chosenRemindAtMillis: Long?,
         hasExplicitRemindChoice: Boolean,
-        selectedPlaceId: Long?
+        selectedPlaceId: Long?,
+        keepOriginal: Set<PatchField>
     ): TaskEntity? {
-        val (message, keep, replacement, update, newTask) = confirm(proposal, chosenRemindAtMillis, hasExplicitRemindChoice, selectedPlaceId)
+        val reviewed = proposal.keepingOriginal(keepOriginal)
+        val (message, keep, replacement, update, newTask) = confirm(
+            reviewed, chosenRemindAtMillis, hasExplicitRemindChoice, selectedPlaceId.takeUnless { PatchField.PLACE in keepOriginal }
+        )
         if (keep) {
             _toastMessage.value = message
             return null
