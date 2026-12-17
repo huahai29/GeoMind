@@ -143,7 +143,7 @@ internal fun TaskDialogs.Render(
         }
     }
 
-    // 弹窗 2：变更 Diff 并排确认弹窗（默认不擅自设闹钟，支持按需点选闹钟时间）
+    // 弹窗 2：事项补充与变更核对（默认不擅自设闹钟，支持按需点选闹钟时间）
     val currentProposal = proposals.firstOrNull()
     if (currentProposal != null) {
         ProposalDiffConfirmDialog(
@@ -156,12 +156,13 @@ internal fun TaskDialogs.Render(
             onSelect = { proposalVm.selectCandidate(currentProposal, it) },
             onSelectDeadline = { proposalVm.selectProposalDeadline(currentProposal, it) },
             onCreateDelivery = { proposalVm.createDeliveryFromProposal(currentProposal) },
-            onConfirm = { chosenRemindMillis, hasExplicitChoice, selectedPlaceId ->
+            onConfirm = { chosenRemindMillis, hasExplicitChoice, selectedPlaceId, keepOriginal ->
                 proposalVm.confirmProposal(
                     proposal = currentProposal,
                     chosenRemindAtMillis = chosenRemindMillis,
                     hasExplicitRemindChoice = hasExplicitChoice,
                     selectedPlaceId = selectedPlaceId,
+                    keepOriginal = keepOriginal,
                     onSaved = requestReminderPermission
                 )
             },

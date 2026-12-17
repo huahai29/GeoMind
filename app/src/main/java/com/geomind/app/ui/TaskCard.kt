@@ -29,6 +29,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.geomind.app.data.entity.TaskEntity
+import com.geomind.app.engine.PatchField
+import com.geomind.app.engine.missingScheduleFields
 import com.geomind.app.ui.theme.BrandAmber
 import com.geomind.app.ui.theme.BrandAmberSoft
 import com.geomind.app.ui.theme.BrandBlue
@@ -70,6 +72,14 @@ internal fun TaskCard(
                         textDecoration = if (task.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
                         color = if (task.isCompleted) Color.Gray else Color(0xFF0F172A)
                     )
+                    val missing = task.missingScheduleFields()
+                    if (missing.isNotEmpty()) {
+                        val fields = buildList {
+                            if (PatchField.DEADLINE in missing) add("时间")
+                            if (PatchField.PLACE in missing) add("地点")
+                        }
+                        Text(fields.joinToString("、") + "待补充", fontSize = 12.sp, color = Color(0xFF64748B))
+                    }
                     if (task.detail.isNotBlank()) {
                         Text(text = task.detail, fontSize = 13.sp, color = Color(0xFF334155))
                     }
