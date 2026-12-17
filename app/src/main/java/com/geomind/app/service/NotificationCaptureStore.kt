@@ -47,23 +47,6 @@ data class IncompleteNotificationCard(
 )
 
 /**
- * 按「机型 × 来源」记录的通知捕获实测统计（直接支撑 Phase 4 分子/分母报表）
- */
-data class NotificationSourceMetrics(
-    val deviceModel: String,
-    val sourceName: String,
-    val receivedCount: Int = 0,
-    val completeBodyCount: Int = 0,
-    val emptyShellCount: Int = 0,
-    val truncatedCount: Int = 0,
-    val queueFullCount: Int = 0,
-    val totalLatencyMs: Long = 0L
-) {
-    val avgLatencyMs: Long
-        get() = (completeBodyCount - queueFullCount).let { parsed -> if (parsed > 0) totalLatencyMs / parsed else 0L }
-}
-
-/**
  * 精细白名单配置持久化 + 通知服务与 UI 间的实时事件总线
  */
 object NotificationCaptureStore {
@@ -95,6 +78,7 @@ object NotificationCaptureStore {
     private const val PREF_NAME = "geomind_notification_whitelist"
     private const val KEY_MASTER = "master_enabled"
     private const val KEY_GROUPS = "enabled_groups"
+    private const val PAUSED_PREFIX = "paused_apps_"
     private const val KEY_APPS = "enabled_apps"
     private const val KEY_QQ_KEYWORDS = "qq_group_keywords"
     private const val KEY_CUSTOM_APPS = "custom_monitored_apps_json"
@@ -313,6 +297,9 @@ object NotificationCaptureStore {
                 masterListenEnabled = master,
                 enabledAppIds = migrateEnabledNotificationApps(apps, groupNames) +
                     apps.filter { it.startsWith("custom:") },
+                pausedGroupSelections = AppGroup.entries.mapNotNull { group ->
+                    prefs.getStringSet(PAUSED_PREFIX + group.name, null)?.let { group to it.toSet() }
+                }.toMap(),
                 followedConversations = followed,
                 appConversations = perAppConversations,
                 customApps = customApps,
@@ -339,6 +326,11 @@ object NotificationCaptureStore {
         prefs.edit()
             .putBoolean(KEY_MASTER, updated.masterListenEnabled)
             .putStringSet(KEY_APPS, updated.enabledAppIds)
+            .also { editor ->
+                AppGroup.entries.forEach { group ->
+                    editor.putStringSet(PAUSED_PREFIX + group.name, updated.pausedGroupSelections[group])
+                }
+            }
             .putString(KEY_CUSTOM_APPS, serializeCustomApps(updated.customApps))
             .putString(KEY_APP_CONVERSATIONS, serializeAppConversations(updated.appConversations))
             .putString(KEY_EXCLUDED_TITLES, serializeAppConversations(updated.excludedTitles.mapValues { (_, names) ->

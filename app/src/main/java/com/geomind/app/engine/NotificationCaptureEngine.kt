@@ -4,19 +4,6 @@ import com.geomind.app.data.entity.SourceType
 import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 
-/**
- * Tab 1 事项清单 5 大 App 种类分组（对齐 DESIGN.md v2.3）
- */
-enum class AppGroup(val label: String, val emoji: String) {
-    SHOPPING_DELIVERY("购物与快递", "🛒"),
-    SOCIAL_GROUP("社交与通知群", "💬"),
-    CAMPUS_STUDY("校园与学习", "🎓"),
-    BILL_LIFE("账单与生活", "💳"),
-    MANUAL("手动自建", "✍️");
-
-    val displayTitle: String get() = "$emoji $label"
-}
-
 data class MonitoredAppDescriptor(
     val id: String,
     val displayName: String,
@@ -90,7 +77,8 @@ data class NotificationWhitelistConfig(
     val customApps: List<CustomMonitoredApp> = emptyList(),
     val dynamicDefaultSmsPackage: String? = null,
     // 用户明确移出的精确对话优先于任何关键词；重新精确加入时才移除这条例外。
-    val excludedTitles: Map<String, Set<String>> = emptyMap()
+    val excludedTitles: Map<String, Set<String>> = emptyMap(),
+    val pausedGroupSelections: Map<AppGroup, Set<String>> = emptyMap()
 ) {
     fun allApps(): List<MonitoredAppDescriptor> =
         MonitoredAppCatalog.allApps + customApps.map { it.toDescriptor() }
@@ -149,6 +137,7 @@ data class NotificationWhitelistConfig(
             customApps = customApps.filterNot { it.packageName == packageName },
             enabledAppIds = enabledAppIds - appId,
             appConversations = appConversations - appId,
+            pausedGroupSelections = pausedGroupSelections.mapValues { it.value - appId },
             excludedTitles = excludedTitles - appId
         )
     }
@@ -161,12 +150,14 @@ data class NotificationWhitelistConfig(
     fun withGroupToggled(group: AppGroup, enable: Boolean): NotificationWhitelistConfig {
         val groupApps = appsInGroup(group)
         val groupIds = groupApps.map { it.id }.toSet()
-        if (!enable) {
-            return copy(enabledAppIds = enabledAppIds - groupIds)
-        }
-        val preferred = groupApps.filter { it.defaultEnabled }.map { it.id }.toSet()
-            .ifEmpty { groupApps.firstOrNull()?.let { setOf(it.id) }.orEmpty() }
-        return copy(enabledAppIds = enabledAppIds + preferred)
+        val selected = enabledAppIds.intersect(groupIds)
+        if (selected.isNotEmpty() == enable) return this
+        if (!enable) return copy(enabledAppIds = enabledAppIds - groupIds,
+            pausedGroupSelections = pausedGroupSelections + (group to selected))
+        val restored = pausedGroupSelections[group].orEmpty().intersect(groupIds)
+            .ifEmpty { groupApps.filter { it.defaultEnabled }.map { it.id }.toSet() }
+            .ifEmpty { groupIds.take(1).toSet() }
+        return copy(enabledAppIds = enabledAppIds + restored, pausedGroupSelections = pausedGroupSelections - group)
     }
 
     fun allowsProposal(item: ParsedProposalItem): Boolean {
