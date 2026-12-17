@@ -10,6 +10,7 @@ import com.geomind.app.data.TaskRepository
 import com.geomind.app.data.entity.ShareImportSession
 import com.geomind.app.data.entity.SourceType
 import com.geomind.app.domain.ParseImportUseCase
+import com.geomind.app.engine.ConversationCompletion
 import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.engine.ParsedProposalItem
@@ -92,7 +93,14 @@ internal class ImportViewModel @javax.inject.Inject constructor(
                         }
                     val byId = persisted.associateBy { it.operationId }
                     val retained = previous.filter { it.sourceType != SourceType.NOTIFICATION || it.operationId in byId }
-                    _pendingProposals.value = retained + persisted.filter { it.operationId !in existing }
+                    val queue = retained + persisted.filter { it.operationId !in existing }
+                    // 前一条确认后 Room 会重新发射待核对列表。此时再匹配，兼容两条通知连续到达。
+                    val next = queue.firstOrNull { it.sourceType == SourceType.NOTIFICATION }
+                    _pendingProposals.value = if (next?.routeLayer == ConversationCompletion.LAYER &&
+                        next.pendingAction != null && next.targetTask == null) {
+                        val resolved = store.resolveFragment(next, repository.activeTasks())
+                        queue.map { if (it === next) resolved else it }
+                    } else queue
                 }
             }
         }

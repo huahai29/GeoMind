@@ -3,6 +3,7 @@ package com.geomind.app.service
 import android.app.Notification
 import android.app.PendingIntent
 import android.os.UserManager
+import com.geomind.app.engine.ConversationCompletion
 import com.geomind.app.engine.ConversationMatch
 import com.geomind.app.engine.FollowedConversation
 import android.service.notification.NotificationListenerService
@@ -172,12 +173,20 @@ class GeoMindNotificationListener : NotificationListenerService() {
         val ticket = CaptureTicket(generation, input.packageName, input.conversationKey)
         if (!NotificationCaptureStore.canContinueParsing(ticket)) return
         try {
+            val timestamp = input.trustedSendTime()
+            // 单独的补充字段只进入本地待核对队列，避免通用解析将其建成新事项。
+            if (!input.conversationKey.isNullOrBlank() && !extracted.possiblePreview) {
+                val fragment = ConversationCompletion.fragment(extracted.parsingText, extracted.sourceLabel, timestamp)
+                if (fragment != null) {
+                    publish(capture, listOf(fragment))
+                    return
+                }
+            }
             val db = GeoMindDatabase.getInstance(applicationContext)
             val activeTasks = db.taskDao().getProposalTasks()
             val allPlaces = db.placeDao().getAllPlaces()
             if (!NotificationCaptureStore.canContinueParsing(ticket)) return
             val connection = NotificationCloudSettings.connection(applicationContext)
-            val timestamp = input.trustedSendTime()
             val reference = input.referenceTime(extracted)
             val result = (connection?.router ?: offlineRouter).parse(
                 extracted.parsingText, extracted.sourceLabel, timestamp, activeTasks, allPlaces,
