@@ -1,6 +1,7 @@
 package com.geomind.app.ui
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,7 +39,7 @@ internal fun AddOrParseDialog(
     formatTime: (Long?) -> String,
     onDismiss: () -> Unit,
     saving: Boolean,
-    onAddManual: (String, String, TaskCategory, Long?, String?, Int?, Long?) -> Unit,
+    onAddManual: (String, String, TaskCategory, Long?, String?, Long?, Long?) -> Unit,
     onAnalyzeText: (String, String, Long?) -> Unit,
     onPickScreenshots: () -> Unit
 ) {
@@ -47,7 +48,7 @@ internal fun AddOrParseDialog(
     var detail by rememberSaveable { mutableStateOf("") }
     var selectedPlaceId by rememberSaveable { mutableStateOf<Long?>(null) }
     var customPlaceKeyword by rememberSaveable { mutableStateOf("") }
-    var deadlineHours by rememberSaveable { mutableStateOf("") }
+    var deadline by rememberSaveable { mutableStateOf<Long?>(null) }
     // 默认不设闹钟，用户点击按钮通过月历+双滚轮自选时间
     var selectedRemindAtMillis by rememberSaveable { mutableStateOf<Long?>(null) }
     var showAlarmPicker by rememberSaveable { mutableStateOf(false) }
@@ -66,16 +67,11 @@ internal fun AddOrParseDialog(
         },
         text = {
             if (modeTab == 0) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("事项标题") }, singleLine = true,
                         isError = title.isBlank(), supportingText = { if (title.isBlank()) Text("请填写事项标题") })
                     OutlinedTextField(value = detail, onValueChange = { detail = it }, label = { Text("备注（取件码/必带物品）") })
-                    OutlinedTextField(
-                        value = deadlineHours,
-                        onValueChange = { deadlineHours = it },
-                        label = { Text("几小时后截止（可选，仅记录不自动响铃）") },
-                        singleLine = true
-                    )
+                    DeadlineControl(deadline, !saving) { deadline = it }
 
                     // 可选闹钟设置区（默认未设置）
                     AlarmPickerControlRow(
@@ -113,7 +109,7 @@ internal fun AddOrParseDialog(
                     }
                 }
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = onPickScreenshots,
                         modifier = Modifier.fillMaxWidth()
@@ -164,7 +160,7 @@ internal fun AddOrParseDialog(
                         TaskCategory.LIFE,
                         selectedPlaceId,
                         customPlaceKeyword.takeIf { it.isNotBlank() },
-                        deadlineHours.toIntOrNull(),
+                        deadline,
                         selectedRemindAtMillis
                     )
                 } else {
@@ -201,3 +197,22 @@ internal fun AddOrParseDialog(
 internal fun placeChoiceLabel(place: PlaceEntity, choices: List<PlaceEntity>): String =
     if (choices.count { it.name == place.name } <= 1) place.name
     else String.format(java.util.Locale.ROOT, "%s · %.5f, %.5f", place.name, place.latitude, place.longitude)
+
+@Composable
+internal fun DeadlineControl(deadline: Long?, enabled: Boolean, onChange: (Long?) -> Unit) {
+    var picking by rememberSaveable { mutableStateOf(false) }
+    val formatted = deadline?.let {
+        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(it))
+    }
+    Text("截止/开始时间  " + (formatted ?: "未设置") + "（不自动响铃）", fontSize = 13.sp)
+    Row {
+        OutlinedButton(enabled = enabled, onClick = { picking = true }) {
+            Text(if (deadline == null) "选择日期和时间" else "修改时间")
+        }
+        if (deadline != null) TextButton(enabled = enabled, onClick = { onChange(null) }) { Text("清除时间") }
+    }
+    if (picking) DateTimeWheelPickerDialog(
+        initialMillis = deadline, title = "选择截止/开始时间", allowPast = true,
+        onDismiss = { picking = false }, onConfirm = { picking = false; onChange(it) }
+    )
+}

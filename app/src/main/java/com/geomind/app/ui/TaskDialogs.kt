@@ -87,14 +87,14 @@ internal fun TaskDialogs.Render(
             places = places,
             formatTime = appVm::formatTime,
             onDismiss = { showAddDialog = false },
-            onAddManual = { title, detail, cat, placeId, customPlace, hours, remindMillis ->
+            onAddManual = { title, detail, cat, placeId, customPlace, deadline, remindMillis ->
                 taskVm.addManualTask(
                     title = title,
                     detail = detail,
                     category = cat,
                     placeId = placeId,
                     placeKeywordOverride = customPlace,
-                    deadlineHoursFromNow = hours,
+                    deadlineMillis = deadline,
                     customRemindAtMillis = remindMillis,
                     onSaved = { requestReminderPermission(remindMillis) }
                 )
@@ -113,33 +113,34 @@ internal fun TaskDialogs.Render(
     // 弹窗 1.5：手动编辑事项（默认保留原状态，支持月历+滚轮自由设置/编辑/关闭闹钟）
     editingTask?.takeIf { it.id == editingTaskId }?.let { target ->
         editStateHolder.SaveableStateProvider(target.id) {
-        val operationId = rememberSaveable { UUID.randomUUID().toString() }
-        var savingEdit by remember(target.id) { mutableStateOf(false) }
-        EditTaskDialog(
-            task = target,
-            saving = savingEdit,
-            places = places,
-            formatTime = appVm::formatTime,
-            onDismiss = closeEdit,
-            onSave = { title, detail, placeKw, explicitPlaceId, newRemindAtMillis ->
-                savingEdit = true
-                taskVm.editTask(
-                    task = target,
-                    newTitle = title,
-                    newDetail = detail,
-                    newPlaceKeyword = placeKw,
-                    explicitPlaceId = explicitPlaceId,
-                    newRemindAtMillis = newRemindAtMillis,
-                    operationId = operationId,
-                    onFinished = { savingEdit = false },
-                    onConflict = { latest -> if (editingTask?.id == latest.id) editingTask = latest },
-                    onSaved = {
-                        requestReminderPermission(newRemindAtMillis)
-                        if (editingTaskId == target.id) closeEdit()
-                    }
-                )
-            }
-        )
+            val operationId = rememberSaveable { UUID.randomUUID().toString() }
+            var savingEdit by remember(target.id) { mutableStateOf(false) }
+            EditTaskDialog(
+                task = target,
+                saving = savingEdit,
+                places = places,
+                formatTime = appVm::formatTime,
+                onDismiss = closeEdit,
+                onSave = { title, detail, placeKw, explicitPlaceId, newRemindAtMillis, newDeadline ->
+                    savingEdit = true
+                    taskVm.editTask(
+                        task = target,
+                        newTitle = title,
+                        newDetail = detail,
+                        newPlaceKeyword = placeKw,
+                        explicitPlaceId = explicitPlaceId,
+                        newRemindAtMillis = newRemindAtMillis,
+                        newDeadlineMillis = newDeadline,
+                        operationId = operationId,
+                        onFinished = { savingEdit = false },
+                        onConflict = { latest -> if (editingTask?.id == latest.id) editingTask = latest },
+                        onSaved = {
+                            requestReminderPermission(newRemindAtMillis)
+                            if (editingTaskId == target.id) closeEdit()
+                        }
+                    )
+                }
+            )
         }
     }
 
