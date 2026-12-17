@@ -16,6 +16,14 @@ val secretsProps = Properties().apply {
 }
 val amapApiKey = (secretsProps.getProperty("AMAP_API_KEY") ?: "").trim()
 val debugKeystorePath = providers.environmentVariable("GEOMIND_DEBUG_KEYSTORE").orNull
+val diagnosticRevision = providers.environmentVariable("GITHUB_SHA").orNull
+    ?: runCatching {
+        providers.exec {
+            workingDir(rootProject.projectDir)
+            commandLine("git", "rev-parse", "HEAD")
+        }.standardOutput.asText.get().trim()
+    }.getOrDefault("unknown")
+val diagnosticOverride = providers.gradleProperty("geomind.diagnostics").orNull?.toBooleanStrict()
 val emulatorTests = providers.gradleProperty("geomind.emulatorTests").orNull == "true"
 
 android {
@@ -38,6 +46,7 @@ android {
         applicationId = "com.geomind.app"
         minSdk = 26
         targetSdk = 34
+        buildConfigField("String", "DIAGNOSTIC_REVISION", "\"${diagnosticRevision.take(12)}\"")
         versionCode = 7
         versionName = "0.3.3-phase3b"
 
@@ -57,6 +66,7 @@ android {
 
     buildTypes {
         debug {
+            buildConfigField("boolean", "ENABLE_DIAGNOSTICS", (diagnosticOverride ?: true).toString())
             if (emulatorTests) {
                 ndk {
                     abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
@@ -64,6 +74,7 @@ android {
             }
         }
         release {
+            buildConfigField("boolean", "ENABLE_DIAGNOSTICS", (diagnosticOverride ?: false).toString())
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

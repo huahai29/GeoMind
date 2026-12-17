@@ -49,6 +49,7 @@ import com.geomind.app.ui.theme.BrandRed
 
 @Composable
 internal fun PrivacyCenterScreen(
+    diagnostics: com.geomind.app.viewmodel.DiagnosticActions,
     lockEnabled: Boolean,
     onChangeLock: (Boolean) -> Unit,
     whitelistConfig: NotificationWhitelistConfig,
@@ -218,6 +219,9 @@ internal fun PrivacyCenterScreen(
         }
         item {
             Text("合规说明与实测诊断", fontWeight = FontWeight.SemiBold, color = Color(0xFF475569), fontSize = 13.sp)
+        }
+        if (com.geomind.app.BuildConfig.ENABLE_DIAGNOSTICS) {
+            item(key = "performance") { DiagnosticCenter(diagnostics) }
         }
         item { PrivacyRecords { confirm = ClearTarget.PRIVACY } }
         item {

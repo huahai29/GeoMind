@@ -167,6 +167,7 @@ internal fun GeoMindApp(
             val notificationMetrics by privacyVm.notificationMetrics.collectAsState()
             val notificationRelay by privacyVm.notificationRelay.collectAsState()
             PrivacyCenterScreen(
+                diagnostics = privacyVm.diagnostics,
                 lockEnabled = lockEnabled,
                 onChangeLock = onChangeLock,
                 whitelistConfig = whitelistConfig,

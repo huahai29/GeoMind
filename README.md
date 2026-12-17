@@ -8,6 +8,8 @@
 
 [下载重构分支测试包](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Arefactor%2Farchitecture) · [安装说明](#安装测试包) · [技术设计](./DESIGN.md) · [评测记录](./docs/evaluation.md) · [赛事资料](./docs/contest/README.md)
 
+试用时可在「隐私感知 → 性能诊断中心」自愿开启本地统计，按需导出 CSV 或 JSON。见[指标口径与操作说明](./docs/evaluation.md#试用包性能诊断)。
+
 ## 本轮开发方向
 
 我们希望知途能回答两个问题。群里接连发了几条消息，**现在到底要做什么？** 出门前还想顺路办件事，**时间够不够？**

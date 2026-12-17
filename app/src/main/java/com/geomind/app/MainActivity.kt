@@ -13,6 +13,7 @@ import android.os.Parcelable
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import com.geomind.app.performance.trackPerformance
 import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -55,6 +56,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val created = System.nanoTime()
         super.onCreate(savedInstanceState)
         lockEnabled = PrivacySettings.locked(this)
         needsUnlock = lockEnabled
@@ -63,6 +65,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null || lastShareId != null) receiveShare(intent, lastShareId)
         if (!needsUnlock) importVm.resumeShares() else importVm.pauseShares()
 
+        if (BuildConfig.ENABLE_DIAGNOSTICS) trackPerformance(created)
         setContent {
             GeoMindTheme {
                 val holder = rememberSaveableStateHolder()

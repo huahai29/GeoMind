@@ -1,5 +1,8 @@
 package com.geomind.app.viewmodel
 
+import com.geomind.app.performance.Diagnostics
+import com.geomind.app.performance.Metric
+import com.geomind.app.performance.Outcome
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -321,9 +324,18 @@ internal class ImportViewModel @javax.inject.Inject constructor(
         _isParsing.value = true
         val ctx = getApplication<GeoMindApplication>()
         try {
-            val ocrSummary = withContext(Dispatchers.IO) {
-                screenshotOcrEngine.recognizeBatch(ctx, uris) { cur, total ->
-                    _parsingStatusText.value = "端侧离线识字中 ($cur/$total)..."
+            val ocrSummary = Diagnostics.measure(Metric.OCR, {
+                when {
+                    it.failedCount == it.totalRequested -> Outcome.FAILED
+                    it.failedCount > 0 -> Outcome.PARTIAL
+                    it.successCount == 0 -> Outcome.EMPTY
+                    else -> Outcome.OK
+                }
+            }) {
+                withContext(Dispatchers.IO) {
+                    screenshotOcrEngine.recognizeBatch(ctx, uris) { cur, total ->
+                        _parsingStatusText.value = "端侧离线识字中 ($cur/$total)..."
+                    }
                 }
             }
 

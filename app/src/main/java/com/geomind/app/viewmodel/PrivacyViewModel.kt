@@ -24,6 +24,7 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(
     private val session: ActivitySession,
     private val repository: TaskRepository
 ) : AndroidViewModel(session.application) {
+    val diagnostics = DiagnosticActions(viewModelScope)
     private val locks = session.locks
     private val taskWrites = session.taskWrites
     private val ocrImports = session.ocrImports
@@ -130,6 +131,13 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(
                     session.reconcileTaskReminders()
                     clearReminderTraces()
                     withContext(Dispatchers.IO) { NotificationCloudSettings.disable(getApplication()) }
+                    try {
+                        com.geomind.app.performance.Diagnostics.clear()
+                    } catch (e: java.lang.RuntimeException) {
+                        if (e is CancellationException) throw e
+                        _toastMessage.value = "事项已清空，性能记录清理失败，请在性能诊断中心重试"
+                        return@exclusively
+                    }
                     _toastMessage.value = "已清空本机事项、地点、待核对提议、历史记录与诊断日志"
                 }
             } finally {

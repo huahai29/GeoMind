@@ -1,5 +1,8 @@
 package com.geomind.app.viewmodel
 
+import com.geomind.app.performance.Diagnostics
+import com.geomind.app.performance.Metric
+import com.geomind.app.performance.Outcome
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.geomind.app.data.TaskRepository
@@ -97,8 +100,10 @@ internal class RouteViewModel @javax.inject.Inject constructor(
 
     val homeOpportunity = combine(tasks, places, usableFix, preparation, _walkMatrix) {
         allTasks, allPlaces, fix, selected, matrix ->
-        routeEngine.homeOpportunity(allTasks, allPlaces, fix, fix != null, System.currentTimeMillis(),
-            android.os.SystemClock.elapsedRealtime(), selected, matrix)
+        Diagnostics.measure(Metric.HOME, { if (it == null) Outcome.EMPTY else Outcome.OK }) {
+            routeEngine.homeOpportunity(allTasks, allPlaces, fix, fix != null, System.currentTimeMillis(),
+                android.os.SystemClock.elapsedRealtime(), selected, matrix)
+        }
     }.flowOn(Dispatchers.Default)
 
     private data class RouteInputs(
@@ -136,13 +141,21 @@ internal class RouteViewModel @javax.inject.Inject constructor(
         val placeMap = inputs.allPlaces.associateBy { it.id }
         val chosen = inputs.allTasks.filter { !it.isCompleted && it.id in inputs.selectedIds }
         val destination = inputs.destId?.let { placeMap[it] }
-        routeEngine.planRouteWithWalkMatrix(
-            start = inputs.startPoint,
-            selectedTasks = chosen,
-            placeMap = placeMap,
-            destination = destination,
-            walkMatrix = walkMatrix
-        )
+        Diagnostics.measure(Metric.PLAN, {
+            when {
+                it.stops.isEmpty() && it.destination == null -> Outcome.EMPTY
+                it.distanceSource == com.geomind.app.engine.RouteDistanceSource.OFFLINE_ESTIMATE -> Outcome.ESTIMATE
+                else -> Outcome.OK
+            }
+        }) {
+            routeEngine.planRouteWithWalkMatrix(
+                start = inputs.startPoint,
+                selectedTasks = chosen,
+                placeMap = placeMap,
+                destination = destination,
+                walkMatrix = walkMatrix
+            )
+        }
     }.flowOn(Dispatchers.Default).stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -220,13 +233,22 @@ internal class RouteViewModel @javax.inject.Inject constructor(
 
                 val readyToFetch = amapAccess.acceptsRouteResult(requestRevision)
                 if (!request.acceptsResult(walkingRouteInputs(), isActive, readyToFetch)) return@launch
-                val fetched = amapRouteService.fetchWalkMatrixForPlan(
-                    context = getApplication(),
-                    start = start,
-                    stopPlaces = planned.stops.map { it.place },
-                    destination = dest,
-                    forceRefresh = request.forceRefresh
-                )
+                val fetched = Diagnostics.measure(Metric.ROAD, {
+                    when {
+                        it.requestedLegs == 0 -> Outcome.EMPTY
+                        it.legs.isEmpty() -> Outcome.FAILED
+                        it.legs.size < it.requestedLegs -> Outcome.PARTIAL
+                        else -> Outcome.OK
+                    }
+                }) {
+                    amapRouteService.fetchWalkMatrixForPlan(
+                        context = getApplication(),
+                        start = start,
+                        stopPlaces = planned.stops.map { it.place },
+                        destination = dest,
+                        forceRefresh = request.forceRefresh
+                    )
+                }
                 val stillAuthorized = amapAccess.acceptsRouteResult(requestRevision)
                 if (!request.acceptsResult(walkingRouteInputs(), isActive, stillAuthorized)) return@launch
                 _walkMatrix.value = fetched.legs
@@ -287,7 +309,9 @@ internal class RouteViewModel @javax.inject.Inject constructor(
         locationRefresh = viewModelScope.launch {
             _isLocating.value = true
             try {
-                val res = amapRouteService.fetchCurrentLocation(getApplication())
+                val res = Diagnostics.measure(Metric.LOCATION, { if (it.isSuccess) Outcome.OK else Outcome.FAILED }) {
+                    amapRouteService.fetchCurrentLocation(getApplication())
+                }
                 if (!isActive || consentRevision != amapAccess.revision) return@launch
                 res.onSuccess(::applyGpsFix).onFailure { err ->
                     android.util.Log.w("GeoMindLocation", "location_callback error=${err.javaClass.simpleName}")

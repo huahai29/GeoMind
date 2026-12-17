@@ -18,6 +18,7 @@ class GeoMindApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.geomind.app.performance.Diagnostics.init(this)
         TaskReminderScheduler.ensureChannels(this)
         CoroutineScope(Dispatchers.IO).launch {
             try {
