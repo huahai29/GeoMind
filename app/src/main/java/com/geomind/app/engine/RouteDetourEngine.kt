@@ -108,7 +108,9 @@ class RouteDetourEngine {
         placeMap: Map<Long, PlaceEntity>,
         destination: PlaceEntity? = null,
         walkMatrix: Map<String, WalkLegMetrics> = emptyMap(),
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        stayMinutesById: Map<Long, Int> = emptyMap(),
+        preferFastest: Boolean = false
     ): RoutePlanResult {
         val zone = ZoneId.systemDefault()
         val date = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
@@ -123,7 +125,9 @@ class RouteDetourEngine {
         }
         val paired = selectedTasks.mapNotNull { task ->
             val place = task.placeId?.let { placeMap[it] } ?: return@mapNotNull null
-            Visit(task, place, closesAt(place.closeHour))
+            val stay = stayMinutesById[task.id] ?: DEFAULT_TASK_STAY_MINUTES
+            require(stay >= 0)
+            Visit(task, place, closesAt(place.closeHour), stay)
         }
 
         val directMetric = destination?.let {
@@ -166,22 +170,23 @@ class RouteDetourEngine {
         } else {
             emptyMap()
         }
-        val ordered = orderVisits(start, paired, destination, nowMillis, orderMatrix)
+        val ordered = orderVisits(start, paired, destination, nowMillis, orderMatrix, preferFastest)
         return evaluateOrder(start, ordered, destination, nowMillis, zone, directMetric, walkMatrix)
     }
 
-    private data class Visit(val task: TaskEntity, val place: PlaceEntity, val closesAtMillis: Long?) {
+    private data class Visit(val task: TaskEntity, val place: PlaceEntity, val closesAtMillis: Long?, val stayMinutes: Int) {
         val cutoffMillis = minOf(task.deadlineMillis ?: Long.MAX_VALUE, closesAtMillis ?: Long.MAX_VALUE)
 
         fun lateBy(finishMillis: Long): Long =
             if (finishMillis <= cutoffMillis) 0L else saturatingLateBy(finishMillis, cutoffMillis)
     }
 
-    /** 每项只按其最严边界计一次，先少错过，再少迟到，最后少走路（包括到指定终点）。 */
-    private data class OrderCost(val missed: Int, val lateMillis: Long, val meters: Long) : Comparable<OrderCost> {
+    /** 每项只按其最严边界计一次，先少错过，再少迟到，最后按模式比较含终点的步行时间或距离。 */
+    private data class OrderCost(val missed: Int, val lateMillis: Long, val minutes: Long, val meters: Long) : Comparable<OrderCost> {
         override fun compareTo(other: OrderCost): Int =
             missed.compareTo(other.missed).takeUnless { it == 0 }
                 ?: lateMillis.compareTo(other.lateMillis).takeUnless { it == 0 }
+                ?: minutes.compareTo(other.minutes).takeUnless { it == 0 }
                 ?: meters.compareTo(other.meters)
     }
 
@@ -192,7 +197,8 @@ class RouteDetourEngine {
         visits: List<Visit>,
         destination: PlaceEntity?,
         nowMillis: Long,
-        walkMatrix: Map<String, WalkLegMetrics>
+        walkMatrix: Map<String, WalkLegMetrics>,
+        preferFastest: Boolean
     ): List<Visit> {
         val points = listOf(start) + visits.map { GeoPoint(it.place.name, it.place.latitude, it.place.longitude) } +
             listOfNotNull(destination?.let { GeoPoint(it.name, it.latitude, it.longitude) })
@@ -215,7 +221,7 @@ class RouteDetourEngine {
                 val to = index + 1
                 val metric = lookup(from, to)
                 meters += metric.distanceMeters
-                finishMillis += (metric.durationMinutes.toLong() + DEFAULT_TASK_STAY_MINUTES) * MILLIS_PER_MINUTE
+                finishMillis += (metric.durationMinutes.toLong() + visits[index].stayMinutes) * MILLIS_PER_MINUTE
                 val tardiness = visits[index].lateBy(finishMillis)
                 if (tardiness > 0) {
                     missed++
@@ -223,8 +229,9 @@ class RouteDetourEngine {
                 }
                 from = to
             }
-            if (destination != null) meters += lookup(from, points.lastIndex).distanceMeters
-            return OrderCost(missed, late, meters)
+            val lastLeg = destination?.let { lookup(from, points.lastIndex) }
+            val minutes = (finishMillis - nowMillis) / MILLIS_PER_MINUTE + (lastLeg?.durationMinutes ?: 0)
+            return OrderCost(missed, late, if (preferFastest) minutes else 0L, meters + (lastLeg?.distanceMeters ?: 0))
         }
 
         val indices = visits.indices
@@ -345,7 +352,7 @@ class RouteDetourEngine {
             totalWalkMin += leg.durationMinutes
             elapsedMin += leg.durationMinutes
             val arrivalAt = nowMillis + elapsedMin * MILLIS_PER_MINUTE
-            val finishAt = arrivalAt + DEFAULT_TASK_STAY_MINUTES * MILLIS_PER_MINUTE
+            val finishAt = arrivalAt + visit.stayMinutes * MILLIS_PER_MINUTE
             val arrival = Instant.ofEpochMilli(arrivalAt).atZone(zone)
             val arrivalMin = arrival.hour * 60 + arrival.minute
 
@@ -378,7 +385,7 @@ class RouteDetourEngine {
                     isRoadNetworkLeg = leg.isRoadNetwork
                 )
             )
-            elapsedMin += DEFAULT_TASK_STAY_MINUTES
+            elapsedMin += visit.stayMinutes
             curLat = place.latitude
             curLng = place.longitude
         }
