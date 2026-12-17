@@ -165,6 +165,7 @@ internal class TaskRepository @javax.inject.Inject constructor(private val db: G
         explicitPlaceId: Long?,
         newRemindAtMillis: Long?,
         operationId: String,
+        newDeadlineMillis: Long?,
         onConflict: (TaskEntity) -> Unit,
         onInvalid: (String) -> Unit
     ) = db.withTransaction {
@@ -191,6 +192,7 @@ internal class TaskRepository @javax.inject.Inject constructor(private val db: G
             newPlaceKeyword = newPlaceKeyword,
             explicitPlaceId = explicitPlaceId,
             newRemindAtMillis = newRemindAtMillis,
+            newDeadlineMillis = newDeadlineMillis,
             knownPlaces = allPlaces,
             nowMillis = System.currentTimeMillis()
         )

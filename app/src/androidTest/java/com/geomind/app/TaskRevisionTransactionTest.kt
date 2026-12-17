@@ -428,13 +428,14 @@ class TaskRevisionTransactionTest {
             val original = TaskEntity(title = "原题目", detail = "旧备注", remindAtMillis = 1000L)
             val id = db.taskDao().insert(original)
             val task = requireNotNull(db.taskDao().observeTask(id).first())
-            val draft = EditTaskDraft(task).let { it.copy(current = it.current.copy(title = "草稿", reminder = 5000L)) }
+            val draft = EditTaskDraft(task).let { it.copy(current = it.current.copy(title = "草稿", reminder = 5000L, deadline = 7000L)) }
             val restored = requireNotNull(EditTaskDraft.unpack(draft.pack()))
             assertEquals(draft, restored)
             val rebased = restored.rebase(task.copy(version = 2, detail = "新备注"))
             assertEquals("草稿", rebased.current.title)
             assertEquals("新备注", rebased.current.detail)
             assertEquals(5000L, rebased.current.reminder)
+            assertEquals(7000L, rebased.current.deadline)
             assertTrue(rebased.conflict)
             db.taskDao().delete(task)
             assertNull(db.taskDao().observeTask(id).first())
