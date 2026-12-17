@@ -49,7 +49,7 @@ internal object CampusNotice {
     private val clauseBoundary = Regex("""[；;。！？!?\n\r]+|[，,]\s*(?=(?:(?:另外|此外|还有|另通知|另有|其次|同时)|(?:志愿服务)?培训会|年级大会|(?:$EVENT)(?:补测|复试|课)?\s*(?:今天|明天|后天|周[一二三四五六日天]|\d{1,4}[年月日:：点])))""")
     private val markedTime = Regex("""(?:^|[\s，,：:])$timeLabel\s*([^\r\n，,；;。]+)""")
     private val markedPlace = Regex("""(?:^|[\s，,：:])$placeLabel\s*([^\r\n，,；;。！？]+)""")
-    private val venue = Regex("""[\p{IsHan}A-Za-z0-9]{0,24}(?:中心|会堂|礼堂|报告厅|会议室|体育馆|操场|图书馆|教学楼|实验楼|教室|号楼|[一二三四五六]教|打印店|驿站|丰巢柜)\s*(?:[A-Za-z]?\d{1,6}(?:室|号)?|[一二三四五六七八九十]层)?|[A-Za-z]\d{2,6}(?:室|号)?""")
+    private val venue = Regex("""[\p{IsHan}A-Za-z0-9]{0,24}(?:中心|会堂|礼堂|报告厅|会议室|体育馆|操场|图书馆|教学楼|实验楼|教室|号楼|楼(?=\s*[A-Za-z]?\d{2,6})|[一二三四五六]教|打印店|驿站|丰巢柜)\s*(?:[A-Za-z]?\d{1,6}(?:室|号)?|[一二三四五六七八九十]层)?|[A-Za-z]\d{2,6}(?:室|号)?""")
     private val destination = Regex("""(?:在|前往|移至|改至|换到|调到|改到|调至|于|到)\s*([^在到，,。；;\n\r！？]{2,40}?)(?=举行|召开|进行|开始|集合|签到|报到|参加|上课|开会|提交|[，,。；;\n\r！？]|$)""")
     private val alternative = Regex("""或|任选|待定|待通知|二选一|[/／、]|[馆厅楼室场](?:和|及|与)""")
     private val nonVenue = Regex("""原定|原在|取消|不再|不在|不是|可能|拟定|待定|请勿|不要|无需|群里|群内|线上|腾讯会议""")
@@ -118,8 +118,14 @@ internal object CampusNotice {
 
     fun place(text: String, known: List<PlaceEntity>): Place {
         fun resolve(value: String, explicit: Boolean): String? {
-            val label = value.trim().replace(Regex("""(?:举行|召开|进行|上课|开始|集合|签到|报到).*$"""), "").trim()
+            val raw = value.trim().replace(Regex("""(?:举行|召开|进行|上课|开始|集合|签到|报到).*$"""), "").trim()
+            val label = ClassroomNumber.display(raw)
             if (label.isEmpty() || nonVenue.containsMatchIn(label) || MessageTime.hinted(label)) return null
+            // 有房号时必须整段匹配，避免楼名、短房号或其他楼栋抢占坐标。
+            if (ClassroomNumber.hasRoom(label)) {
+                val matches = TaskUpdateEngine.placeCandidates(label, known)
+                return matches.singleOrNull()?.name ?: label
+            }
             val matching = known.flatMap { place ->
                 (listOf(place.name) + place.aliases.split(',', '，')).map(String::trim)
                     .filter { it.isNotEmpty() && label.contains(it, ignoreCase = true) }
@@ -138,7 +144,7 @@ internal object CampusNotice {
         fun choose(values: List<String>, explicit: Boolean): Place {
             if (values.isEmpty()) return Place()
             if (values.any(alternative::containsMatchIn)) return Place(uncertain = true)
-            val candidates = values.mapNotNull { resolve(it, explicit) }.distinct()
+            val candidates = values.mapNotNull { resolve(it, explicit) }.distinctBy(ClassroomNumber::key)
             return Place(candidates.singleOrNull(), candidates.size > 1 || (explicit && candidates.isEmpty()))
         }
         val locations = markedPlace.findAll(text).toList()
@@ -152,13 +158,18 @@ internal object CampusNotice {
         val explicit = choose(afterEvent, explicit = true)
         val linked = choose(directions, explicit = false)
         if (linked.uncertain || explicit.uncertain) return Place(uncertain = true)
-        if (explicit.name != null && linked.name != null && explicit.name != linked.name) return Place(uncertain = true)
+        if (explicit.name != null && linked.name != null && !ClassroomNumber.same(explicit.name, linked.name)) return Place(uncertain = true)
         if (explicit.name != null) return explicit
         if (linked.name != null) return linked
         if (locations.isNotEmpty()) return choose(locations.map { it.groupValues[1] }, explicit = true)
         if (nonVenue.containsMatchIn(text) || alternative.containsMatchIn(text)) return Place(uncertain = true)
-        val mentions = venue.findAll(text).map { match ->
+        val normalized = ClassroomNumber.inSentence(text)
+        val mentions = venue.findAll(normalized).map { match ->
             val value = match.value
+            if (ClassroomNumber.hasRoom(value) &&
+                (match.range.first == 0 || normalized[match.range.first - 1].isWhitespace())) {
+                return@map TaskUpdateEngine.matchKnownPlace(value, known)?.name ?: value
+            }
             // 正文宽匹配可能包含地点前的动词或任务名，只保留可识别的场地及房号。
             Regex("""(?:实验楼|图书馆|体育馆|南区操场|北区操场|打印店|[一二三四五六]教)\s*[A-Za-z]?\d*""")
                 .find(value)?.value?.trim() ?: value.takeIf { it.matches(Regex("""[A-Za-z]\d{2,6}""")) }
@@ -166,10 +177,12 @@ internal object CampusNotice {
         // 没有明确句式时，只接受唯一的已登记地点或唯一的地名。
         val registered = known.filter { place ->
             (listOf(place.name) + place.aliases.split(',', '，')).map(String::trim)
-                .any { it.isNotEmpty() && text.contains(it, ignoreCase = true) }
+                .any { name -> name.isNotEmpty() && !ClassroomNumber.hasRoom(name) && text.contains(name, ignoreCase = true) }
         }.map { it.name }
-        val all = (mentions + registered).distinct()
-        val found = all.filterNot { short -> all.any { it != short && it.contains(short, ignoreCase = true) } }
+        val all = (registered + mentions).distinctBy { ClassroomNumber.key(it).lowercase() }
+        val found = all.filterNot { short ->
+            !ClassroomNumber.hasRoom(short) && all.any { it != short && it.contains(short, ignoreCase = true) }
+        }
         return Place(found.singleOrNull(), found.size > 1)
     }
 
