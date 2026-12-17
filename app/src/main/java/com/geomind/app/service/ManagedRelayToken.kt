@@ -11,6 +11,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 internal class ManagedRelayToken(
     relay: HttpUrl,
@@ -21,14 +22,24 @@ internal class ManagedRelayToken(
     private var cached: Token? = null
     private val refresh = Mutex()
 
-    fun get(): String = runBlocking { awaitToken() }
+    fun get(timeoutSeconds: Long? = null): String = runBlocking {
+        val requestClient = if (timeoutSeconds == null) client else client.newBuilder()
+            .callTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .build()
+        awaitToken(requestClient)
+    }
 
-    suspend fun awaitToken(): String = refresh.withLock {
+    suspend fun awaitToken(): String = awaitToken(client)
+
+    private suspend fun awaitToken(requestClient: OkHttpClient): String = refresh.withLock {
         val startedAt = elapsedMillis()
         synchronized(this) { cached }?.takeIf { startedAt < it.refreshAt }?.let { return@withLock it.value }
 
         val request = Request.Builder().url(tokenUrl).post(ByteArray(0).toRequestBody()).build()
-        val body = client.newCall(request).awaitBoundedBody(MAX_TOKEN_RESPONSE_BYTES) { code ->
+        val body = requestClient.newCall(request).awaitBoundedBody(MAX_TOKEN_RESPONSE_BYTES) { code ->
             if (code == 429) CloudRelayQuotaException() else IOException("Relay enrollment failed ($code)")
         }
         val payload = JSONObject(body)

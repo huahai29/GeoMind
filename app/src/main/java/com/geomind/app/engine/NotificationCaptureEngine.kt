@@ -88,7 +88,9 @@ data class NotificationWhitelistConfig(
     val followedConversations: Map<FollowedChatApp, Set<FollowedConversation>> = emptyMap(),
     val appConversations: Map<String, Set<FollowedConversation>> = emptyMap(),
     val customApps: List<CustomMonitoredApp> = emptyList(),
-    val dynamicDefaultSmsPackage: String? = null
+    val dynamicDefaultSmsPackage: String? = null,
+    // 用户明确移出的精确对话优先于任何关键词；重新精确加入时才移除这条例外。
+    val excludedTitles: Map<String, Set<String>> = emptyMap()
 ) {
     fun allApps(): List<MonitoredAppDescriptor> =
         MonitoredAppCatalog.allApps + customApps.map { it.toDescriptor() }
@@ -121,9 +123,14 @@ data class NotificationWhitelistConfig(
         } else {
             followedConversations
         }
+        val exact = next.filter { it.match == ConversationMatch.EXACT }.map { it.name }.toSet()
+        val removed = conversationsForApp(appId).filter { it.match == ConversationMatch.EXACT }.map { it.name }
+        val exclusions = (excludedTitles[appId].orEmpty() + removed) - exact
         return copy(
             followedConversations = nextFollowed,
-            appConversations = appConversations + (appId to next)
+            appConversations = appConversations + (appId to next),
+            excludedTitles = if (exclusions.isEmpty()) excludedTitles - appId
+                else excludedTitles + (appId to exclusions)
         )
     }
 
@@ -141,7 +148,8 @@ data class NotificationWhitelistConfig(
         return copy(
             customApps = customApps.filterNot { it.packageName == packageName },
             enabledAppIds = enabledAppIds - appId,
-            appConversations = appConversations - appId
+            appConversations = appConversations - appId,
+            excludedTitles = excludedTitles - appId
         )
     }
 
@@ -164,7 +172,7 @@ data class NotificationWhitelistConfig(
     fun allowsProposal(item: ParsedProposalItem): Boolean {
         if (item.sourceType != SourceType.NOTIFICATION) return true
         val pkg = item.notificationPackage ?: return false
-        return allowsNotification(pkg, item.notificationTitle)
+        return allowsCapture(pkg, item.notificationConversationKey)
     }
 
     fun isPackageAllowed(packageName: String): Boolean {
@@ -173,7 +181,22 @@ data class NotificationWhitelistConfig(
         return desc.id in enabledAppIds
     }
 
-    fun allowsNotification(packageName: String, title: String?): Boolean =
+    /** Title rules are readable legacy data, not authorization for an Android envelope. */
+    internal fun allowsCapture(packageName: String, conversationKey: String?): Boolean {
+        if (!isPackageAllowed(packageName)) return false
+        val appId = findAppByPackage(packageName)?.id ?: return false
+        val scoped = FollowedChatApp.forPackage(packageName) != null ||
+            appId in appConversations || conversationsForApp(appId).isNotEmpty()
+        if (!scoped) return true
+        return conversationKey != null && conversationsForApp(appId).any {
+            it.conversationKey == conversationKey && it.match == ConversationMatch.EXACT
+        }
+    }
+
+    internal fun isAppWide(packageName: String): Boolean = allowsCapture(packageName, null)
+
+    // Used only for offline parsing and legacy-rule compatibility, never to open an Android body.
+    internal fun allowsNotification(packageName: String, title: String?): Boolean =
         isPackageAllowed(packageName) && matchesConversation(packageName, title)
 
     private fun matchesConversation(packageName: String, title: String?): Boolean {
@@ -181,11 +204,11 @@ data class NotificationWhitelistConfig(
         val conversations = conversationsForApp(desc.id)
         val isStrictChatApp = FollowedChatApp.forPackage(packageName) != null
         if (conversations.isEmpty()) {
-            // QQ/微信/钉钉默认严格白名单（必须显式加入至少一个对话框才放行）；其他 App 未配置对话框白名单时默认整 App 放行
-            return !isStrictChatApp
+            // 未设置过范围的普通应用允许整 App；移出最后一条规则不能反向扩大授权。
+            return !isStrictChatApp && desc.id !in appConversations
         }
         val cleanTitle = cleanConversationTitle(title)
-        if (cleanTitle.isEmpty()) return false
+        if (cleanTitle.isEmpty() || cleanTitle in excludedTitles[desc.id].orEmpty()) return false
         return conversations.any { followed ->
             followed.name.isNotBlank() && when (followed.match) {
                 ConversationMatch.EXACT -> cleanTitle == followed.name
@@ -208,7 +231,8 @@ data class FourFieldNotificationInput(
     val postTimeMillis: Long = System.currentTimeMillis(),
     val messageTimestampMillis: Long? = null,
     val visibleMessageCount: Int = 1,
-    val isLatest: Boolean = true
+    val isLatest: Boolean = true,
+    val conversationKey: String? = null
 )
 
 private val qqMessageCount = Regex("""\d+\s*条新消息""")
@@ -317,14 +341,20 @@ object NotificationFourFieldExtractor {
     private val UNFINISHED_QQ_FIELD = Regex(
         """(?:改到|调到|改至|改在|移至|安排在|调整为|请带上?|请携带|地点\s*[:：]|时间\s*[:：])\s*$"""
     )
+    private val QQ_PREVIEW_CAP = 145..155
+    private val QQ_TERMINAL_PUNCTUATION = Regex("[。！？.!?]$")
+    private val QQ_PLACE_SIGNAL = Regex("地点|教室|大厅|校区|会议室|体育馆|实验楼|图书馆")
     private val UNFINISHED_QQ_TAIL = Regex("""[，,、；;：:]$|(?:并且|以及|包括|例如|如下|分别为|需要携带)$""")
 
     fun extract(
         input: FourFieldNotificationInput,
-        config: NotificationWhitelistConfig
+        config: NotificationWhitelistConfig,
+        androidEnvelope: Boolean = false
     ): NotificationExtractionResult? {
         // 第 1 行硬守卫：未在白名单的 App 直接返回 null（零读取、零日志、零入库）
-        if (!config.allowsNotification(input.packageName, input.title)) return null
+        if (androidEnvelope) {
+            if (!config.allowsCapture(input.packageName, input.conversationKey)) return null
+        } else if (!config.allowsNotification(input.packageName, input.title)) return null
 
         val desc = config.findAppByPackage(input.packageName) ?: return null
         val chatApp = FollowedChatApp.forPackage(input.packageName)
@@ -421,8 +451,8 @@ object NotificationFourFieldExtractor {
             cloudBody = if (chatApp == null) body else parsingText,
             parsingText = parsingText,
             possiblePreview = chatApp == FollowedChatApp.QQ && fieldUsed != "EXTRA_BIG_TEXT" &&
-                bodyOnly.length in 145..155 && !MessageTime.hasClock(bodyOnly) &&
-                !Regex("[。！？.!?]$").containsMatchIn(bodyOnly)
+                bodyOnly.length in QQ_PREVIEW_CAP && !hasQqTimeSignal(bodyOnly) &&
+                !QQ_TERMINAL_PUNCTUATION.containsMatchIn(bodyOnly)
         )
     }
 
@@ -430,13 +460,17 @@ object NotificationFourFieldExtractor {
         if (UNFINISHED_QQ_FIELD.containsMatchIn(body)) return true
         // 长度只用于筛选预览，QQ 折叠条数或一条很长的完整消息本身都不能证明截断。
         if (body.length < 60) return false
-        if (body.length in 145..155 && body.endsWith("确保个人信息准确无误") &&
-            !MessageTime.hasClock(body) && !Regex("地点|教室|大厅|校区|会议室").containsMatchIn(body)) return true
+        // Captured QQ preview ended at this phrase, without an ellipsis, at the preview cap.
+        if (body.length in QQ_PREVIEW_CAP && body.endsWith("确保个人信息准确无误") &&
+            !hasQqTimeSignal(body) && !QQ_PLACE_SIGNAL.containsMatchIn(body)) return true
         return UNFINISHED_QQ_TAIL.containsMatchIn(body) ||
             listOf('（' to '）', '(' to ')', '【' to '】', '《' to '》').any { (open, close) ->
                 body.count { it == open } > body.count { it == close }
             }
     }
+
+    private fun hasQqTimeSignal(body: String): Boolean =
+        MessageTime.hasClock(body) || MessageTime.hasDateHint(body)
 
     private fun buildSourceLabel(appName: String, title: String): String {
         val shortApp = appName.substringBefore("（").trim()

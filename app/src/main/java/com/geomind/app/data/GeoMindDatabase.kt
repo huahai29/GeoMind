@@ -20,6 +20,10 @@ import com.geomind.app.data.entity.CaptureLogEntity
 import com.geomind.app.data.entity.GeoMindConverters
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
+import com.geomind.app.data.entity.ReminderResolution
+import com.geomind.app.engine.ScheduledReminderPayload
+import com.geomind.app.engine.ReminderWindow
+import com.geomind.app.engine.reminderWindow
 import com.geomind.app.data.entity.TaskRevisionEntity
 import com.geomind.app.data.entity.LegacyTaskRevision
 import com.geomind.app.data.entity.TaskWriteReceipt
@@ -45,7 +49,7 @@ internal class TaskWriteConflict : IllegalStateException("Task version changed")
         CaptureLogEntity::class,
         ReminderTrace::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 @TypeConverters(GeoMindConverters::class)
@@ -74,19 +78,54 @@ abstract class GeoMindDatabase : RoomDatabase() {
         ))
     }
 
+    /** 启动、重启、升级、恢复授权共用同一持久化队列。已有的旧请求码不能被覆盖。 */
+    internal suspend fun enqueueActiveReminders(nowMillis: Long): List<Long> = withTransaction {
+        val queued = reminderChangeDao().pendingTaskIds().toSet()
+        val active = taskDao().getActiveTasks()
+        for (task in active) {
+            if (task.id !in queued && task.reminderWindow(nowMillis) == ReminderWindow.FUTURE)
+                recordReminderChange(null, task)
+        }
+        active.map { it.id }
+    }
+
     internal suspend fun applyPendingReminderChanges(
         cancel: (Int, Long) -> Unit,
         schedule: (TaskEntity) -> Unit,
         onFailure: (RuntimeException) -> Unit
+    ) = drainReminderQueue(0L, cancel, schedule, {}, onFailure)
+
+    /** 与系统提交处于同一 Room 事务中；提交抛错则回滚认领。诊断清空不影响此标记。 */
+    internal suspend fun resolveReminder(payload: ScheduledReminderPayload, result: ReminderResolution): Boolean =
+        taskDao().resolveReminder(payload.taskId, payload.expectedVersion, payload.expectedRequestCode,
+            payload.expectedRemindAtMillis, result) == 1
+
+    internal suspend fun drainReminderQueue(
+        nowMillis: Long,
+        cancel: (Int, Long) -> Unit,
+        schedule: (TaskEntity) -> Unit,
+        missed: (TaskEntity) -> Unit,
+        onFailure: (RuntimeException) -> Unit
     ) {
-        for (id in reminderChangeDao().pendingIds()) {
+        val pending = reminderChangeDao()
+        for (taskId in pending.pendingTaskIds()) {
             try {
                 withTransaction {
-                    val change = reminderChangeDao().get(id) ?: return@withTransaction
-                    val current = taskDao().getById(change.taskId)
-                    change.oldRequestCode?.let { cancel(it, change.taskId) }
-                    current?.let(schedule)
-                    reminderChangeDao().delete(id)
+                    // 多次编辑合并为一次调度；任一步失败时保留整组，按最新版本幂等重试。
+                    val changes = pending.forTask(taskId)
+                    if (changes.isEmpty()) return@withTransaction
+                    val current = taskDao().getById(taskId)
+                    changes.mapNotNull { it.oldRequestCode }.distinct().forEach { cancel(it, taskId) }
+                    if (current != null) when (current.reminderWindow(nowMillis)) {
+                        ReminderWindow.INACTIVE -> Unit
+                        ReminderWindow.FUTURE, ReminderWindow.CATCH_UP -> schedule(current)
+                        ReminderWindow.MISSED -> {
+                            val payload = ScheduledReminderPayload(current.id, current.version,
+                                requireNotNull(current.remindAtMillis), current.alarmRequestCode)
+                            if (resolveReminder(payload, ReminderResolution.MISSED)) missed(current)
+                        }
+                    }
+                    pending.deleteForTask(taskId)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -113,6 +152,23 @@ abstract class GeoMindDatabase : RoomDatabase() {
     }
 
     companion object {
+        internal val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN cancelledAtMillis INTEGER")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN snoozedFromMillis INTEGER")
+                db.execSQL("ALTER TABLE tasks ADD COLUMN reminderResolution TEXT")
+                db.execSQL("ALTER TABLE notification_inbox ADD COLUMN conversationKey TEXT")
+                // 升级只回填有明确记录的取消和已提交通知，不把普通完成或调度当成投递。
+                db.execSQL("""UPDATE tasks SET cancelledAtMillis = updatedAtMillis
+                    WHERE isCompleted = 1 AND EXISTS (SELECT 1 FROM task_revisions r
+                    WHERE r.taskId = tasks.id AND r.version = tasks.version AND r.changeSummary LIKE '确认取消%')""")
+                db.execSQL("""UPDATE tasks SET reminderResolution = 'SUBMITTED' WHERE EXISTS (
+                    SELECT 1 FROM reminder_traces t WHERE t.taskId = tasks.id AND t.version = tasks.version
+                    AND t.requestCode = tasks.alarmRequestCode AND t.planned = tasks.remindAtMillis
+                    AND t.stage = '通知' AND t.result LIKE '已提交系统%')""")
+            }
+        }
+
         internal val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("""CREATE TABLE reminder_traces (
@@ -195,7 +251,7 @@ abstract class GeoMindDatabase : RoomDatabase() {
                     context.applicationContext,
                     GeoMindDatabase::class.java,
                     "geomind_local.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build().also { INSTANCE = it }
             }
         }
     }

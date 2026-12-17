@@ -17,8 +17,28 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.IOException
+import java.io.InterruptedIOException
 
 class ManagedRelayTokenTest {
+    @Test
+    fun enablingAcceptsAResponseAfterFourSecondsWithoutChangingRenewalTimeout() {
+        MockWebServer().use { server ->
+            val slow = { tokenResponse('a').setHeadersDelay(5, TimeUnit.SECONDS) }
+            server.enqueue(slow())
+            server.enqueue(slow())
+            val client = DeepSeekL2Parser.defaultHttpClient(timeoutSeconds = 4)
+            val auth = ManagedRelayToken(server.url("/chat/completions"), client) { 0L }
+
+            assertEquals("a".repeat(64), auth.get(timeoutSeconds = 8))
+            assertEquals("a".repeat(64), runBlocking { auth.awaitToken() })
+            assertEquals(1, server.requestCount)
+
+            auth.invalidate("Bearer " + "a".repeat(64))
+            assertThrows(InterruptedIOException::class.java) { runBlocking { auth.awaitToken() } }
+            assertEquals(2, server.requestCount)
+        }
+    }
+
     @Test
     fun tokenIsObtainedWithoutSendingNotificationDataAndRenewedBeforeExpiry() {
         MockWebServer().use { server ->

@@ -279,7 +279,7 @@ class GeoMindCoreTest {
             override fun cancel(alarmRequestCode: Int, taskId: Long) = Unit
         }
 
-        // 场景 A：权限关闭时重启恢复 -> 安全降级为非精确闹钟，跳过已完成与已过期
+        // 场景 A：权限关闭时重启恢复 -> 未明确选择普通提醒之前不得静默降级
         val deniedGateway = FakeAlarmGateway(exactAllowed = false)
         val reportDenied = AlarmRescheduleCoordinator.rescheduleAllActiveReminders(
             tasks = listOf(futureActive, expiredActive, completedFuture),
@@ -288,8 +288,13 @@ class GeoMindCoreTest {
         )
         assertFalse(reportDenied.exactPermissionGranted)
         assertEquals(emptyList<Long>(), deniedGateway.exactScheduled)
+        assertTrue(deniedGateway.inexactScheduled.isEmpty())
+        assertEquals(listOf(1L, 2L, 3L), reportDenied.skippedTaskIds)
+        val optedIn = AlarmRescheduleCoordinator.rescheduleAllActiveReminders(
+            listOf(futureActive, expiredActive, completedFuture), now, deniedGateway, ordinaryAccepted = true
+        )
         assertEquals(listOf(1L), deniedGateway.inexactScheduled)
-        assertEquals(listOf(2L, 3L), reportDenied.skippedTaskIds)
+        assertEquals(listOf(2L, 3L), optedIn.skippedTaskIds)
 
         // 场景 B：权限重新开启后共用同一套重排逻辑 -> 恢复为精确闹钟
         val grantedGateway = FakeAlarmGateway(exactAllowed = true)

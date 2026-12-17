@@ -41,7 +41,9 @@ class LifecycleRoutingTest {
     }
 
     @Test fun cancellationNeedsUnambiguousWholeTask() {
-        val cancel = parse("明天毕业照取消了")
+        // photo 在今天；“明天”不能命中今天的同名安排。
+        assertEquals(ProposalAction.NEEDS_REVIEW, parse("明天毕业照取消了").action)
+        val cancel = parse("今天毕业照取消了")
         assertEquals(ProposalAction.CANCEL, cancel.action)
         assertTrue(TaskUpdateEngine.applyProposalUpdate(photo, cancel, emptyList(), now).shouldCancelOldAlarm)
         for (text in listOf("明天毕业照可能取消", "毕业照取消了吗？", "毕业照取消？", "毕业照不取消了，照常进行"))

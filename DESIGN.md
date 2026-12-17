@@ -1,220 +1,87 @@
-# 知途技术设计
+# 知途（GeoMind）
 
-[项目首页](./README.md) · [评测方法与结果](./docs/evaluation.md) · [中转服务](./cloud/README.md) · [开发计划](./docs/development-plan.md)
+**懂你所记，知你所往。**
 
-知途在一部 Android 手机上管理待办、提醒和校园路线。设计围绕一个常见问题展开：**群里临时换了教室，如何让清单、闹钟和路线都指向新地点？**
+知途是一款面向大学生的 Android 日程助手。它从通知、截图和粘贴的文字中提取待办，帮你核对临时变更。出门前，选好下一站，还能看看顺路取件要多走几分钟。
 
-假设明天 14:00 的大学物理课在一教 302，用户设了 13:30 的提醒。新消息只说“大学物理课改到二教 108”。应用需要找到原课程，保留时间和提醒，等用户确认后更新地点。若二教 108 尚无坐标，路线应先移除一教 302，提示用户补选新点。
+第二十届全国大学生软件创新大赛 · 赛题二「AI 融入日常」
 
-本文按 [Android 实现基线 05c0521](https://github.com/huahai29/GeoMind/tree/05c0521) 说明运行行为。示例中的课程、时间和地点均为演示数据。
+[下载 develop 测试包](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Adevelop) · [安装说明](#安装测试包) · [技术设计](./DESIGN.md) · [评测记录](./docs/evaluation.md) · [赛事资料](./docs/contest/README.md)
 
-[架构](#系统架构) · [解析](#从消息到待核对提议) · [事务与提醒](#确认版本冲突与提醒恢复) · [顺路规划](#校园顺路规划) · [数据库](#room-数据模型)
+## 明天换教室，原来的提醒怎么办？
 
-## 系统架构
+> 课程群发来消息：“明天下午两点的大学物理课改到二教 108，时间不变。”
 
-```mermaid
-flowchart TB
-    A["清单、分享与通知"] --> B["本地解析与提议生成"]
-    B <-->|可选语义补充| C["团队中转与 DeepSeek Flash"]
-    B --> D["Compose 核对界面"]
-    D -->|用户确认| E["ViewModel 协调写入"]
-    E --> F[("Room 事项与变更记录")]
-    F -->|待同步记录| G["提醒调度器"]
-    G --> H["Android 闹钟与通知"]
-    F -->|所选事项和地点| I["本地路线排序"]
-    J["高德定位与步行路网"] --> I
-    I --> K["路线、绕行时间与到达提示"]
-```
+假设你已经把这节课记在一教 302，设了 13:30 的提醒。下面用这条示例消息走一遍。
 
-| 业务决策 | 项目实现 | 外部能力 |
-| --- | --- | --- |
-| 哪段消息可能是待办 | 来源过滤、文本清洗、分段与时间归属 | Android 通知、系统分享、ML Kit 中文识字 |
-| 是新任务还是旧安排变更 | 规则解析、原文校验、候选关联、旧消息保护 | 用户授权后可由 DeepSeek Flash 补充语义解析 |
-| 确认后如何保持一致 | 版本校验、操作回执、变更历史和提醒补偿 | Room 事务、Android 闹钟与通知 |
-| 途中先办哪件事 | 地点绑定、排列评分、到达时间与绕行估算 | 高德地图、定位和步行路段查询 |
+1. 在「清单」点「粘贴文本」，填入消息后点「开始解析」。也可以点「选截屏」，一次最多选 9 张。
+2. 知途匹配到原课程后，会列出旧版本和新提议。核对教室从一教 302 改到二教 108，上课时间仍是 14:00。
+3. 点「确认更新并重挂闹钟」。知途撤销旧提醒，按新教室重新安排 13:30 的提醒。以后翻到旧截图时，系统会根据可用的消息时间判断它是否过时。
+4. 打开「顺路路线」，如果新教室还没有坐标，先在地图上选点。将二教 108 设为「我的下一站」，勾选绑定了驿站的取件待办，看看多走几分钟能否赶上课。
 
-业务代码位于 [com.geomind.app](./app/src/main/java/com/geomind/app/)。界面显示待核对提议，业务层决定可执行的动作。解析服务返回的结果不能直接改写数据库或设置闹钟。
+## 知途怎样处理日程变化
 
-## 从消息到待核对提议
+| 遇到的情况 | 知途的处理方式 |
+| --- | --- |
+| 群公告同时提到实验课换教室和体测改期 | 分别提取事项、时间和地点，逐条交给你核对。 |
+| 快递换柜，取件码也更新了 | 匹配原待办，展示取件信息的变化，确认后更新。 |
+| 作业延期后又导入早先的截图 | 有可靠时间依据时拦截过时消息。发送时间未知时，提示核对原文和日期。 |
+| 提醒即将响起，事项刚好被修改或完成 | 发送前再次读取本地记录，核对版本、提醒时间和完成状态。 |
+| 校门或围墙让直线距离失去参考价值 | 可查询高德步行路网。实线表示路网路线，虚线表示直线估算，估算距离可能低估绕行。 |
 
-### 输入和时间证据
+## 本地处理与云端授权
 
-| 输入 | 处理方式 | 信息不足时 |
-| --- | --- | --- |
-| 通知 | 检查监听授权、应用与会话范围，从消息列表、长文本、多行文本或标题与正文提取可见内容 | 过滤空壳和验证码。截断内容可转待补全，尝试打开原消息或用截图补全 |
-| 截图 | 一次最多 9 张，在本机识字，清洗系统噪声并按聊天时间线分段 | 识字失败可重选或粘贴。截图生成时间只提供辅助线索 |
-| 粘贴和系统分享 | 文本进入同一解析流程。分享会话记录输入、处理状态和待核对草稿 | 恢复未完成分享时检查 24 小时有效期及图片读取权限 |
-| 手动创建 | 用户指定标题、地点及可选的截止和提醒时间 | 未选择提醒时保留空值 |
-
-**发送时间、导入时间、事项时间、提醒时间**分别回答“消息何时发出”“何时收到输入”“何时要办”和“何时提醒”。例如同一张截图里，12 月 10 日和 11 日发出的两句“明天”分别指向 11 日和 12 日。缺少可靠发送时间时，导入时刻不能充当消息新旧的判断依据。新事项可用 `UNKNOWN_SOURCE_TIMESTAMP` 表示未知，更新时保留已有可信时间。
-
-通知监听服务的内存队列容量为 32。待确认项与去重记录通过 Room 保存，收件箱清理时最多保留最近 200 条。预览正文取自内存缓存，进程重建后可能只剩提议中的证据。会话发现涉及通知标题，授权范围变更时还需检查在途结果能否继续使用。
-
-[通知监听](./app/src/main/java/com/geomind/app/service/GeoMindNotificationListener.kt) · [通知存储](./app/src/main/java/com/geomind/app/service/NotificationCaptureStore.kt) · [分享恢复](./app/src/main/java/com/geomind/app/service/ShareImports.kt) · [截图识字](./app/src/main/java/com/geomind/app/engine/ScreenshotOcrEngine.kt)
-
-### 端云解析与授权
+应用使用 Kotlin、Jetpack Compose 和 Room。清单、变更记录和提醒保存在手机上。你可以手动添加事项、选择提醒时间，也可以按应用和会话设置通知白名单。
 
 ```mermaid
 flowchart TD
-    B["L1 本地规则解析"]
-    B --> C{"需要补充解析？"}
-    C -->|否| D["沿用本地结果"]
-    C -->|是| E{"授权与片段检查通过？"}
-    E -->|否| D
-    E -->|是| F["脱敏并发送文字片段"]
-    F --> G{"L2 成功且授权有效？"}
-    G -->|否| D
-    G -->|是| H["核对原文并在本机匹配"]
-    H --> I["合并候选或交给用户核对"]
-    D --> I
+    A[白名单通知或粘贴文本] --> C[本地规则解析]
+    B[截图] -->|端侧 OCR| C
+    C --> D[在本机匹配已有事项]
+    C -->|已授权且需补充解析| E[经代理发送脱敏片段给 DeepSeek Flash]
+    E -->|候选结果| D
+    D --> F[用户核对并确认]
+    F --> G[更新本地清单和提醒]
+    G --> H[选择待办和终点]
+    I[高德步行路网或直线估算] --> J[本地排序并计算绕行时间]
+    H --> J
 ```
 
-L1 优先处理有明确格式的取件和账单消息。对仍需解析的内容，路由器排除闲聊、隐私上下文、已由本地处理的片段和长度不足 4 的片段。剩余片段超过 8 段或拼接后超过 2,400 个字符时跳过云解析。白名单通知的授权与粘贴、截图文字的授权分别控制。
+- **截图与通知**　随应用打包的 ML Kit 中文识字模型在手机上处理截图。启用通知监听后，可按应用设置白名单；社交应用（QQ/TIM、微信、钉钉）默认关闭，不再用群名作为授权凭据，需 Android 12 及以上系统与第三方应用均提供可核验的会话身份后重新授权，缺失时请手动粘贴或导入截图。通知正文被截断时，可打开原消息或用截图补全。
+- **提醒与响铃边界**　定时提醒的铃声和震动由 Android 的「知途 · 强力定时闹钟」通知渠道负责；全屏页只提供关闭、小睡与完成，通知关闭时不会绕过渠道另行播放。系统是否发声、循环多久或展示全屏受渠道设置、闹钟音量、勿扰及厂商系统限制；打开通知栏或撤回通知可停止系统循环。诊断显示“已提交系统”不等于实测响铃。
+- **AI 云端语义增强**　在隐私中心开启后，白名单通知中本机未能识别的片段可经脱敏后连同来源类别、可用的发送时间发给代理。默认通过团队部署的阿里云函数计算中转调用 DeepSeek Flash（`deepseek-flash`）。粘贴文本和截图识字结果需额外授权。
+- **发送范围**　应用的云解析请求不包含截图原图和已有待办。单测核对合成样本的 HTTP 请求体，未发现样本列举的字段不代表自由文本已匿名；自动脱敏可能遗漏敏感信息，可随时关闭云端增强。离线时仍可用本地规则解析或手动录入。
+- **地图与定位**　授权高德服务后，地图、定位和步行查询可能发送位置及路线坐标。路网数据缺失时会标注估算。路线按每项预计办理 4 分钟计入截止与关门约束，优先选择能按时办完的顺序，不把到达当作办完；多绕行的分钟数仅计算额外步行时间，取件或排队需要另留时间。可在路线页撤回授权。
 
-客户端与团队中转当前统一使用 DeepSeek Flash（`deepseek-flash`）。模型用于提取候选语义，已有事项关联和变更确认留在手机上。
+## 安装测试包
 
-请求的用户消息包含 `source_app`（来源类别）、`message_time`（可为 `null`）、`masked_text` 和空数组 `candidate_tasks`。截图识字和已有待办匹配在手机上完成。脱敏可能遗漏未覆盖的表达。高德服务的坐标处理有独立授权，详见[数据流与中转配置](./cloud/README.md)。
+适用于 Android 8.0 及以上的 ARM 手机。默认调试包包含 `arm64-v8a` 和 `armeabi-v7a`，使用 x86_64 模拟器请看下方构建命令。
 
-客户端检查原文引用能否匹配输入片段，优先保留本地已确定的结果。对云端候选，应用在本机查找关联事项并检查动作是否合理。例如只有疑问语气的“这节课取消了吗？”不能凭模型回答撤销课程。关闭授权、请求异常或证据不匹配时，保留可用的本地结果。
-
-[本地解析](./app/src/main/java/com/geomind/app/engine/LocalTaskParser.kt) · [分层路由](./app/src/main/java/com/geomind/app/engine/HybridTaskParseRouter.kt) · [请求与响应协议](./app/src/main/java/com/geomind/app/engine/DeepSeekL2Parser.kt) · [脱敏规则](./app/src/main/java/com/geomind/app/engine/PrivacyMasker.kt)
-
-### 动作与增量更新
-
-| 动作 | 用户看到的结果 |
-| --- | --- |
-| `CREATE` | 新事项及提取字段，可选择是否设置提醒 |
-| `UPDATE` | 旧版本、新提议、原文依据及提醒选项 |
-| `CANCEL` | 确认取消及撤销提醒 |
-| `NEEDS_REVIEW` | 信息不全或目标有歧义，需人工选择或补充 |
-| `DUPLICATE` | 提示可能重复，保留原事项 |
-| `STALE_SOURCE` | 消息早于已确认来源，保留较新的安排 |
-| `IGNORE` | 忽略该条输入 |
-
-`TaskPatch` 表达本次提议要改动的字段。未提及的内容沿用原值，显式清除与缺省分开处理。换柜时可局部替换取件码，保留其他要求。只改时间时保留地点绑定，改到未建档地点时清除旧 `placeId`。多个同名地点由用户选定。只有在用户确认后，提议才进入写入流程。
-
-### 模型返回示例
-
-以“大学物理课改到二教108，时间不变”为例，下面只给出关联前的语义提议。设备用主题和引用查找现有课程。模型没有选择数据库记录的权限。
-
-```json
-{
-  "items": [
-    {
-      "action": "UPDATE",
-      "subject": "大学物理课",
-      "keep": "时间不变",
-      "patch": {
-        "title": null,
-        "detail_append": null,
-        "detail_replace": null,
-        "category": null,
-        "deadline": null,
-        "place_keyword": "二教108"
-      },
-      "time_uncertain": false,
-      "reason": "只调整教室",
-      "evidence_quote": "大学物理课改到二教108，时间不变"
-    }
-  ]
-}
-```
-
-`detail_append` 表示新增要求，`detail_replace` 用于局部替换。时间明确时 `deadline` 采用 `yyyy-MM-dd HH:mm`。只有相对日期且缺少发送时间时，保留空时间并标记 `time_uncertain`，等待核对。旧消息与重复事项由设备结合历史记录判断。
-
-## 确认、版本冲突与提醒恢复
-
-以下时序以修改已有事项为例。`operationId` 用于识别重复提交，`expectedVersion` 用于识别确认期间已被其他操作修改的事项。
-
-```mermaid
-sequenceDiagram
-    actor U as 用户
-    participant V as 应用
-    participant R as Room
-    participant S as 提醒调度器
-    participant A as Android
-    U->>V: 确认地点变更
-    V->>R: 提交事项 ID、预期版本、操作 ID
-    alt 已有匹配回执
-        R-->>V: 返回已处理结果
-    else 事项不存在或版本过期
-        R-->>V: 拒绝写入
-        V-->>U: 提示核对最新状态
-    else 版本匹配
-        R->>R: 原子写入版本及同步记录
-        R-->>V: 提交成功
-        V->>S: 处理待同步记录
-        S->>R: 读取当前事项和旧请求码
-        S->>A: 按需撤销旧提醒并调度当前提醒
-        S->>R: 处理成功后移除待同步记录
-    end
-    A-->>S: 到达触发时间
-    S->>R: 复核版本、提醒时间、请求码与完成状态
-    S-->>U: 校验通过后展示当前提醒
-```
-
-- **两个提议基于同一版本。** 假设改地点和改时间都基于 v1。先确认地点得到 v2，再提交旧提议时必须重新核对 v2。成功写入 v3 后，两项修改才能同时保留。
-- **主事务失败。** 写历史、回执或待同步记录发生异常时，事项更新一并回滚。新旧版本不能共用同一条主历史记录。
-- **提交后进程退出。** 系统闹钟与数据库有各自的生命周期。恢复时按待同步记录读取最新事项，借旧请求码撤销原调度，再决定是否安排新提醒。执行出错时可再次处理。
-- **旧闹钟仍被系统触发。** 投递前复核当前事项，拒绝过期或已完成的提醒。只改教室时保留尚未到期的提醒并更新版本。开机、时间变化或精确闹钟权限恢复后重新核对有效提醒。
-
-**改期示例。** 若原课从 14:00 改为 16:00，原提醒为 13:30，默认沿用提前 30 分钟的设置，预览 15:30。已经过期的预览时间会被过滤。原本未设闹钟时，单纯改期不会自动开启提醒。
-
-[变更与提醒预览](./app/src/main/java/com/geomind/app/engine/TaskLifecycleEngine.kt) · [事务与迁移](./app/src/main/java/com/geomind/app/data/GeoMindDatabase.kt) · [提醒调度](./app/src/main/java/com/geomind/app/service/TaskReminderScheduler.kt) · [事务回归用例](./app/src/androidTest/java/com/geomind/app/TaskRevisionTransactionTest.kt)
-
-## 校园顺路规划
-
-用户选择待办，可另设一个终点。只有能关联到有效地点的事项才能参与计算。程序分别统计**不同待办地点数**和**有效待办条数**。例如三条待办绑定同一个地点 ID，地点数为 1，待办条数为 3。
-
-| 判断依据 | 小规模策略 | 超出范围时 |
+| 用途 | GitHub Actions | Artifact 名称前缀 |
 | --- | --- | --- |
-| 不同待办地点数 | 最多 4 个时可查询有向步行距离矩阵，去程和返程分别计算 | 先用本地估算排顺序，再查已选路段及起终点直达路段 |
-| 有效待办条数 | 最多 7 条时枚举排列，选评分最低的顺序 | 从当前点反复选距离最近的剩余待办，再评估到达风险 |
+| 日常测试 | [develop](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Adevelop) | `GeoMind-test-develop-` |
+| 整体验收 | [main](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Amain) | `GeoMind-acceptance-main-` |
+| 单项功能预览 | [手动运行功能分支](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml) | `GeoMind-preview-` |
 
-枚举时的评分为各段总距离（米）加时间惩罚，包含最后一站到终点的路程。到达晚于事项截止时间加 4,000 分。到达时距离关门不足 10 分钟或已经关门，增加 `5000 + 100 × (到达分钟 − 关门分钟)` 分。惩罚只用于排序，界面仍显示实际路段数据或估算值。
+1. 登录 GitHub，打开目标分支对应提交的成功构建。在运行摘要的 **Artifacts** 中下载匹配前缀的 ZIP。分支测试包对应 `push` 或手动构建，PR 检查不会生成可分发 APK。
+2. 解压后在手机上安装 APK。同一轮测试使用同一个下载链接，换包时同步给全员。
+3. 反馈问题时附下载链接、`build-info.json` 中的 `commit`、设备型号、系统版本和复现步骤。
 
-**绕行示例。** 从宿舍直接去二教要 12 分钟，经驿站的两段步行分别要 7 和 9 分钟。界面显示多走 `max(0, 7 + 9 − 12) = 4` 分钟。引擎另按每件事停留 4 分钟推算后续到达时间。用户若只看绕行数字，还需要给取件本身留时间。没有终点时，缺少直达基准，不计算这项差值。
+## 从源码运行
 
-缺失的路段以两点直线距离乘 1.25 后取整，按每分钟 75 米换算。估算距离不超过 15 米计 0 分钟，其余四舍五入且至少 1 分钟。围墙、校门开放时间和临时封路都会影响实际通行。地图以实线和虚线区分步行路网与估算段。
+使用 JDK 17 和 Android SDK Platform 35。在 Android Studio 中打开仓库根目录，按 [local.properties.example](./local.properties.example) 配置本机 SDK 路径并同步 Gradle。
 
-[排序与评分](./app/src/main/java/com/geomind/app/engine/RouteDetourEngine.kt) · [步行路网查询](./app/src/main/java/com/geomind/app/service/AmapWalkingRouteService.kt) · [真机验收方案](./docs/map-rendering-and-location.md)
+需要高德底图时，将 [secrets.properties.example](./secrets.properties.example) 复制为 `secrets.properties`，填写 `AMAP_API_KEY`。遇到高德错误码 `1008`，核对 Android SDK Key 绑定的包名 `com.geomind.app` 和 APK 签名 SHA-1。
 
-## Room 数据模型
+在仓库根目录运行以下 PowerShell 命令。macOS 和 Linux 可将 `.\gradlew.bat` 换成 `./gradlew`。
 
-当前数据库版本为 **v6**，共 **11 张表**。图中实线表示声明了外键的关系，虚线表示代码按标识关联。通知收件箱和捕获日志各自独立清理。
+```powershell
+# 构建调试包并运行本地单元测试
+.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest
 
-```mermaid
-erDiagram
-    direction TB
-    task_revisions }o--|| tasks : "版本历史"
-    legacy_task_revisions }o--|| tasks : "迁移归档"
-    share_import_sessions ||--o{ share_import_drafts : "会话草稿"
-    places |o..o{ tasks : "可选地点"
-    tasks |o..o{ task_write_receipts : "操作回执"
-    tasks |o..o{ pending_reminder_changes : "提醒待同步"
-    tasks |o..o{ reminder_traces : "提醒实例"
-    notification_inbox
-    capture_logs
-```
+# 在已连接的 ARM 真机上运行插桩测试
+.\gradlew.bat :app:connectedDebugAndroidTest
 
-| 数据表 | 关键字段与约束 | 在流程中的用途 |
-| --- | --- | --- |
-| `tasks` | `id`、`version`、`sourceTimestampMillis`、`remindAtMillis`、`placeId` | 当前有效安排与提醒依据 |
-| `task_revisions` | `taskId + version` 唯一，保存新旧快照与证据 | 核对每次确认改了什么 |
-| `legacy_task_revisions` | 保留历史记录 ID，关联原事项 | 迁移时保存同版本的其余历史 |
-| `task_write_receipts` | `operationId` 主键，记录事项及版本 | 防止重复确认写入两次 |
-| `pending_reminder_changes` | `taskId`、可空的 `oldRequestCode` | 删除事项后也能找到要撤销的旧提醒 |
-| `reminder_traces` | `instance` 索引、`stage`、`result` | 追踪单次提醒从计划到投递的状态 |
-| `places` | 名称、别名、坐标、关门时间、常用终点标记 | 绑定待办和选择终点 |
-| `notification_inbox` | `id`、来源包、通知标题、接收时间、可空的 `payload` | 恢复待核对通知和去重 |
-| `share_import_sessions` | `id`、分享文字或图片 URI、创建时间、处理状态 | 恢复中断的分享 |
-| `share_import_drafts` | `sessionId` 外键、`payload` | 保存会话内的待核对内容 |
-| `capture_logs` | 来源、脱敏摘要字段、解析层级、用户操作和时间 | 统计捕获与反馈 |
-
-**升级路径。** v1→v2 加入回执，按确认时间和记录 ID 处理重复版本，保留旧历史。v2→v3 加入提醒同步队列。v3→v4 加入通知收件箱并清理旧日志摘要。v4→v5 引入分享会话和草稿。v5→v6 增加提醒追踪及实例索引。删除事项时，两张历史表级联清理。删除分享会话时，关联草稿一同清理。
-
-[实体定义](./app/src/main/java/com/geomind/app/data/entity/Entities.kt) · [提醒追踪](./app/src/main/java/com/geomind/app/data/ReminderTrace.kt) · [查询与清理](./app/src/main/java/com/geomind/app/data/dao/GeoMindDaos.kt)
-
-## 验证与演进
-
-用[固定样本和评测口径](./docs/evaluation.md)检查动作、目标及字段，用 Room 插桩验证事务与恢复。设备相关的通知可见性、锁屏响铃、地图首帧与校园实走按[本轮验收计划](./docs/development-plan.md)记录。后台地理围栏提醒仍在评估，现有路线由用户主动选择待办和终点触发。
+# x86_64 模拟器，构建并安装兼容的调试包
+.\gradlew.bat :app:installDebug "-Pgeomind.emulatorTests=true"
+.\gradlew.bat :app:connectedDebugAndroidTest "-Pgeomind.emulatorTests=true"

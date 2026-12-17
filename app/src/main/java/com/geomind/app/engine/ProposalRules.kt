@@ -23,7 +23,11 @@ internal fun List<ParsedProposalItem>.distinctProposals(): List<ParsedProposalIt
         }
         val sameTopic = pending.indices.filter { index ->
             val other = pending[index]
-            other.campusCreateName() == name && other.noticeOrigin() == item.noticeOrigin()
+            other.campusCreateName() == name && other.noticeOrigin() == item.noticeOrigin() &&
+                MessageTime.matchesOccurrence(MessageTime.beforeChange(item.evidenceQuote),
+                    item.referenceTimestampMillis, other.patch.deadlineMillis) &&
+                MessageTime.matchesOccurrence(MessageTime.beforeChange(other.evidenceQuote),
+                    other.referenceTimestampMillis, item.patch.deadlineMillis)
         }
         val oldTime = MessageTime.beforeChange(item.evidenceQuote)?.let { MessageTime.parse(it, item.referenceTimestampMillis) }
         val candidates = sameTopic.filter { index ->
