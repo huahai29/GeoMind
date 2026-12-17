@@ -3,9 +3,9 @@ run-name: "GeoMind · ${{ github.event_name == 'pull_request' && format('PR #{0}
 
 on:
   push:
-    branches: [ "develop", "main" ]
+    branches: [ "refactor/architecture", "develop", "main" ]
   pull_request:
-    branches: [ "develop", "main" ]
+    branches: [ "refactor/architecture", "develop", "main" ]
     paths-ignore:
       - '**.md'
       - 'docs/**'

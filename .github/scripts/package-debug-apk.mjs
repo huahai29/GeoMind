@@ -23,7 +23,11 @@ const {
   APK_SIGNING_SHA1: signingSha1,
 } = process.env;
 
-const channels = new Map([['develop', 'test'], ['main', 'acceptance']]);
+const channels = new Map([
+  ['refactor/architecture', 'test'],
+  ['develop', 'test'],
+  ['main', 'acceptance'],
+]);
 const channel = channels.get(branch) ?? 'preview';
 const safeName = (value) => value.replace(/[^A-Za-z0-9._]+/g, '-').slice(0, 48).replace(/^-|-$/g, '') || 'unnamed';
 const builtAtUtc = new Date().toISOString();

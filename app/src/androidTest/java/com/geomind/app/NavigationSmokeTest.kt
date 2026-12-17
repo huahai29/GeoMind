@@ -9,7 +9,11 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.compose.ui.test.onAllNodesWithText
+import com.geomind.app.engine.ConversationMatch
+import com.geomind.app.engine.FollowedConversation
+import com.geomind.app.service.NotificationCaptureStore
 import com.geomind.app.viewmodel.AppViewModel
+import com.geomind.app.viewmodel.PrivacyViewModel
 import com.geomind.app.viewmodel.RouteViewModel
 import org.junit.Assert.assertSame
 import org.junit.Rule
@@ -17,6 +21,33 @@ import org.junit.Test
 
 class NavigationSmokeTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+
+    @Test fun whitelistUndoSurvivesLeavingPrivacy() {
+        if (ui.onAllNodesWithText("仅通知使用").fetchSemanticsNodes().isNotEmpty()) {
+            ui.onNodeWithText("仅通知使用").performClick()
+        }
+        val privacy = ui.runOnIdle { ViewModelProvider(ui.activity)[PrivacyViewModel::class.java] }
+        val original = NotificationCaptureStore.config.value
+        val entry = FollowedConversation("切页撤销测试", ConversationMatch.EXACT, "a".repeat(64))
+        fun conversations() = NotificationCaptureStore.config.value.conversationsForApp("qq")
+        try {
+            ui.runOnIdle {
+                privacy.updateWhitelistConfig { it.withAppConversations("qq", it.conversationsForApp("qq") + entry) }
+            }
+            ui.onNodeWithText("隐私感知").performClick()
+            ui.onNodeWithContentDescription("展开或收起QQ / TIM对话框列表").performScrollTo().performClick()
+            ui.onNodeWithContentDescription("移出对话框 切页撤销测试").performScrollTo().performClick()
+            ui.runOnIdle { check(entry !in conversations()) }
+            ui.onNodeWithText("清单").performClick()
+            ui.onNodeWithText("知途 · 事项清单").assertIsDisplayed()
+            ui.onNodeWithText("撤销").assertIsDisplayed().performClick()
+            ui.runOnIdle { check(entry in conversations()) }
+        } finally {
+            ui.runOnIdle {
+                privacy.updateWhitelistConfig { original }
+            }
+        }
+    }
 
     @Test fun navigationAndActivityRecreationKeepTheSameSession() {
         ui.onNodeWithText("知途 · 事项清单").assertIsDisplayed()

@@ -1,6 +1,6 @@
 # GeoMind 团队开发规划
 
-当前目标是用 `develop` 的一个固定 APK 完成地图、消息捕获和任务提醒的联合测试，再把通过测试的改动送入 `main` 验收。
+当前目标是用 `refactor/architecture` 的一个固定 APK 完成地图、消息捕获和任务提醒的联合测试，再把通过测试的改动送入 `main` 验收。
 
 ## 开发与验证进度
 
@@ -44,21 +44,23 @@
 
 ## 分支与 PR
 
+主要开发分支为 `refactor/architecture`。`develop` 冻结保留为重构前的历史基线。
+
 | 场景 | PR 来源 | PR 目标 |
 | --- | --- | --- |
-| 功能、修复、文档 | 从最新 `origin/develop` 创建 `feat/*`、`fix/*` 或 `docs/*` | `develop` |
-| 版本晋升 | 已完成一轮集成测试的 `develop` | `main` |
-| `main` 紧急修复 | 从 `main` 创建短期 `fix/*`，验收后把修复同步回 `develop` | `main` |
+| 功能、修复、文档 | 从最新 `origin/refactor/architecture` 创建 `feat/*`、`fix/*` 或 `docs/*` | `refactor/architecture` |
+| 版本晋升 | 已完成一轮集成测试的 `refactor/architecture` | `main` |
+| `main` 紧急修复 | 从 `main` 创建短期 `fix/*`，验收后把修复同步回 `refactor/architecture` | `main` |
 
 1. 开始前获取最新远程分支，从对应基准创建任务分支。变更表结构、JSON 协议或新增功能时先对齐 [DESIGN.md](../DESIGN.md)。
-2. 在 GitHub 新建 PR 时先核对 `base`。日常任务选 `develop`，然后按模板填写改动范围、验收条件、测试结果和待验证项。Issue 有则关联。
+2. 在 GitHub 新建 PR 时先核对 `base`。日常任务选 `refactor/architecture`，然后按模板填写改动范围、验收条件、测试结果和待验证项。Issue 有则关联。
 3. 请队友复核改动和测试记录。应用改动需核对 CI 结果，涉及 UI、通知、定位时附对应的模拟器或真机验证。纯文档改动记录链接和内容核对结果即可。
 4. PR 合入且相关验证完成后，确认该短期分支没有其他打开的 PR，再清理远程分支。
 
 ## 本轮测试与验收
 
-- 每轮测试从 [`develop` 构建入口](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Adevelop) 选定一个成功的 Artifact，记录完整提交号和下载链接。参与同一轮测试的队友使用同一个包，报问题时带上设备、系统版本、复现步骤和该包的提交号。
-- 从 `develop` 提交到 `main` 的验收 PR 附上本轮 APK 链接、测试结果及待处理问题。合入后核对 [`main` 构建入口](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Amain) 中的验收包与目标提交，再按验收结果打版本标签。
+- 每轮测试从 [`refactor/architecture` 构建入口](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Arefactor%2Farchitecture) 选定一个成功的 Artifact，记录完整提交号和下载链接。参与同一轮测试的队友使用同一个包，报问题时带上设备、系统版本、复现步骤和该包的提交号。
+- 从 `refactor/architecture` 提交到 `main` 的验收 PR 附上本轮 APK 链接、测试结果及待处理问题。合入后核对 [`main` 构建入口](https://github.com/huahai29/GeoMind/actions/workflows/build-apk.yml?query=branch%3Amain) 中的验收包与目标提交，再按验收结果打版本标签。
 - 涉及真实通知、聊天截图、签名或密钥的材料按 [协作规范](../CONTRIBUTING.md) 处理，PR 和 Issue 里使用脱敏信息。
 
 ### 本轮验收记录

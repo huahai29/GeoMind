@@ -147,7 +147,7 @@ export function parseGitNameStatus(output) {
 
 function resolveBaseRef(cwd, explicitBase) {
   if (explicitBase) return explicitBase;
-  for (const candidate of ["origin/develop", "origin/main", "HEAD~1"]) {
+  for (const candidate of ["origin/refactor/architecture", "origin/main", "HEAD~1"]) {
     try {
       runGit(["rev-parse", "--verify", candidate], cwd);
       return candidate;
