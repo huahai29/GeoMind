@@ -68,6 +68,7 @@ internal object NotificationCloudSettings {
     val endpoint = _endpoint.asStateFlow()
     private var initialized = false
     private var active: Connection? = null
+    private var relayRevision = 0L
 
     @Synchronized
     fun connection(context: Context): Connection? {
@@ -91,22 +92,25 @@ internal object NotificationCloudSettings {
         return active
     }
 
-    @Synchronized
     fun enableManaged(context: Context) {
+        val revision = synchronized(this) { ++relayRevision }
         val connection = managedConnection(verify = true)
         try {
-            check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .remove(ENDPOINT).remove(TOKEN).remove(PAUSED).putBoolean(MANAGED_ENABLED, true)
-                .putBoolean(IMPORT_CONSENT, false).commit()) { "无法保存云解析设置" }
+            synchronized(this) {
+                check(relayRevision == revision) { "云解析设置已变化" }
+                check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .remove(ENDPOINT).remove(TOKEN).remove(PAUSED).putBoolean(MANAGED_ENABLED, true)
+                    .putBoolean(IMPORT_CONSENT, false).commit()) { "无法保存云解析设置" }
+                importGate.invalidate()
+                _savedCustom.value = null
+                _imports.value = false
+                activate(connection)
+                initialized = true
+            }
         } catch (error: Exception) {
             connection.close()
             throw error
         }
-        importGate.invalidate()
-        _savedCustom.value = null
-        _imports.value = false
-        activate(connection)
-        initialized = true
     }
 
     @Synchronized
@@ -125,6 +129,7 @@ internal object NotificationCloudSettings {
         val encrypted = encrypt(endpoint, token)
         check(prefs.edit().remove(MANAGED_ENABLED).remove(PAUSED).putBoolean(IMPORT_CONSENT, false)
             .putString(ENDPOINT, endpoint).putString(TOKEN, encrypted).commit()) { "无法保存代理配置" }
+        relayRevision++
         importGate.invalidate()
         _savedCustom.value = endpoint
         _imports.value = false
@@ -134,6 +139,7 @@ internal object NotificationCloudSettings {
 
     @Synchronized
     fun disable(context: Context, retainCustom: Boolean = false) {
+        relayRevision++
         importGate.invalidate()
         activate(null)
         initialized = true

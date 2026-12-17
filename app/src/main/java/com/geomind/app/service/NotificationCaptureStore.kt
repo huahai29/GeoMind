@@ -65,27 +65,14 @@ data class NotificationSourceMetrics(
  */
 object NotificationCaptureStore {
     internal val guard = CaptureGuard()
-    private val rebindThrottle = RebindThrottle()
-    private val disconnected = MutableStateFlow(false)
-    val needsReconnect = disconnected.asStateFlow()
+    private val reconnect = NotificationListenerReconnect(this, ::refreshSystemAccess) { context ->
+        pruneInbox(context, granted = false, requireStillRevoked = true)
+    }
+    val needsReconnect = reconnect.needsReconnect
 
     @Synchronized
-    fun requestConnection(context: Context, manual: Boolean = false) {
-        val granted = refreshSystemAccess(context)
-        if (!granted || isListenerConnected.value) disconnected.value = false
-        val startedAt = android.os.SystemClock.elapsedRealtime()
-        if (!rebindThrottle.request(startedAt, granted, isListenerConnected.value, manual)) return
-        disconnected.value = false
-        val component = android.content.ComponentName(context, GeoMindNotificationListener::class.java)
-        runCatching { android.service.notification.NotificationListenerService.requestRebind(component) }
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            synchronized(this) {
-                if (rebindThrottle.stillWaiting(startedAt, hasSystemAccess.value, isListenerConnected.value)) {
-                    disconnected.value = true
-                }
-            }
-        }, 6_000)
-    }
+    fun requestConnection(context: Context, manual: Boolean = false) =
+        reconnect.request(context.applicationContext, manual)
 
     @Volatile
     internal var isClearing: Boolean = false
@@ -167,19 +154,18 @@ object NotificationCaptureStore {
             _verifiedCandidates.value = emptyMap()
             previews.clear()
         }
-        if (!granted) {
-            rebindThrottle.reset()
-            disconnected.value = false
-        }
+        if (!granted) reconnect.resetRetries()
         _hasSystemAccess.value = granted
         return granted
     }
 
     internal suspend fun pruneInbox(
-        context: Context, granted: Boolean, snapshot: NotificationWhitelistConfig = config.value
+        context: Context, granted: Boolean, snapshot: NotificationWhitelistConfig = config.value,
+        requireStillRevoked: Boolean = false
     ) {
         val db = GeoMindDatabase.getInstance(context)
         db.withTransaction {
+            if (requireStillRevoked && refreshSystemAccess(context)) return@withTransaction
             val inbox = db.notificationInboxDao()
             if (!granted) {
                 inbox.clear()
@@ -213,17 +199,23 @@ object NotificationCaptureStore {
         get() = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})"
 
     @Synchronized
-    fun setListenerConnected(
-        connected: Boolean,
-        titleReader: ((Set<String>) -> List<FollowedConversation>)? = null
-    ) {
-        activeTitleReader = if (connected) titleReader else null
-        if (!connected && _isListenerConnected.value) invalidateCaptures()
-        _isListenerConnected.value = connected
-        if (connected) {
-            rebindThrottle.reset()
-            disconnected.value = false
-        }
+    internal fun listenerConnected(context: Context, owner: Any, titleReader: (Set<String>) -> List<FollowedConversation>) {
+        refreshSystemAccess(context)
+        if (reconnect.attach(owner)) invalidateCaptures()
+        activeTitleReader = titleReader
+        _isListenerConnected.value = true
+    }
+
+    @Synchronized
+    internal fun ownsListenerConnection(owner: Any) = reconnect.owns(owner) && hasSystemAccess.value
+
+    @Synchronized
+    internal fun listenerDisconnected(context: Context, owner: Any) {
+        if (!reconnect.detach(owner)) return
+        activeTitleReader = null
+        _isListenerConnected.value = false
+        invalidateCaptures()
+        reconnect.retry(context.applicationContext)
     }
 
     private val _verifiedCandidates = MutableStateFlow<Map<String, List<FollowedConversation>>>(emptyMap())

@@ -2,7 +2,6 @@ package com.geomind.app.service
 
 import android.app.Notification
 import android.app.PendingIntent
-import android.content.ComponentName
 import android.os.UserManager
 import com.geomind.app.engine.ConversationMatch
 import com.geomind.app.engine.FollowedConversation
@@ -25,8 +24,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.Job
 import com.geomind.app.engine.NotificationReplayFilter
 import com.geomind.app.engine.ParsedProposalItem
 
@@ -45,7 +42,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
     private val replayFilter = NotificationReplayFilter()
     private val offlineRouter = HybridTaskParseRouter()
     private val captureQueue = Channel<QueuedCapture>(capacity = 32)
-    private var rebind: Job? = null
+    private val connectionOwner = Any()
 
     private data class QueuedCapture(
         val input: FourFieldNotificationInput,
@@ -71,38 +68,18 @@ class GeoMindNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        rebind?.cancel()
         NotificationCaptureStore.ensureLoaded(applicationContext)
-        NotificationCaptureStore.refreshSystemAccess(applicationContext)
-        NotificationCaptureStore.setListenerConnected(true, ::readActiveConversationCandidates)
+        NotificationCaptureStore.listenerConnected(applicationContext, connectionOwner, ::readActiveConversationCandidates)
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
-        NotificationCaptureStore.setListenerConnected(false)
-        rebind?.cancel()
-        val granted = NotificationCaptureStore.refreshSystemAccess(applicationContext)
-        rebind = serviceScope.launch {
-            if (!granted) {
-                NotificationCaptureStore.pruneInbox(applicationContext, false)
-                return@launch
-            }
-            for (wait in listOf(1_000L, 4_000L, 12_000L)) {
-                delay(wait)
-                if (NotificationCaptureStore.isListenerConnected.value) return@launch
-                if (!NotificationCaptureStore.refreshSystemAccess(applicationContext)) {
-                    NotificationCaptureStore.pruneInbox(applicationContext, false)
-                    return@launch
-                }
-                runCatching { requestRebind(ComponentName(applicationContext, GeoMindNotificationListener::class.java)) }
-                    .onFailure { Log.w("GeoMindNotification", "Rebind failed: ${it.javaClass.simpleName}") }
-            }
-        }
+        NotificationCaptureStore.listenerDisconnected(applicationContext, connectionOwner)
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        NotificationCaptureStore.setListenerConnected(false)
+        NotificationCaptureStore.listenerDisconnected(applicationContext, connectionOwner)
         serviceScope.cancel()
         captureQueue.cancel()
     }
@@ -110,7 +87,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?, rankings: RankingMap?) {
         val pkg = sbn?.packageName ?: return
         NotificationCaptureStore.ensureLoaded(applicationContext)
-        if (!NotificationCaptureStore.isListenerConnected.value || !NotificationCaptureStore.hasSystemAccess.value) return
+        if (!NotificationCaptureStore.ownsListenerConnection(connectionOwner)) return
         val store = NotificationCaptureStore
         val notification = sbn.notification ?: return
         val startNs = System.nanoTime()
@@ -118,7 +95,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
         val inputs = try {
             synchronized(store) {
                 val config = store.config.value
-                if (store.isClearing || !store.isListenerConnected.value || !store.hasSystemAccess.value ||
+                if (store.isClearing || !store.ownsListenerConnection(connectionOwner) ||
                     generation != store.generation || !config.isPackageAllowed(pkg)) return
                 // The OS may have revoked access before our disconnection callback is delivered.
                 if (!store.refreshSystemAccess(applicationContext)) return
