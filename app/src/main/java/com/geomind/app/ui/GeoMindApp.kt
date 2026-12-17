@@ -38,6 +38,7 @@ internal fun GeoMindApp(
     val toastMsg by appVm.toastMessage.collectAsState()
     val amapStatus by routeVm.amapStatus.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val undoScope = rememberCoroutineScope()
     val showAddDialogState = taskVm.addDialogOpen
     val openPasteTabState = rememberSaveable { mutableStateOf(false) }
     val editingTaskIdState = rememberSaveable { mutableStateOf<Long?>(null) }
@@ -148,7 +149,6 @@ internal fun GeoMindApp(
             val whitelistConfig by privacyVm.whitelistConfig.collectAsState()
             val notificationMetrics by privacyVm.notificationMetrics.collectAsState()
             val notificationRelay by privacyVm.notificationRelay.collectAsState()
-            val coroutineScope = rememberCoroutineScope()
             PrivacyCenterScreen(
                 lockEnabled = lockEnabled,
                 onChangeLock = onChangeLock,
@@ -165,7 +165,7 @@ internal fun GeoMindApp(
                 onClearTraces = privacyVm::clearReminderTraces,
                 onRemoved = { appId, entry ->
                     val removedAt = NotificationCaptureStore.generation
-                    coroutineScope.launch {
+                    undoScope.launch {
                         snackbarHostState.currentSnackbarData?.dismiss()
                         val undo = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
                             snackbarHostState.showSnackbar("已移出「" + entry.name + "」", "撤销",
