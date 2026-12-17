@@ -30,7 +30,7 @@ internal class TaskViewModel @javax.inject.Inject constructor(
     private val taskWrites = session.taskWrites
     private val _toastMessage = session._toastMessage
     private val _selectedTaskIds = session._selectedTaskIds
-    private val _selectedDestinationId = session._selectedDestinationId
+    private val _routeDestination = session._routeDestination
     val pendingReminderIds = repository.observePendingTaskIds().map { it.toSet() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
     val recentRevisions: StateFlow<List<TaskRevisionEntity>> = repository.observeRecentRevisions()
@@ -55,7 +55,7 @@ internal class TaskViewModel @javax.inject.Inject constructor(
                 }
                 val (taskIds, destinationId) = selection
                 _selectedTaskIds.value = taskIds
-                _selectedDestinationId.value = destinationId
+                _routeDestination.value = RouteDestination(destinationId)
                 _toastMessage.value = "已加载厦大翔安校区演示数据"
                 session.refreshRequests.trySend(Unit)
             }

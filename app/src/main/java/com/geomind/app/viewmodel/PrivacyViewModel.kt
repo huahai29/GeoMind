@@ -29,7 +29,7 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(
     private val ocrImports = session.ocrImports
     private val _toastMessage = session._toastMessage
     private val _selectedTaskIds = session._selectedTaskIds
-    private val _selectedDestinationId = session._selectedDestinationId
+    private val _routeDestination = session._routeDestination
     private val _pendingProposals = session._pendingProposals
     val captureLogs: StateFlow<List<CaptureLogEntity>> = repository.observeLogs()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -126,7 +126,7 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(
                     repository.clearData { NotificationCaptureStore.clearLocalSettings(getApplication()) }
                     _pendingProposals.value = emptyList()
                     _selectedTaskIds.value = emptySet()
-                    _selectedDestinationId.value = null
+                    _routeDestination.value = null
                     session.reconcileTaskReminders()
                     clearReminderTraces()
                     withContext(Dispatchers.IO) { NotificationCloudSettings.disable(getApplication()) }

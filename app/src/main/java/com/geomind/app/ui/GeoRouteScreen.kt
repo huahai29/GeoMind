@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -33,7 +34,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,6 +67,8 @@ internal fun GeoRouteScreen(
     places: List<PlaceEntity>,
     selectedTaskIds: Set<Long>,
     selectedDestId: Long?,
+    destinationTaskId: Long?,
+    onSelectDestinationTask: (Long) -> Unit,
     routePlan: RoutePlanResult,
     currentLocation: GeoPoint,
     routeMapHost: RouteMapHost?,
@@ -83,6 +90,36 @@ internal fun GeoRouteScreen(
     onSimulateArrive: (PlaceEntity) -> Unit,
     onLoadCampusDemo: () -> Unit
 ) {
+    var choosingTask by rememberSaveable { mutableStateOf(false) }
+    val primary = boundTasks.find { it.id == destinationTaskId }
+    val placeNames = places.associate { it.id to it.name }
+    if (choosingTask) {
+        AlertDialog(
+            onDismissRequest = { choosingTask = false },
+            title = { Text("选择终点待办") },
+            text = {
+                val options = boundTasks.filter { it.placeId in placeNames }.sortedBy { it.deadlineMillis ?: Long.MAX_VALUE }
+                if (options.isEmpty()) {
+                    Text("暂无已绑定地点的待办。请先为待办绑定地图地点。")
+                } else {
+                    LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(options, key = { it.id }) { task ->
+                            OutlinedButton(
+                                onClick = { choosingTask = false; onSelectDestinationTask(task.id) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(task.title, fontWeight = FontWeight.SemiBold)
+                                    Text(placeNames[task.placeId].orEmpty(), fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosingTask = false }) { Text("取消") } }
+        )
+    }
     val isRoadNet = routePlan.distanceSource == RouteDistanceSource.AMAP_WALK_ROADNET
     val hasRoadLeg = routePlan.routeLegs.any { it.isRoadNetwork && it.distanceMeters > 0 }
     LazyColumn(
@@ -138,7 +175,9 @@ internal fun GeoRouteScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text(
-                            text = if (isRoadNet) {
+                            text = if (routePlan.totalDistanceMeters == 0 && routePlan.destination != null) {
+                                "已在终点附近"
+                            } else if (isRoadNet) {
                                 "总步行：${routePlan.totalDistanceMeters}m / 约 ${routePlan.totalWalkMinutes} 分钟"
                             } else {
                                 "总步行估算：${routePlan.totalDistanceMeters}m / 约 ${routePlan.totalWalkMinutes} 分钟"
@@ -151,7 +190,8 @@ internal fun GeoRouteScreen(
                         val destName = routePlan.destination?.name ?: "下一站"
                         val prefix = if (isRoadNet) "多绕行约" else "估算多绕行约"
                         Text(
-                            text = "相对直接去「$destName」$prefix $detour 分钟 · ${if (routePlan.isAllFeasible) "时间充裕 ✓" else "预计迟到或已闭馆 ⚠"}",
+                            text = (if (detour == 0) "无需绕行" else "相对直接去「$destName」$prefix $detour 分钟") +
+                                if (routePlan.isAllFeasible) " · 时间充裕 ✓" else " · 预计迟到或已闭馆 ⚠",
                             color = if (routePlan.isAllFeasible) Color(0xFF34D399) else Color(0xFFFBBF24),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
@@ -229,7 +269,9 @@ internal fun GeoRouteScreen(
         // 2. 选择“我的下一站”终点
         item {
             Text("① 选择本次终点「我的下一站」（用于算绕行代价）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = { choosingTask = true }) {
+                Text(if (primary == null) "从待办选择终点" else "终点待办：${primary.title} · ${placeNames[primary.placeId].orEmpty()}")
+            }
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -242,7 +284,7 @@ internal fun GeoRouteScreen(
                 OutlinedButton(onClick = onAddDestination) { Text("＋ 新建地点") }
                 places.filter { it.isCommonDestination || it.name.contains("宿舍") || it.name.contains("教") }.forEach { place ->
                     FilterChip(
-                        selected = selectedDestId == place.id,
+                        selected = primary == null && selectedDestId == place.id,
                         onClick = { onSelectDestination(place.id) },
                         label = { Text(place.name) }
                     )
@@ -261,7 +303,7 @@ internal fun GeoRouteScreen(
             Text("② 勾选本次出门想顺手办的待办（已选 ${selectedTaskIds.size} 项）", fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }
 
-        items(boundTasks, key = { it.id }) { task ->
+        items(boundTasks.filterNot { it.id == destinationTaskId }, key = { it.id }) { task ->
             val checked = task.id in selectedTaskIds
             Card(
                 colors = CardDefaults.cardColors(containerColor = if (checked) BrandBlueSoft.copy(alpha = 0.45f) else Color.White),
@@ -318,7 +360,7 @@ internal fun GeoRouteScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("${stop.place.name} · ${stop.task.title}", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             Text(
-                                text = "步行 ${stop.legDistanceMeters} 米（约 ${stop.legWalkMinutes} 分钟）" +
+                                text = (if (stop.legDistanceMeters == 0) "同一地点" else "步行 ${stop.legDistanceMeters} 米（约 ${stop.legWalkMinutes} 分钟）") +
                                     (stop.place.closeHour?.let { " · ${it}:00 关门" } ?: ""),
                                 fontSize = 12.sp,
                                 color = Color(0xFF64748B)
@@ -345,7 +387,8 @@ internal fun GeoRouteScreen(
                             Icon(Icons.Rounded.LocationOn, contentDescription = null, tint = BrandGreen)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "终点：${dest.name}（最后一段步行 ${routePlan.finalLegMeters}m / 约 ${routePlan.finalLegMinutes} 分钟）",
+                                text = "终点：${dest.name}" + if (routePlan.finalLegMeters == 0) "（与上一站同地）"
+                                else "（最后一段步行 ${routePlan.finalLegMeters}m / 约 ${routePlan.finalLegMinutes} 分钟）",
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color(0xFF065F46),
                                 fontSize = 13.sp

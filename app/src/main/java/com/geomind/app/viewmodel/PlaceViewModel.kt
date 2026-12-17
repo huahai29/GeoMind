@@ -17,7 +17,7 @@ internal class PlaceViewModel @javax.inject.Inject constructor(
     private val taskWrites = session.taskWrites
     private val _toastMessage = session._toastMessage
     private val _selectedTaskIds = session._selectedTaskIds
-    private val _selectedDestinationId = session._selectedDestinationId
+    private val _routeDestination = session._routeDestination
     /**
      * Phase 3A：在高德底图选点建档，并立即绑定待办（解决「新地点待选点」并触发路线重算）
      */
@@ -54,12 +54,14 @@ internal class PlaceViewModel @javax.inject.Inject constructor(
                         return@withLock
                     }
                     if (selectAsDestination && saved != null) {
-                        _selectedDestinationId.value = saved.first
+                        _routeDestination.value = RouteDestination(saved.first)
                     }
                     onSaved()
                     saved?.second?.let {
                         session.syncTaskReminder(it)
-                        _selectedTaskIds.value = _selectedTaskIds.value + it.updatedTask.id
+                        if (_routeDestination.value?.taskId != it.updatedTask.id) {
+                            _selectedTaskIds.value += it.updatedTask.id
+                        }
                     }
                     _toastMessage.value = "已保存校园地点：$trimmed"
                     session.refreshRequests.trySend(Unit)
@@ -79,7 +81,7 @@ internal class PlaceViewModel @javax.inject.Inject constructor(
             taskWrites.withLock {
                 try {
                     val unboundIds = repository.deletePlace(place)
-                    if (_selectedDestinationId.value == place.id) _selectedDestinationId.value = null
+                    if (_routeDestination.value?.placeId == place.id) _routeDestination.value = null
                     _selectedTaskIds.value -= unboundIds
                     session.refreshRequests.trySend(Unit)
                     _toastMessage.value = "已删除「${place.name}」"

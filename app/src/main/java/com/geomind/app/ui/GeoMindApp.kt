@@ -118,7 +118,7 @@ internal fun GeoMindApp(
         },
         route = {
             val selectedTaskIds by routeVm.selectedTaskIds.collectAsState()
-            val selectedDestId by routeVm.selectedDestinationId.collectAsState()
+            val destination by routeVm.routeDestination.collectAsState()
             val routePlan by routeVm.routePlan.collectAsState()
             val isRefreshingRoute by routeVm.isRefreshingRoute.collectAsState()
             val routeNotice by routeVm.routeNotice.collectAsState()
@@ -129,7 +129,9 @@ internal fun GeoMindApp(
                 unboundPlaceTasks = tasks.filter { !it.isCompleted && it.placeId == null && !it.placeKeyword.isNullOrBlank() },
                 places = places,
                 selectedTaskIds = selectedTaskIds,
-                selectedDestId = selectedDestId,
+                selectedDestId = destination?.placeId,
+                destinationTaskId = destination?.taskId,
+                onSelectDestinationTask = routeVm::selectDestinationTask,
                 routePlan = routePlan,
                 currentLocation = currentLocation,
                 routeMapHost = routeMapHost,
