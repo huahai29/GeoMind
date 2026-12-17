@@ -16,8 +16,10 @@
 
 ## 提交前确认
 
-- [ ] 目标分支正确，改动范围与本次任务一致。
+- [ ] 目标分支正确，本次 PR 围绕单一目标，便于独立审查和回滚。
+- [ ] 未越层调用（UI 通过 ViewModel 发起业务操作，写事务由 Repository / UseCase 落库，未在 `ui/` 或 `viewmodel/` 直接引用 DAO 或 `GeoMindDatabase`）。
+- [ ] 未新增或继续扩大超过 500 行的 Kotlin 文件，页面私有状态留在 Feature ViewModel。
 - [ ] 已填写验收条件和实际验证结果，截图与日志已脱敏。
 - [ ] 如果这是版本晋升 PR，已附本轮 `develop` 测试 APK、结果和遗留问题。
 
-[查看团队开发规划](https://github.com/huahai29/GeoMind/blob/main/docs/development-plan.md)
+[查看团队开发规划](https://github.com/huahai29/GeoMind/blob/main/docs/development-plan.md) · [查看架构红线 AGENTS.md](https://github.com/huahai29/GeoMind/blob/main/AGENTS.md)
