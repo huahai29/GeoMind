@@ -50,7 +50,7 @@ internal object CampusNotice {
     private val markedTime = Regex("""(?:^|[\s，,：:])$timeLabel\s*([^\r\n，,；;。]+)""")
     private val markedPlace = Regex("""(?:^|[\s，,：:])$placeLabel\s*([^\r\n，,；;。！？]+)""")
     private val venue = Regex("""[\p{IsHan}A-Za-z0-9]{0,24}(?:中心|会堂|礼堂|报告厅|会议室|体育馆|操场|图书馆|教学楼|实验楼|教室|号楼|楼(?=\s*[A-Za-z]?\d{2,6})|[一二三四五六]教|打印店|驿站|丰巢柜)\s*(?:[A-Za-z]?\d{1,6}(?:室|号)?|[一二三四五六七八九十]层)?|[A-Za-z]\d{2,6}(?:室|号)?""")
-    private val destination = Regex("""(?:在|前往|移至|改至|换到|调到|改到|调至|于|到)\s*([^在到，,。；;\n\r！？]{2,40}?)(?=举行|召开|进行|开始|集合|签到|报到|参加|上课|开会|提交|[，,。；;\n\r！？]|$)""")
+    private val destination = Regex("""(?:在|前往|移至|改至|换到|调到|改到|调至|于|到)\s*([^在到，,。；;\n\r！？]{2,40}?)(?=举行|召开|进行|开始|集合|签到|报到|参加|上课|(?<=[0-9室])上(?=.{1,16}课)|(?<=[厅馆室楼])开(?=.{1,18}会)|开会|提交|[，,。；;\n\r！？]|$)""")
     private val alternative = Regex("""或|任选|待定|待通知|二选一|[/／、]|[馆厅楼室场](?:和|及|与)""")
     private val nonVenue = Regex("""原定|原在|取消|不再|不在|不是|可能|拟定|待定|请勿|不要|无需|群里|群内|线上|腾讯会议""")
     private val entryPrefix = Regex("""^(?:(?:[（(]?\d{1,2}[.、）)]|[一二三四五六七八九十]+、)\s*|[-•]\s*)?""")
@@ -165,7 +165,7 @@ internal object CampusNotice {
         if (nonVenue.containsMatchIn(text) || alternative.containsMatchIn(text)) return Place(uncertain = true)
         val normalized = ClassroomNumber.inSentence(text)
         val mentions = venue.findAll(normalized).map { match ->
-            val value = match.value
+            val value = match.value.substringAfterLast("在")
             if (ClassroomNumber.hasRoom(value) &&
                 (match.range.first == 0 || normalized[match.range.first - 1].isWhitespace())) {
                 return@map TaskUpdateEngine.matchKnownPlace(value, known)?.name ?: value
@@ -230,6 +230,8 @@ internal object CampusNotice {
     fun specificName(title: String): String? = name(title).takeIf { it.length >= 2 && it !in generic }
 
     fun inferTitle(clause: String, subject: String): String {
+        Regex("""(?:开|参加|举行|进行|召开)([\p{IsHan}]{2,16}(?:宣讲会|答辩))""").find(clause)
+            ?.let { return it.groupValues[1] }
         val clean = subject.trim().trim('《', '》', '「', '」')
         if (clean.length in 2..32 && (classSubject.containsMatchIn(clean) || studySubject.containsMatchIn(clean) ||
                 eventWords.matches(clean))) return clean

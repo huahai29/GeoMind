@@ -424,6 +424,39 @@ class DeepSeekL2ContractTest {
     }
 
     @Test
+    fun mixedUpdateAndCreateUseSeparateEvidenceAndOneTrustedClock() = runBlocking {
+        val router = HybridTaskParseRouter(l2Parser = DeepSeekL2Parser(
+            DeepSeekConfig("test", endpointUrl = server.url("/").toString())
+        ))
+        val date = java.time.LocalDate.of(2030, 1, 2)
+        val zone = java.time.ZoneId.systemDefault()
+        val sent = date.atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
+        val quote = "大物实验课改到实验楼B301，记得带纸质预习报告和学生证"
+        val next = "顺便通知下周一下午4点在图书馆报告厅开创新创业宣讲会"
+        val item = JSONObject().put("action", "UPDATE").put("subject", "大物实验课")
+            .put("evidence_quote", quote).put("patch", JSONObject()
+                .put("deadline", "2030-01-07 16:00").put("place_keyword", "实验楼B301")
+                .put("detail_append", "必带纸质预习报告和学生证"))
+        val content = JSONObject().put("items", JSONArray().put(item)).toString()
+        server.enqueue(MockResponse().setBody(JSONObject().put("choices", JSONArray().put(
+            JSONObject().put("message", JSONObject().put("content", content)))).toString()))
+        val items = router.parse(quote + "；" + next, "QQ", sent, emptyList(), emptyList()).proposals
+        assertEquals(2, items.size)
+        val change = items.first()
+        assertEquals(DeepSeekL2Parser.ROUTE_LAYER_L2, change.routeLayer)
+        assertEquals(ProposalAction.UPDATE, change.pendingAction)
+        assertEquals("实验楼B301", change.patch.placeKeyword)
+        assertEquals("必带/要求：纸质预习报告和学生证", change.patch.detailAppend)
+        assertNull(change.patch.deadlineMillis)
+        assertEquals(ProposalAction.CREATE, items.last().action)
+        assertEquals("图书馆报告厅", items.last().patch.placeKeyword)
+        assertEquals(date.plusDays(5).atTime(16, 0).atZone(zone).toInstant().toEpochMilli(),
+            items.last().patch.deadlineMillis)
+        assertTrue(items.all { it.referenceTimestampMillis == sent })
+        assertFalse(server.takeRequest().body.readUtf8().contains("图书馆报告厅"))
+    }
+
+    @Test
     fun slowCloudReplyFallsBackWithinCallDeadline() = runBlocking {
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
         val router = HybridTaskParseRouter(l2Parser = DeepSeekL2Parser(

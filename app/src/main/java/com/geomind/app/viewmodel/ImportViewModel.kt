@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -92,15 +93,18 @@ internal class ImportViewModel @javax.inject.Inject constructor(
                             }
                         }
                     val byId = persisted.associateBy { it.operationId }
-                    val retained = previous.filter { it.sourceType != SourceType.NOTIFICATION || it.operationId in byId }
-                    val queue = retained + persisted.filter { it.operationId !in existing }
-                    // 前一条确认后 Room 会重新发射待核对列表。此时再匹配，兼容两条通知连续到达。
-                    val next = queue.firstOrNull { it.sourceType == SourceType.NOTIFICATION }
-                    _pendingProposals.value = if (next?.routeLayer == ConversationCompletion.LAYER &&
+                    val fresh = persisted.filter { it.operationId !in existing }
+                    val next = previous.firstOrNull { it.sourceType == SourceType.NOTIFICATION && it.operationId in byId }
+                        ?: fresh.firstOrNull()
+                    val resolved = if (next?.routeLayer == ConversationCompletion.LAYER &&
                         next.pendingAction != null && next.targetTask == null) {
-                        val resolved = store.resolveFragment(next, repository.activeTasks())
-                        queue.map { if (it === next) resolved else it }
-                    } else queue
+                        store.resolveFragment(next, repository.activeTasks())
+                    } else null
+                    // 查询期间用户可能刚修改了正在核对的时间或地点。仅替换仍未变化的原通知。
+                    _pendingProposals.update { current ->
+                        val retained = current.filter { it.sourceType != SourceType.NOTIFICATION || it.operationId in byId }
+                        (retained + fresh).map { if (it === next && resolved != null) resolved else it }
+                    }
                 }
             }
         }
@@ -135,7 +139,7 @@ internal class ImportViewModel @javax.inject.Inject constructor(
                             null
                         }
                     }
-                    _pendingProposals.value = previous.filter { it.importSessionId == null || it.operationId in ids } + fresh
+                    _pendingProposals.value = _pendingProposals.value.filter { it.importSessionId == null || it.operationId in ids } + fresh
                 }
             }
         }
@@ -231,7 +235,14 @@ internal class ImportViewModel @javax.inject.Inject constructor(
         currentCoroutineContext().ensureActive()
         if (!importGate.isCurrent(ticket)) return@withLock
         val config = NotificationCaptureStore.config.value
-        _pendingProposals.value = (_pendingProposals.value + proposals.filter(config::allowsProposal)).distinctProposals()
+        val queue = _pendingProposals.value
+        val incoming = proposals.filter(config::allowsProposal).distinctProposals()
+        // 同批次已独立拆分。不能在下一次导入时再次合并或替换用户正在核对的队首。
+        _pendingProposals.value = queue + incoming.filterNot { item ->
+            queue.any { it.operationId == item.operationId || (it.evidenceQuote == item.evidenceQuote &&
+                it.sourceType == item.sourceType && it.sourceTimestampMillis == item.sourceTimestampMillis &&
+                it.patch == item.patch && it.action == item.action && it.targetTask?.id == item.targetTask?.id) }
+        }
     }
 
     fun rescheduleAllRemindersNow() {

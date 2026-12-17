@@ -12,6 +12,11 @@ import com.geomind.app.engine.ProposalAction
 import com.geomind.app.engine.canChooseDeadline
 import com.geomind.app.engine.canCreateDelivery
 import com.geomind.app.engine.withReviewedDeadline
+import com.geomind.app.engine.canStartNew
+import com.geomind.app.engine.startNew
+import com.geomind.app.engine.importCompletion
+import com.geomind.app.data.entity.SourceType
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,18 +40,43 @@ internal class ProposalViewModel @javax.inject.Inject constructor(
     fun selectCandidate(item: ParsedProposalItem, task: TaskEntity) {
         if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== item) return
         val selected = localParser.selectCandidate(item, task, places.value)
-        _pendingProposals.value = listOf(selected) + _pendingProposals.value.drop(1)
+        _pendingProposals.update { it.advanceReview(item, selected) }
     }
 
     fun selectProposalDeadline(item: ParsedProposalItem, deadline: Long) {
-        if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== item || !item.canChooseDeadline) return
-        _pendingProposals.value = listOf(item.withReviewedDeadline(deadline)) + _pendingProposals.value.drop(1)
+        if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== item) return
+        if (!item.canChooseDeadline && item.action != ProposalAction.CREATE) return
+        _pendingProposals.update { it.advanceReview(item, item.withReviewedDeadline(deadline)) }
     }
 
     fun createDeliveryFromProposal(item: ParsedProposalItem) {
         if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== item || !item.canCreateDelivery) return
         val creation = item.copy(action = ProposalAction.CREATE, candidates = emptyList(), changeSummary = null)
-        _pendingProposals.value = listOf(creation) + _pendingProposals.value.drop(1)
+        _pendingProposals.update { it.advanceReview(item, creation) }
+    }
+
+    fun startNewTask(item: ParsedProposalItem, title: String) {
+        if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== item || !item.canStartNew || title.isBlank()) return
+        _pendingProposals.update { it.advanceReview(item, item.startNew(title)) }
+    }
+
+    fun correctOcr(item: ParsedProposalItem, text: String?, place: String?): Boolean {
+        if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== item ||
+            item.sourceType != SourceType.SHARE_OCR) return false
+        val corrected = when {
+            text != null -> {
+                val active = session.tasks.value.filterNot { it.isCompleted }
+                importCompletion(text, item.sourceApp, item.sourceTimestampMillis, item.referenceTimestampMillis, active)
+                    ?: localParser.parse(text, item.sourceApp, item.sourceTimestampMillis, active, places.value,
+                        item.referenceTimestampMillis).singleOrNull() ?: return false
+            }
+            !place.isNullOrBlank() && item.action in setOf(ProposalAction.UPDATE, ProposalAction.CREATE, ProposalAction.NEEDS_REVIEW) ->
+                item.copy(changeSummary = null, patch = item.patch.copy(placeKeyword = place.trim(), placeId = null,
+                    clear = item.patch.clear - PatchField.PLACE - PatchField.PLACE_ID))
+            else -> return false
+        }
+        _pendingProposals.update { it.advanceReview(item, corrected) }
+        return true
     }
 
     fun confirmProposal(
@@ -92,9 +122,7 @@ internal class ProposalViewModel @javax.inject.Inject constructor(
             return null
         }
         // 先消费已提交的提议，避免调度出错后重试时重复写入。
-        _pendingProposals.value = _pendingProposals.value.flatMap {
-            if (it === proposal) listOfNotNull(replacement) else listOf(it)
-        }
+        _pendingProposals.update { it.advanceReview(proposal, replacement) }
         _toastMessage.value = message
         update?.let { session.syncTaskReminder(it) }
         if (newTask?.remindAtMillis != null) session.reconcileTaskReminders()
@@ -106,7 +134,7 @@ internal class ProposalViewModel @javax.inject.Inject constructor(
             taskWrites.withLock {
                 if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== proposal) return@withLock
                 confirm.dismiss(proposal)
-                _pendingProposals.value = _pendingProposals.value.filterNot { it === proposal }
+                _pendingProposals.update { it.advanceReview(proposal) }
             }
         }
     }

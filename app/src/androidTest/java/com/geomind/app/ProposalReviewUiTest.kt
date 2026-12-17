@@ -24,6 +24,41 @@ import org.junit.Test
 class ProposalReviewUiTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    @Test fun confirmInferredTimeThenShowNextItemFromSameScreenshot() {
+        if (ui.onAllNodesWithText("仅通知使用").fetchSemanticsNodes().isNotEmpty()) {
+            ui.onNodeWithText("仅通知使用").performClick()
+        }
+        val session = ui.runOnIdle { ViewModelProvider(ui.activity)[AppViewModel::class.java].session }
+        val tasks = TaskRepository(GeoMindDatabase.getInstance(session.application))
+        val whenDue = System.currentTimeMillis() + 86400000L
+        val first = ParsedProposalItem(
+            action = ProposalAction.NEEDS_REVIEW, timeUncertain = true,
+            patch = TaskPatch(title = "体测补测", deadlineMillis = whenDue), evidenceQuote = "体测补测",
+            sourceApp = "截屏", sourceTimestampMillis = null
+        )
+        val next = ParsedProposalItem(
+            action = ProposalAction.CREATE, patch = TaskPatch(title = "取菜鸟快递"),
+            evidenceQuote = "取菜鸟快递", sourceApp = "截屏", sourceTimestampMillis = null
+        )
+        try {
+            ui.runOnIdle { session._pendingProposals.value = listOf(first, next) }
+            ui.onNodeWithText("按此时间继续").performClick()
+            ui.onNodeWithText("修改时间").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("确认写入清单").performClick()
+            ui.waitUntil(10000) { session._pendingProposals.value == listOf(next) }
+            ui.onNodeWithText("标题：取菜鸟快递").assertIsDisplayed()
+            ui.onNodeWithText("忽略此条").performClick()
+            ui.waitUntil(5000) { session._pendingProposals.value.isEmpty() }
+            val saved = runBlocking { tasks.activeTasks() }.single { it.deadlineMillis == whenDue }
+            assertEquals("体测补测", saved.title)
+            assertNull(saved.remindAtMillis)
+        } finally {
+            runBlocking {
+                tasks.activeTasks().find { it.deadlineMillis == whenDue && it.title == "体测补测" }?.let { tasks.delete(it) }
+            }
+        }
+    }
+
     @Test fun selectTargetKeepRoomAndAcceptOnlyTheNote() {
         if (ui.onAllNodesWithText("仅通知使用").fetchSemanticsNodes().isNotEmpty()) {
             ui.onNodeWithText("仅通知使用").performClick()

@@ -70,10 +70,10 @@ internal val ParsedProposalItem.canCreateDelivery: Boolean
     get() = action == ProposalAction.NEEDS_REVIEW && patch.category == TaskCategory.DELIVERY && patch.title != null
 
 internal fun ParsedProposalItem.withReviewedDeadline(deadline: Long): ParsedProposalItem {
-    require(canChooseDeadline)
+    require(canChooseDeadline || action == ProposalAction.CREATE)
     return copy(
         action = if (targetTask == null) ProposalAction.CREATE else ProposalAction.UPDATE,
-        patch = patch.copy(deadlineMillis = deadline),
+        patch = patch.copy(deadlineMillis = deadline, clear = patch.clear - PatchField.DEADLINE),
         candidates = emptyList(),
         timeUncertain = false,
         changeSummary = "已核对日期和时间"

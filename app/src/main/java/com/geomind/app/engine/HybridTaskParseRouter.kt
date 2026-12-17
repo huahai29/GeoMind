@@ -73,7 +73,8 @@ class HybridTaskParseRouter(
                     val local = pending.getOrNull(index)
                     if (local != null && ChangeIntent.decision(local) != RouteDecision.NEED_CLOUD) continue
                     if (ChangeIntent.question(cloudBody) && cloud.action == ProposalAction.CANCEL) continue
-                    val linked = ChangeIntent.protectUnknownChange(linkCloud(cloud, source, local, activeTasks))
+                    val scoped = cloud.copy(referenceTimestampMillis = referenceTimestampMillis)
+                    val linked = ChangeIntent.protectUnknownChange(linkCloud(scoped, source, local, activeTasks))
                     if (index < 0) pending.add(linked) else pending[index] = linked
                 }
                 val combined = pending.distinctProposals()
@@ -125,16 +126,17 @@ class HybridTaskParseRouter(
         val patch = if (cancel) TaskPatch() else cloud.patch.copy(
             title = null, category = null,
             detailReplace = cloud.patch.detailReplace?.takeIf { PickupCodes.read(it) != null && PickupCodes.read(it) == PickupCodes.read(source) },
-            deadlineMillis = if ("时间不变" in source) null else old?.deadlineMillis ?: cloud.patch.deadlineMillis,
+            // 模型可能把原场次时间或下一句的时间当成本句的新安排。
+            deadlineMillis = if ("时间不变" in source || local?.isPlaceOnlyChange() == true) null
+                else old?.deadlineMillis ?: cloud.patch.deadlineMillis,
             placeKeyword = if ("地点不变" in source) null else old?.placeKeyword ?: cloud.patch.placeKeyword,
-            detailAppend = listOfNotNull(old?.detailAppend, cloud.patch.detailAppend).distinct()
-                .joinToString(" · ").ifBlank { null })
+            detailAppend = mergedRequirements(old?.detailAppend, cloud.patch.detailAppend))
         val matches = active.filter { !it.isCompleted && cloud.subject != null &&
             MessageTime.matchesOccurrence(original, reference, it.deadlineMillis) &&
             ChangeIntent.topic(it.title) == ChangeIntent.topic(cloud.subject) }
         val choices = matches.ifEmpty { local?.candidates.orEmpty() }
         val item = cloud.copy(action = ProposalAction.NEEDS_REVIEW, patch = patch, candidates = choices,
-            evidenceQuote = source, referenceTimestampMillis = reference,
+            evidenceQuote = source, referenceTimestampMillis = reference, subject = cloud.subject ?: local?.subject,
             timeUncertain = !cancel && (cloud.timeUncertain || local?.timeUncertain == true),
             pendingAction = if (cancel) ProposalAction.CANCEL else ProposalAction.UPDATE,
             changeSummary = if (cloud.timeUncertain && !cancel) MessageTime.reviewHint(patch.deadlineMillis)

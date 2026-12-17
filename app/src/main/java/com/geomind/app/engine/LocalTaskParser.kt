@@ -142,12 +142,14 @@ class LocalTaskParser(
                 item.patch.copy(deadlineMillis = MessageTime.onOriginalDay(item.evidenceQuote, item.referenceTimestampMillis,
                     task.deadlineMillis) ?: item.patch.deadlineMillis)
             } else item.patch
-            val unclear = item.timeUncertain && intended == ProposalAction.UPDATE
+            val keepTime = task.deadlineMillis != null && item.isPlaceOnlyChange()
+            val unclear = item.timeUncertain && intended == ProposalAction.UPDATE && !keepTime
             val noFields = intended == ProposalAction.UPDATE && patch == TaskPatch()
             val linked = item.copy(targetTask = task, patch = patch, candidates = emptyList(), pendingAction = null,
                 action = if (unclear || noFields) ProposalAction.NEEDS_REVIEW else intended,
                 changeSummary = when {
                     intended == ProposalAction.CANCEL -> "确认取消「" + task.title + "」并撤销提醒"
+                    keepTime && item.timeUncertain -> "时间待核对，默认沿用原事项时间"
                     unclear -> item.changeSummary?.takeIf { "年份" in it } ?: "请核对新的日期和时间"
                     noFields -> "未识别具体变更，请按原文手动修改"
                     else -> "请核对「" + task.title + "」的变更"
