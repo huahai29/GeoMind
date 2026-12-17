@@ -48,6 +48,16 @@ class OccurrenceSafetyTest {
         assertNull(TaskUpdateEngine.toggleCompletion(cancelled, now + 1).updatedTask.cancelledAtMillis)
     }
 
+    @Test fun newestMatchingCancellationDeterminesReplayStatusInEitherOrder() {
+        val earlier = sunday.copy(isCompleted = true, cancelledAtMillis = at(2, 10), sourceTimestampMillis = at(2, 9))
+        val latest = earlier.copy(id = 3, cancelledAtMillis = at(2, 13), sourceTimestampMillis = at(2, 12))
+        val text = "毕业照周日下午三点"
+        for (tasks in listOf(arrayOf(earlier, latest), arrayOf(latest, earlier))) {
+            assertEquals(ProposalAction.STALE_SOURCE, parse(text, *tasks, sent = at(2, 11)).action)
+            assertEquals(ProposalAction.NEEDS_REVIEW, parse(text, *tasks, sent = at(2, 14)).action)
+        }
+    }
+
     @Test fun disjointSameNameSessionsRemainSeparateInBothInputOrders() {
         val first = parse("毕业照周五下午三点在思明楼大厅", sent = at(2, 10))
         val change = parse("毕业照原定下周二下午三点改到下周三下午四点", sent = at(2, 11))

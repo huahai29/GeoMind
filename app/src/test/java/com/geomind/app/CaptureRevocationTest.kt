@@ -12,6 +12,7 @@ import com.geomind.app.service.CaptureGuard
 import com.geomind.app.service.CaptureMetadata
 import com.geomind.app.service.CaptureTicket
 import com.geomind.app.service.RebindThrottle
+import com.geomind.app.service.NotificationListenerReconnect
 import com.geomind.app.service.trustedConversationTitle
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -158,6 +159,19 @@ class CaptureRevocationTest {
             assertFalse(published)
             assertEquals(1, server.requestCount)
         }
+    }
+
+    @Test fun replacedListenerCannotDisconnectTheCurrentOwner() {
+        val reconnect = NotificationListenerReconnect(Any(), { true }, {})
+        val old = Any()
+        val current = Any()
+        assertFalse(reconnect.attach(old))
+        assertTrue(reconnect.attach(current))
+        assertFalse(reconnect.owns(old))
+        assertFalse(reconnect.detach(old))
+        assertTrue(reconnect.owns(current))
+        assertTrue(reconnect.detach(current))
+        assertFalse(reconnect.detach(current))
     }
 
     @Test fun staleRebindTimeoutCannotReopenPromptAfterReconnect() {

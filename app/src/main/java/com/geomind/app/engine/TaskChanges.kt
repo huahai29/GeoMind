@@ -73,11 +73,12 @@ internal object ChangeIntent {
         val sentAt = item.sourceTimestampMillis
         // 生成提议及确认写入共用此检查。取消记录只参与本机比对，不能作为 UPDATE 的目标。
         val topicName = patch.title?.let(::topic)
-        val cancelled = tasks.firstOrNull {
+        val cancelled = tasks.asSequence().filter {
             it.isCompleted && it.cancelledAtMillis != null && topicName != null &&
                 topic(it.title) == topicName &&
                 (patch.deadlineMillis == null || it.deadlineMillis == null || patch.deadlineMillis == it.deadlineMillis)
-        }
+        }.maxWithOrNull(compareBy<TaskEntity> { it.cancelledAtMillis }
+            .thenBy { it.sourceTimestampMillis }.thenBy { it.id })
         if (cancelled != null) {
             val knownOld = sentAt != null && sentAt <= cancelled.sourceTimestampMillis
             return item.copy(action = if (knownOld) ProposalAction.STALE_SOURCE else ProposalAction.NEEDS_REVIEW,
