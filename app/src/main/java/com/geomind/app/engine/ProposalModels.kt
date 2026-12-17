@@ -56,6 +56,15 @@ data class ParsedProposalItem(
     val subject: String? = null
 )
 
+internal val ParsedProposalItem.completionConflict: Boolean
+    get() {
+        val target = targetTask ?: return false
+        return (routeLayer == ConversationCompletion.LAYER || routeLayer == IMPORT_COMPLETION) && (
+            patch.placeKeyword != null && (target.placeId != null || !target.placeKeyword.isNullOrBlank()) ||
+                patch.deadlineMillis != null && target.deadlineMillis != null
+            )
+    }
+
 internal val ParsedProposalItem.reviewSummary: String
     get() = changeSummary?.takeIf { it.isNotBlank() } ?: when (action) {
         ProposalAction.NEEDS_REVIEW -> "信息不完整，请对照原文核对时间、地点和对应事项。"

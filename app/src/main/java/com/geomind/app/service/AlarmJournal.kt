@@ -1,5 +1,8 @@
 package com.geomind.app.service
 
+import com.geomind.app.performance.Diagnostics
+import com.geomind.app.performance.Metric
+import com.geomind.app.performance.Outcome
 import android.content.Context
 import android.util.Log
 import com.geomind.app.data.GeoMindDatabase
@@ -38,6 +41,11 @@ internal object AlarmJournal {
     fun mark(context: Context, payload: ScheduledReminderPayload, stage: String, result: String,
              happened: Long = System.currentTimeMillis()) {
         val event = ReminderTrace.from(payload, stage, result, happened)
+        when (stage) {
+            "广播" -> Diagnostics.record(Metric.BROADCAST, happened - event.planned)
+            "通知" -> Diagnostics.record(Metric.POST, outcome =
+                if (result.startsWith("已提交系统")) Outcome.OK else Outcome.FAILED)
+        }
         enqueue(context) { it.record(event) }
     }
 

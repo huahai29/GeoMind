@@ -1,5 +1,8 @@
 package com.geomind.app.engine
 
+import com.geomind.app.performance.Diagnostics
+import com.geomind.app.performance.Metric
+import com.geomind.app.performance.Outcome
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
 import java.util.concurrent.CancellationException
@@ -36,14 +39,16 @@ class HybridTaskParseRouter(
             return HybridParseResult(emptyList(), ROUTE_LAYER_L1)
         }
 
-        val localProposals = localParser.parse(
-            rawText = trimmed,
-            sourceApp = sourceApp,
-            messageTimestampMillis = messageTimestampMillis,
-            activeTasks = activeTasks,
-            knownPlaces = knownPlaces,
-            referenceTimestampMillis = referenceTimestampMillis
-        )
+        val localProposals = Diagnostics.measure(Metric.LOCAL, { if (it.isEmpty()) Outcome.EMPTY else Outcome.OK }) {
+            localParser.parse(
+                rawText = trimmed,
+                sourceApp = sourceApp,
+                messageTimestampMillis = messageTimestampMillis,
+                activeTasks = activeTasks,
+                knownPlaces = knownPlaces,
+                referenceTimestampMillis = referenceTimestampMillis
+            )
+        }
 
         // 简单固定格式且无多事项/无变更消歧时，直接 0ms L1 离线直出，绝不滥用大模型
         if (shouldStayOnL1(trimmed, localProposals)) {
@@ -57,13 +62,15 @@ class HybridTaskParseRouter(
         } else null
         if (l2Parser != null && !cloudInput.isNullOrEmpty() && allowCloud()) {
             return try {
-                val l2Proposals = l2Parser.parse(
-                    rawText = cloudInput,
-                    sourceApp = sourceApp,
-                    messageTimestampMillis = messageTimestampMillis,
-                    activeTasks = emptyList(),
-                    allowRequest = allowCloud
-                )
+                val l2Proposals = Diagnostics.measure(Metric.CLOUD, { if (it.isEmpty()) Outcome.EMPTY else Outcome.OK }) {
+                    l2Parser.parse(
+                        rawText = cloudInput,
+                        sourceApp = sourceApp,
+                        messageTimestampMillis = messageTimestampMillis,
+                        activeTasks = emptyList(),
+                        allowRequest = allowCloud
+                    )
+                }
                 if (!allowCloud()) return HybridParseResult(localProposals, ROUTE_LAYER_L1)
                 val pending = localProposals.toMutableList()
                 for (cloud in l2Proposals) {

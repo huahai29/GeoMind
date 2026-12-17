@@ -1,5 +1,9 @@
 package com.geomind.app.viewmodel
 
+import com.geomind.app.engine.completionConflict
+import com.geomind.app.performance.Diagnostics
+import com.geomind.app.performance.Metric
+import com.geomind.app.performance.Outcome
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.geomind.app.data.entity.TaskEntity
@@ -93,9 +97,17 @@ internal class ProposalViewModel @javax.inject.Inject constructor(
             try {
                 val saved = taskWrites.withLock {
                     if (_pendingProposals.value.firstOrNull() !== proposal) return@withLock null
-                    saveProposal(proposal, chosenRemindAtMillis, hasExplicitRemindChoice, selectedPlaceId, keepOriginal)
+                    Diagnostics.measure(Metric.CONFIRM, { if (it == null) Outcome.EMPTY else Outcome.OK }) {
+                        saveProposal(proposal, chosenRemindAtMillis, hasExplicitRemindChoice, selectedPlaceId, keepOriginal)
+                    }
                 }
-                if (saved != null) onSaved(saved.remindAtMillis)
+                if (saved != null) {
+                    if (proposal.routeLayer == com.geomind.app.engine.ConversationCompletion.LAYER) {
+                        Diagnostics.record(Metric.COMPLETION)
+                        if (proposal.completionConflict) Diagnostics.record(Metric.CONFLICT)
+                    }
+                    onSaved(saved.remindAtMillis)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -134,6 +146,7 @@ internal class ProposalViewModel @javax.inject.Inject constructor(
             taskWrites.withLock {
                 if (_isConfirming.value || _pendingProposals.value.firstOrNull() !== proposal) return@withLock
                 confirm.dismiss(proposal)
+                Diagnostics.record(Metric.DISMISS)
                 _pendingProposals.update { it.advanceReview(proposal) }
             }
         }

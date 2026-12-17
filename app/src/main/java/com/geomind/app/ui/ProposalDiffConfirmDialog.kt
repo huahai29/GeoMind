@@ -30,6 +30,7 @@ import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.SourceType
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.engine.ConversationCompletion
+import com.geomind.app.engine.completionConflict
 import com.geomind.app.engine.PatchField
 import com.geomind.app.engine.TaskPatch
 import com.geomind.app.engine.keepingOriginal
@@ -73,10 +74,7 @@ internal fun ProposalDiffConfirmDialog(
     val target = proposal.targetTask
     val importedFragment = proposal.routeLayer == com.geomind.app.engine.IMPORT_COMPLETION
     val supplement = proposal.routeLayer == ConversationCompletion.LAYER || importedFragment
-    val conflict = supplement && target != null && (
-        proposal.patch.placeKeyword != null && (target.placeId != null || !target.placeKeyword.isNullOrBlank()) ||
-            proposal.patch.deadlineMillis != null && target.deadlineMillis != null
-        )
+    val conflict = proposal.completionConflict
     val warning = conflict || proposal.action == ProposalAction.STALE_SOURCE ||
         listOf("冲突", "不符").any { it in proposal.changeSummary.orEmpty() }
     val defaultReminder = remember(reviewed) {
