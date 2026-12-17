@@ -51,6 +51,7 @@ internal fun AddOrParseDialog(
     var deadline by rememberSaveable { mutableStateOf<Long?>(null) }
     // 默认不设闹钟，用户点击按钮通过月历+双滚轮自选时间
     var selectedRemindAtMillis by rememberSaveable { mutableStateOf<Long?>(null) }
+    var allowLate by androidx.compose.runtime.remember(deadline, selectedRemindAtMillis) { mutableStateOf(false) }
     var showAlarmPicker by rememberSaveable { mutableStateOf(false) }
 
     var inputText by rememberSaveable { mutableStateOf("") }
@@ -81,6 +82,8 @@ internal fun AddOrParseDialog(
                         onClear = { selectedRemindAtMillis = null }
                     )
 
+                    LateReminderWarning(null, deadline, selectedRemindAtMillis, allowLate, saving, formatTime,
+                        { selectedRemindAtMillis = it }, { allowLate = true })
                     Text("绑定顺路地点（或下方输入未建档新地点）：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
@@ -152,7 +155,9 @@ internal fun AddOrParseDialog(
             }
         },
         confirmButton = {
-            Button(enabled = !saving && (if (modeTab == 0) title.isNotBlank() else inputText.isNotBlank()), onClick = {
+            Button(enabled = !saving && (if (modeTab == 0)
+                title.isNotBlank() && (allowLate || !lateReminder(deadline, selectedRemindAtMillis))
+                else inputText.isNotBlank()), onClick = {
                 if (modeTab == 0) {
                     onAddManual(
                         title,

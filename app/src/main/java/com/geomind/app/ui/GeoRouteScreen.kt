@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.sp
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.engine.GeoPoint
+import com.geomind.app.engine.ArrivalRisk
+import com.geomind.app.engine.HOME_RESERVE_MINUTES
 import com.geomind.app.engine.RouteDistanceSource
 import com.geomind.app.engine.RoutePlanResult
 import com.geomind.app.service.AmapStatus
@@ -190,12 +192,29 @@ internal fun GeoRouteScreen(
                         val destName = routePlan.destination?.name ?: "下一站"
                         val prefix = if (isRoadNet) "多绕行约" else "估算多绕行约"
                         Text(
-                            text = (if (detour == 0) "无需绕行" else "相对直接去「$destName」$prefix $detour 分钟") +
-                                if (routePlan.isAllFeasible) " · 时间充裕 ✓" else " · 预计迟到或已闭馆 ⚠",
-                            color = if (routePlan.isAllFeasible) Color(0xFF34D399) else Color(0xFFFBBF24),
+                            text = (if (detour == 0) "无需额外步行" else "相对直接去「$destName」$prefix $detour 分钟") +
+                                if (routePlan.stopsFeasible) "" else " · 途经事项可能超时或已闭馆",
+                            color = if (routePlan.stopsFeasible) Color.White else Color(0xFFFBBF24),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
+                        val timing = routePlan.arrivalAssessment
+                        if (timing == null) {
+                            Text("无明确到场期限，仅计算路线", color = Color.White, fontSize = 12.sp)
+                        } else {
+                            val status = when (timing.risk) {
+                                ArrivalRisk.LATE -> "预计迟到"
+                                ArrivalRisk.TIGHT -> if (timing.slackMillis < 0) "预留不足" else "时间紧张"
+                                ArrivalRisk.AT_RISK -> "有风险"
+                                ArrivalRisk.COMFORTABLE -> "到场较宽裕"
+                            }
+                            val fmt = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA)
+                            Text("预计 " + fmt.format(java.util.Date(timing.arrivalMillis)) + " 到达 · " + status +
+                                "\n到场期限 " + fmt.format(java.util.Date(timing.deadlineMillis)) +
+                                " · 办理 " + timing.stayMinutes + " 分钟 · 预留 " + HOME_RESERVE_MINUTES + " 分钟",
+                                color = if (timing.risk == ArrivalRisk.COMFORTABLE && routePlan.stopsFeasible)
+                                    Color(0xFF34D399) else Color(0xFFFBBF24), fontSize = 12.sp)
+                        }
                     }
                     Spacer(Modifier.height(4.dp))
                     Row(

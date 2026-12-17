@@ -238,14 +238,9 @@ internal class ImportViewModel @javax.inject.Inject constructor(
         currentCoroutineContext().ensureActive()
         if (!importGate.isCurrent(ticket)) return@withLock
         val config = NotificationCaptureStore.config.value
-        val queue = _pendingProposals.value
-        val incoming = proposals.filter(config::allowsProposal).distinctProposals()
+        val incoming = proposals.filter(config::allowsProposal)
         // 同批次已独立拆分。不能在下一次导入时再次合并或替换用户正在核对的队首。
-        _pendingProposals.value = queue + incoming.filterNot { item ->
-            queue.any { it.operationId == item.operationId || (it.evidenceQuote == item.evidenceQuote &&
-                it.sourceType == item.sourceType && it.sourceTimestampMillis == item.sourceTimestampMillis &&
-                it.patch == item.patch && it.action == item.action && it.targetTask?.id == item.targetTask?.id) }
-        }
+        _pendingProposals.update { it.appendIncoming(incoming) }
     }
 
     fun rescheduleAllRemindersNow() {
@@ -376,7 +371,8 @@ internal class ImportViewModel @javax.inject.Inject constructor(
                 allProposals.addAll(proposals)
             }
 
-            deliver(allProposals.distinctProposals())
+            val batch = allProposals.distinctProposals()
+            deliver(batch)
 
             _toastMessage.value = buildString {
                 if (ocrSummary.truncatedCount > 0) {
@@ -387,8 +383,8 @@ internal class ImportViewModel @javax.inject.Inject constructor(
                     val firstErr = ocrSummary.items.firstOrNull { it.errorMessage != null }?.errorMessage
                     append("（${ocrSummary.failedCount} 张失败：${firstErr ?: "读取异常"}）")
                 }
-                if (allProposals.isNotEmpty()) {
-                    append("，提取 ${allProposals.distinctProposals().size} 条待核对事项")
+                if (batch.isNotEmpty()) {
+                    append("，提取 ${batch.size} 条待核对事项")
                 } else if (ocrSummary.failedCount == 0) {
                     append("，未发现可执行日程或变更")
                 }

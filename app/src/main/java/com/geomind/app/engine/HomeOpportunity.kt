@@ -22,6 +22,18 @@ private val remoteDetail = Regex("线上|在线会议|腾讯会议|远程|网课
 private val quickStop = Regex("取件|取快递|拿快递|还书|借书|取餐|拿外卖|取外卖|复印")
 internal const val HOME_RESERVE_MINUTES = 5
 
+internal fun TaskEntity.requiresArrival(): Boolean =
+    category !in setOf(TaskCategory.DELIVERY, TaskCategory.BILL) &&
+    !remoteOrDue.containsMatchIn(title) &&
+    !remoteDetail.containsMatchIn(detail) && "打印" !in title && !quickStop.containsMatchIn(title) &&
+    (arrival.containsMatchIn(title) || category == TaskCategory.CLASS_VENUE)
+
+internal fun TaskEntity.errandMinutes() = when {
+    "打印" in title -> 5
+    category == TaskCategory.DELIVERY || quickStop.containsMatchIn(title) -> 3
+    else -> 4
+}
+
 /** 仅使用本次会话的真实定位。地点名、提醒时间以及演示起点均不能替代到场证据。 */
 internal fun RouteDetourEngine.homeOpportunity(
     tasks: List<TaskEntity>, places: List<PlaceEntity>, sample: LocationSample?,
@@ -36,10 +48,7 @@ internal fun RouteDetourEngine.homeOpportunity(
     val upcoming = active.filter { task ->
         val time = task.deadlineMillis ?: return@filter false
         time > now && time <= now + 120 * 60_000L &&
-            task.category !in setOf(TaskCategory.DELIVERY, TaskCategory.BILL) &&
-            !remoteOrDue.containsMatchIn(task.title) &&
-            !remoteDetail.containsMatchIn(task.detail) && "打印" !in task.title && !quickStop.containsMatchIn(task.title) &&
-            (arrival.containsMatchIn(task.title) || task.category == TaskCategory.CLASS_VENUE)
+            task.requiresArrival()
     }
     val event = upcoming.minByOrNull { checkNotNull(it.deadlineMillis) } ?: return null
     if (upcoming.count { it.deadlineMillis == event.deadlineMillis } != 1) return null
@@ -52,9 +61,9 @@ internal fun RouteDetourEngine.homeOpportunity(
             "打印" in task.title -> {
                 prints.add(task)
                 val required = preparation == PreparationKey(event.id, event.version, task.id, task.version)
-                Errand(task, 5, required)
+                Errand(task, task.errandMinutes(), required)
             }
-            task.category == TaskCategory.DELIVERY || quickStop.containsMatchIn(task.title) -> Errand(task, 3)
+            task.category == TaskCategory.DELIVERY || quickStop.containsMatchIn(task.title) -> Errand(task, task.errandMinutes())
             else -> null
         }
     }

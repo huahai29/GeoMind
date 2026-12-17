@@ -9,6 +9,7 @@ import com.geomind.app.data.TaskRepository
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.engine.GeoPoint
+import com.geomind.app.engine.manualRoute
 import com.geomind.app.engine.LocationUpdate
 import com.geomind.app.engine.LocationSample
 import com.geomind.app.engine.PreparationKey
@@ -41,7 +42,7 @@ import kotlinx.coroutines.withContext
 internal data class RouteDestination(val placeId: Long, val taskId: Long? = null) {
     fun resolve(tasks: List<TaskEntity>): RouteDestination? {
         if (taskId == null) return this
-        val task = tasks.find { it.id == taskId && !it.isCompleted } ?: return null
+        val task = tasks.find { it.id == taskId && !it.isCompleted && it.cancelledAtMillis == null } ?: return null
         return task.placeId?.let { copy(placeId = it) }
     }
 
@@ -121,6 +122,7 @@ internal class RouteViewModel @javax.inject.Inject constructor(
         val allPlaces: List<PlaceEntity>,
         val selectedIds: Set<Long>,
         val destId: Long?,
+        val event: TaskEntity?,
         val startPoint: GeoPoint
     )
 
@@ -132,7 +134,8 @@ internal class RouteViewModel @javax.inject.Inject constructor(
         routeStart
     ) { allTasks, allPlaces, selectedIds, destination, startPoint ->
         val target = destination?.resolve(allTasks)
-        RouteInputs(allTasks, allPlaces, target?.errands(selectedIds) ?: selectedIds, target?.placeId, startPoint)
+        RouteInputs(allTasks, allPlaces, target?.errands(selectedIds) ?: selectedIds, target?.placeId,
+            allTasks.firstOrNull { it.id == target?.taskId }, startPoint)
     }
 
     // 路线页面停留期间更新迟到与闭馆预警，无需重新请求网络。
@@ -159,13 +162,8 @@ internal class RouteViewModel @javax.inject.Inject constructor(
                 else -> Outcome.OK
             }
         }) {
-            routeEngine.planRouteWithWalkMatrix(
-                start = inputs.startPoint,
-                selectedTasks = chosen,
-                placeMap = placeMap,
-                destination = destination,
-                walkMatrix = walkMatrix
-            )
+            routeEngine.manualRoute(inputs.startPoint, chosen, placeMap, destination, inputs.event,
+                walkMatrix, System.currentTimeMillis())
         }
     }.flowOn(Dispatchers.Default).stateIn(
         viewModelScope,

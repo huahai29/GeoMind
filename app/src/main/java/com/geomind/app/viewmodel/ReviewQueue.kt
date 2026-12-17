@@ -10,3 +10,10 @@ internal fun List<ParsedProposalItem>.advanceReview(
     return listOfNotNull(replacement?.copy(operationId = current.operationId,
         importSessionId = current.importSessionId, sourceType = current.sourceType)) + drop(1)
 }
+
+internal fun List<ParsedProposalItem>.appendIncoming(incoming: List<ParsedProposalItem>) =
+    this + incoming.filterNot { item ->
+        any { it.operationId == item.operationId || (it.evidenceQuote == item.evidenceQuote &&
+            it.sourceType == item.sourceType && it.sourceTimestampMillis == item.sourceTimestampMillis &&
+            it.patch == item.patch && it.action == item.action && it.targetTask?.id == item.targetTask?.id) }
+    }

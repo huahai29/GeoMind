@@ -31,6 +31,7 @@ import com.geomind.app.data.entity.SourceType
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.engine.ConversationCompletion
 import com.geomind.app.engine.completionConflict
+import com.geomind.app.engine.liveChoices
 import com.geomind.app.engine.PatchField
 import com.geomind.app.engine.TaskPatch
 import com.geomind.app.engine.keepingOriginal
@@ -93,7 +94,15 @@ internal fun ProposalDiffConfirmDialog(
     var showAlarmPicker by remember(proposal) { mutableStateOf(false) }
     var showDeadlinePicker by remember(proposal) { mutableStateOf(false) }
 
+    val effectiveDeadline = when (proposal.action) {
+        ProposalAction.CREATE -> reviewed.patch.deadlineMillis
+        ProposalAction.UPDATE -> if (PatchField.DEADLINE in reviewed.patch.clear) null
+            else reviewed.patch.deadlineMillis ?: target?.deadlineMillis
+        else -> null
+    }
+    var allowLate by remember(reviewKey, effectiveDeadline, chosenRemindAtMillis) { mutableStateOf(false) }
     val keepAll = kept.isNotEmpty() && reviewed.patch == TaskPatch() && !hasExplicitChoice
+    val choices = proposal.liveChoices(active)
     val badgeTitle = when (proposal.action) {
         ProposalAction.CREATE -> "✨ 发现新事项（共 $remainingCount 条待核对）"
         ProposalAction.UPDATE -> when {
@@ -102,7 +111,7 @@ internal fun ProposalDiffConfirmDialog(
             else -> "核对事项变更"
         }
         ProposalAction.CANCEL -> "取消事项"
-        ProposalAction.NEEDS_REVIEW -> if (proposal.candidates.isNotEmpty()) "选择对应事项" else "请核对信息"
+        ProposalAction.NEEDS_REVIEW -> if (choices.candidates.isNotEmpty()) "选择对应事项" else "请核对信息"
         ProposalAction.DUPLICATE -> "这条信息已记录"
         ProposalAction.STALE_SOURCE -> "已保留较新的安排"
         ProposalAction.IGNORE -> "忽略"
@@ -117,7 +126,8 @@ internal fun ProposalDiffConfirmDialog(
                 tint = if (warning) BrandRed else BrandBlue
             )
         },
-        title = { Text(badgeTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+        title = { Text(if (remainingCount > 1 && proposal.action != ProposalAction.CREATE)
+            "$badgeTitle（共 $remainingCount 条待核对）" else badgeTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.verticalScroll(key(proposal) { rememberScrollState() }), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (proposal.action == ProposalAction.UPDATE && proposal.targetTask != null) {
@@ -190,7 +200,7 @@ internal fun ProposalDiffConfirmDialog(
                         }
                     }
                     if (proposal.action == ProposalAction.NEEDS_REVIEW) {
-                        ReviewCandidates(proposal, active, saving, ::date, onSelect, onStartNew)
+                        ReviewCandidates(choices, active, saving, ::date, onSelect, onStartNew)
                         if (proposal.canChooseDeadline && proposal.patch.deadlineMillis != null) {
                             TextButton(enabled = !saving, onClick = { showDeadlinePicker = true }) { Text("修改时间") }
                         }
@@ -199,6 +209,8 @@ internal fun ProposalDiffConfirmDialog(
                         TextButton(enabled = !saving, onClick = onCreateDelivery) { Text("作为新快递建卡") }
                     }
                 }
+                LateReminderWarning(target, effectiveDeadline, chosenRemindAtMillis, allowLate, saving, formatTime,
+                    { explicitReminder = it; hasExplicitChoice = true }, { allowLate = true })
                 if (placeChoices.size > 1) {
                     Text("有多个同名地点，请选择具体地点。", color = BrandAmber)
                     placeChoices.forEach { place ->
@@ -245,7 +257,8 @@ internal fun ProposalDiffConfirmDialog(
             val inferred = proposal.patch.deadlineMillis?.takeIf { it > System.currentTimeMillis() && proposal.canChooseDeadline }
             if (proposal.action == ProposalAction.NEEDS_REVIEW && !proposal.canChooseDeadline) {
                 TextButton(enabled = !saving, onClick = onDismiss) { Text("暂不修改") }
-            } else Button(enabled = !saving && (placeChoices.size <= 1 || validPlaceId != null), onClick = {
+            } else Button(enabled = !saving && (placeChoices.size <= 1 || validPlaceId != null) &&
+                (keepAll || allowLate || !lateReminder(effectiveDeadline, chosenRemindAtMillis)), onClick = {
                 when {
                     keepAll -> onDismiss()
                     inferred != null -> onSelectDeadline(inferred)
