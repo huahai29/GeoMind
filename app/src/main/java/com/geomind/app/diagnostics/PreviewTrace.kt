@@ -20,6 +20,7 @@ internal fun tracePreview(t: Token?, input: String, preview: LocalIntentPasteExp
             mark(Step.AB_NO_FEATURES, preview.noFeaturesCount)
             mark(Step.AB_HINTS, preview.hintCount)
             preview.threshold?.let { mark(Step.AB_THRESHOLD_PPM, ppm(it)) }
+            preview.scores.forEach { mark(Step.ASSIST_SCORE, ppm(it)) }
             preview.hints.forEach { mark(Step.AB_SHOWN_SCORE_PPM, ppm(it.score)) }
         }
     }
@@ -27,6 +28,6 @@ internal fun tracePreview(t: Token?, input: String, preview: LocalIntentPasteExp
     if (t.sample) session.offer(t, input, buildString {
         appendLine("模型：${preview.modelStatus} · L1：${preview.localCount} 条 · 模型提示：${preview.hintCount} 条（不等于事项）")
         preview.localTitles.forEach { appendLine("L1：" + Scrubber.clean(it)) }
-        preview.hints.forEach { appendLine("小模型：" + Scrubber.clean(it.maskedText)) }
+        preview.hints.forEach { appendLine("小模型 (" + ppm(it.score) / 10000.0 + "%)：" + Scrubber.clean(it.maskedText)) }
     }, count = preview.localCount)
 }

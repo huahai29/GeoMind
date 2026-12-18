@@ -220,6 +220,7 @@ internal fun NotificationWhitelistCard(
                         Switch(
                             checked = groupOn,
                             onCheckedChange = { checked ->
+                                if (checked) expandedGroups = expandedGroups + group
                                 update { it.withGroupToggled(group, checked) }
                             },
                             modifier = Modifier.semantics { contentDescription = "批量启停${group.label}" }
@@ -232,7 +233,7 @@ internal fun NotificationWhitelistCard(
 
                         if (!groupOn) {
                             Text(
-                                text = "当前已全部关闭（默认保护隐私，未勾选 App 零正文读取、零日志）",
+                                text = "当前未启用任何应用，请在下方选择要监听的应用。",
                                 fontSize = 11.sp,
                                 color = Color(0xFF64748B),
                                 modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
@@ -259,15 +260,7 @@ internal fun NotificationWhitelistCard(
                                     pendingDialogs = pendingDialogs,
                                     onToggleApp = {
                                         val nextEnabled = !isEnabled
-                                        update { current ->
-                                            current.copy(
-                                                enabledAppIds = if (nextEnabled) {
-                                                    current.enabledAppIds + app.id
-                                                } else {
-                                                    current.enabledAppIds - app.id
-                                                }
-                                            )
-                                        }
+                                        update { it.withAppEnabled(app.id, nextEnabled) }
                                         if (nextEnabled) {
                                             expandedApps = expandedApps + app.id
                                         }
@@ -286,7 +279,7 @@ internal fun NotificationWhitelistCard(
                                         update { current ->
                                             val nextSet = current.conversationsForApp(app.id) + entry
                                             current.withAppConversations(app.id, nextSet)
-                                                .copy(enabledAppIds = current.enabledAppIds + app.id)
+                                                .withAppEnabled(app.id, true)
                                         }
                                     },
                                     onRemoveDialog = { entry ->
@@ -476,11 +469,7 @@ private fun AppDialogRowBlock(
                 ) {
                     if (!wholeApp) {
                         Text("仅限 Android 12 及以上。请先开启感知并接收一条通知，再选择系统会话。若应用未提供会话标识，请分享或粘贴原文。", fontSize = 12.sp)
-                        OutlinedTextField(
-                            value = filter, onValueChange = { filter = it; pendingExpanded = true },
-                            modifier = Modifier.fillMaxWidth(), singleLine = true,
-                            label = { Text("按关键词筛选候选会话") }
-                        )
+                        ConversationKeywords(app.id, filter) { filter = it; pendingExpanded = true }
                     }
                     // 子分组 1：已加入监听的对话框 (N)
                     Surface(
@@ -594,7 +583,7 @@ private fun AppDialogRowBlock(
                             if (pendingExpanded) {
                                 if (matches.isEmpty()) {
                                     Text(
-                                        text = "Android 12 及以上可在目标对话收到通知后点刷新。低版本或无法核验会话时，不读取正文，请手动粘贴或导入截图。",
+                                        text = "没有匹配项。请清除筛选并保留单条新通知再刷新。Android 12 以下、折叠摘要或系统未提供可核验会话时，请手动粘贴或导入截图。",
                                         fontSize = 11.sp,
                                         color = Color(0xFF64748B)
                                     )

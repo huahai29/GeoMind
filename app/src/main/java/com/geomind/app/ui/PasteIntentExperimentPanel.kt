@@ -38,7 +38,7 @@ internal fun PasteIntentExperimentPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("端侧小模型（实验）", style = MaterialTheme.typography.titleSmall)
+            Text("小模型对照试跑（仅本次预览）", style = MaterialTheme.typography.titleSmall)
             Switch(
                 checked = state.enabled,
                 onCheckedChange = onToggle,
@@ -46,7 +46,7 @@ internal fun PasteIntentExperimentPanel(
                 modifier = Modifier.semantics { contentDescription = "端侧小模型实验" }
             )
         }
-        Text("关：只看 L1。开：另看模型提示。仅本机预览，不联网、不保存事项。开启开发样本模式才暂存脱敏试跑样本。", fontSize = 12.sp)
+        Text("此开关仅用于本机对照，不改变正式解析。正式开关在隐私中心的「智能解析与隐私保护」。试跑不联网、不建事项。", fontSize = 12.sp)
         OutlinedButton(
             onClick = onRun,
             enabled = canRun && !state.loading,

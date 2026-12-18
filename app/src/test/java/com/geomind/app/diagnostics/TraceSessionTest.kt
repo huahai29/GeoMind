@@ -37,14 +37,17 @@ class TraceSessionTest {
     @Test fun manualSamplesOnlyAndLimits() {
         val s = TraceSession(eventLimit = 5)
         s.start()
+        assertTrue(s.panel.value.armed)
+        assertFalse(s.panel.value.photoArmed)
+        s.arm(false)
         s.offer(s.begin(Entry.PASTE), "no sample", "")
         s.arm(true)
         listOf(Entry.QQ, Entry.WECHAT, Entry.OTHER_SELECTED_APP, Entry.REFRESH, Entry.SHARED_IMAGE, Entry.SHARED_TEXT).forEach {
             s.offer(s.begin(it), "private fixture", "")
         }
         assertTrue(s.panel.value.samples.isEmpty())
-        repeat(25) { s.offer(s.begin(Entry.PASTE), "报告", "0 条") }
-        assertEquals(20,s.panel.value.samples.size)
+        repeat(105) { s.offer(s.begin(Entry.PASTE), "报告", "0 条") }
+        assertEquals(100,s.panel.value.samples.size)
         assertEquals(5,s.events().size)
         assertTrue(s.panel.value.evicted > 0)
         assertFalse(s.events().toString().contains("报告"))

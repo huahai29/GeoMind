@@ -13,27 +13,40 @@ internal fun parseCampusEventClause(
     knownPlaces: List<PlaceEntity>,
     maskedPreview: String,
     selected: TaskEntity? = null,
-    referenceTimestampMillis: Long? = messageTimestampMillis
+    referenceTimestampMillis: Long? = messageTimestampMillis,
+    nowMillis: Long = System.currentTimeMillis(),
+    dateContext: String? = null
 ): ParsedProposalItem {
     val isChangeIntent = CHANGE_WORDS.containsMatchIn(clause) || ChangeIntent.matches(clause)
+    val assignment = CampusAssignment.from(clause).takeUnless { isChangeIntent }
+    val agendaTitle = CampusAgenda.title(clause).takeUnless { isChangeIntent }
     val target = MessageTime.target(clause)
-    val place = CampusNotice.place(target, knownPlaces)
+    val place = when {
+        assignment?.platform != null -> CampusNotice.Place()
+        assignment?.physicalPlace != null -> CampusNotice.place("地点：" + assignment.physicalPlace, knownPlaces)
+        agendaTitle != null || assignment != null -> CampusNotice.place(CampusAgenda.primary(target), knownPlaces)
+        else -> CampusNotice.place(target, knownPlaces)
+    }
     val parsedPlace = if ("地点不变" in clause || "地点照常" in clause) null
         else place.name ?: if (place.uncertain) null else extractTargetPlaceAfterChange(clause)
-    val timeText = CampusNotice.timeText(clause)
-    val schedule = MessageTime.schedule(timeText, referenceTimestampMillis)
+    val ownTime = CampusNotice.timeText(if (agendaTitle != null || assignment != null) CampusAgenda.primary(clause) else clause)
+    val timeText = if (dateContext == null || MessageTime.hasDateHint(ownTime)) ownTime else "$dateContext $ownTime"
+    // 新识别的口语安排不能把未说明上午/下午的“两点”写成凌晨两点。
+    val ambiguousClock = (agendaTitle != null || assignment != null) && MessageTime.ambiguousClock(timeText)
+    val schedule = if (ambiguousClock) null else MessageTime.schedule(timeText, referenceTimestampMillis)
     var parsedDeadline = schedule?.start.takeUnless { "时间不变" in clause }
-    val carryNote = extractCarryItem(clause) ?: clause.substringAfter("补充", "")
+    val carryNote = extractCarryItem(clause, includeSubmission = assignment == null) ?: clause.substringAfter("补充", "")
         .trim('：', ':', '，', ' ').takeIf { it.isNotBlank() }
     val rangeNote = schedule?.rangeText?.let { "活动时间：$it" }
-    val detail = listOfNotNull(carryNote, rangeNote).joinToString(" · ").ifBlank { null }
+    val supplemental = CampusAgenda.details(clause, parsedDeadline).takeUnless { isChangeIntent }.orEmpty()
+    val detail = (listOfNotNull(carryNote, rangeNote) + assignment?.details.orEmpty() + supplemental).joinToString(" · ").ifBlank { null }
     val placeWarning = if (place.uncertain) "地点不明确，请核对原文" else null
     val cancellation = campusCancellation(clause).takeUnless { ChangeIntent.reschedule(clause) && "取消延期" !in clause }
     val subjectText = (cancellation?.subjectText ?: MessageTime.beforeChange(clause) ?: clause)
         .substringBefore("仍在").substringBefore("将在").substringBefore("在上课").substringBefore("原定在")
     val rawSubject = MessageTime.eventSubject(subjectText).replace(SUBJECT_CHANGE_FIELD, "")
     val subject = ChangeIntent.topic(rawSubject.substringBefore("补充"))
-    val title = Regex("""(?:开|参加|召开)([\p{L}\d]{2,18}例会)""").find(clause)?.groupValues?.get(1)
+    val title = assignment?.title ?: agendaTitle ?: Regex("""(?:开|参加|召开)([\p{L}\d]{2,18}例会)""").find(clause)?.groupValues?.get(1)
         ?: if (subject.length >= 2 && MessageTime.beforeChange(clause) != null) rawSubject
         else CampusNotice.inferTitle(clause, rawSubject)
     // 预习报告、材料和作业可以只是课程通知里的要求。按事项名称判断类别。
@@ -96,7 +109,7 @@ internal fun parseCampusEventClause(
         return review("请核对取消范围和原安排，确认后可在清单手动修改")
     }
     val inferredDate = referenceTimestampMillis == null && MessageTime.yearless(timeText) && parsedDeadline != null
-    val dateWarning = if (inferredDate) MessageTime.reviewHint(parsedDeadline) else null
+    val dateWarning = if (inferredDate) MessageTime.reviewHint(parsedDeadline, isChangeIntent, nowMillis) else null
     if (matchedExisting == null && (isChangeIntent || cancellation != null || possible.isNotEmpty())) {
         val candidates = exact.ifEmpty { possible }
         return review(
@@ -124,7 +137,7 @@ internal fun parseCampusEventClause(
                 detailAppend = carryNote?.takeUnless { it in matchedExisting.detail }
             )
         }
-        return review(listOfNotNull("无法确定通知中的具体时间，请对照原文选择日期和时间", placeWarning).joinToString("；"), checkTime = true, patch = patch)
+        return review(listOfNotNull(MessageTime.incompleteReview(timeText, referenceTimestampMillis, isChangeIntent), placeWarning).joinToString("；"), checkTime = true, patch = patch)
     }
 
     if (matchedExisting != null) {

@@ -127,6 +127,7 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(
             try {
                 locks.exclusively {
                     repository.clearData { NotificationCaptureStore.clearLocalSettings(getApplication()) }
+                    com.geomind.app.service.LocalAssistSettings.prefs(getApplication()).edit().clear().apply()
                     _pendingProposals.value = emptyList()
                     _selectedTaskIds.value = emptySet()
                     _routeDestination.value = null

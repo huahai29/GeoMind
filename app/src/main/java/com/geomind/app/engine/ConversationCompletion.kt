@@ -66,7 +66,8 @@ internal class ConversationCompletion {
     fun remember(proposal: ParsedProposalItem, task: TaskEntity, now: Long) {
         prune(now)
         anchors.remove(task.id)
-        if (proposal.action != ProposalAction.CREATE && proposal.action != ProposalAction.UPDATE) return
+        if (proposal.action != ProposalAction.CREATE && proposal.action != ProposalAction.UPDATE &&
+            !(proposal.action == ProposalAction.CANCEL && task.isCompleted && task.cancelledAtMillis != null)) return
         val conversation = proposal.conversation() ?: return
         val sentAt = proposal.sourceTimestampMillis ?: return
         if (sentAt <= 0L || now - sentAt !in 0..WINDOW || task.sourceTimestampMillis != sentAt) return
@@ -74,8 +75,24 @@ internal class ConversationCompletion {
         if (anchors.size > MAX_ANCHORS) anchors.remove(anchors.keys.first())
     }
 
+    private fun findRestoration(fragment: ParsedProposalItem, tasks: List<TaskEntity>, now: Long): ParsedProposalItem {
+        val conversation = fragment.conversation() ?: return fragment
+        val sent = fragment.sourceTimestampMillis ?: return fragment
+        if (now - sent !in 0..WINDOW) return fragment
+        val matches = tasks.filter { task ->
+            if (!CancelledSessionRestore.eligible(task, now)) return@filter false
+            val anchor = anchors[task.id] ?: return@filter false
+            anchor.conversation == conversation && anchor.version == task.version &&
+                anchor.sentAt == task.sourceTimestampMillis && sent > anchor.sentAt &&
+                CancelledSessionRestore.topicMatches(fragment.evidenceQuote, task.title)
+        }
+        val target = matches.singleOrNull() ?: return fragment.copy(candidates = matches)
+        return fragment.copy(targetTask = target, changeSummary = "恢复同会话中已取消的原事项，保留原时间和地点。")
+    }
+
     fun resolve(fragment: ParsedProposalItem, tasks: List<TaskEntity>, now: Long): ParsedProposalItem {
         prune(now)
+        if (fragment.isRestorationNotice) return findRestoration(fragment, tasks, now)
         if (fragment.routeLayer != LAYER || fragment.action != ProposalAction.NEEDS_REVIEW ||
             fragment.pendingAction != ProposalAction.UPDATE || fragment.targetTask != null) return fragment
         val conversation = fragment.conversation() ?: return fragment

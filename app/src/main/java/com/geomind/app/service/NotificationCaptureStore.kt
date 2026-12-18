@@ -20,10 +20,8 @@ import com.geomind.app.engine.ConversationMatch
 import com.geomind.app.engine.CustomMonitoredApp
 import com.geomind.app.engine.FollowedChatApp
 import com.geomind.app.engine.FollowedConversation
-import com.geomind.app.engine.MonitoredAppCatalog
 import com.geomind.app.engine.NotificationWhitelistConfig
 import com.geomind.app.engine.cleanConversationTitle
-import com.geomind.app.engine.migrateEnabledNotificationApps
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,6 +54,7 @@ object NotificationCaptureStore {
     private val reconnect = NotificationListenerReconnect(this, ::refreshSystemAccess) { context ->
         pruneInbox(context, granted = false, requireStillRevoked = true)
     }
+    val connecting = reconnect.connecting
     val needsReconnect = reconnect.needsReconnect
 
     @Synchronized
@@ -79,9 +78,6 @@ object NotificationCaptureStore {
 
     private const val PREF_NAME = "geomind_notification_whitelist"
     private const val KEY_MASTER = "master_enabled"
-    private const val KEY_GROUPS = "enabled_groups"
-    private const val PAUSED_PREFIX = "paused_apps_"
-    private const val KEY_APPS = "enabled_apps"
     private const val KEY_QQ_KEYWORDS = "qq_group_keywords"
     private const val KEY_CUSTOM_APPS = "custom_monitored_apps_json"
     private const val KEY_APP_CONVERSATIONS = "app_conversations_json"
@@ -234,6 +230,8 @@ object NotificationCaptureStore {
     internal fun recordVerifiedCandidate(appId: String, candidate: FollowedConversation) {
         val key = candidate.conversationKey ?: return
         val map = _verifiedCandidates.value
+        val existing = map[appId].orEmpty().firstOrNull { it.conversationKey == key }
+        if (existing != null && (candidate.name == "系统会话" || candidate.name.isBlank())) return
         val previous = map[appId].orEmpty().filterNot { it.conversationKey == key }
         _verifiedCandidates.value = map + (appId to (listOf(candidate.copy(
             name = cleanConversationTitle(candidate.name).ifBlank { "系统会话" })) + previous)
@@ -280,8 +278,6 @@ object NotificationCaptureStore {
             val appContext = context.applicationContext
             val prefs = appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             val master = prefs.getBoolean(KEY_MASTER, true)
-            val groupNames = prefs.getStringSet(KEY_GROUPS, null)
-            val apps = prefs.getStringSet(KEY_APPS, null) ?: MonitoredAppCatalog.defaultEnabledAppIds()
             val legacyQq = prefs.getString(KEY_QQ_KEYWORDS, null)
                 ?.takeUnless { it == "通知,班,实验,课程,体测" }
                 .orEmpty()
@@ -298,6 +294,7 @@ object NotificationCaptureStore {
             }
             val defaultSmsPkg = runCatching { Telephony.Sms.getDefaultSmsPackage(appContext) }.getOrNull()
             val customApps = parseCustomApps(prefs.getString(KEY_CUSTOM_APPS, null))
+            val selection = NotificationAppSelectionPreferences.read(prefs, customApps)
             val perAppConversations = parseAppConversations(prefs.getString(KEY_APP_CONVERSATIONS, null)).toMutableMap()
             followed.forEach { (chatApp, set) ->
                 if (set.isNotEmpty() && chatApp.appId !in perAppConversations) {
@@ -307,11 +304,8 @@ object NotificationCaptureStore {
             if (prefs.contains(KEY_OBSERVED_TITLES)) prefs.edit().remove(KEY_OBSERVED_TITLES).apply()
             _config.value = NotificationWhitelistConfig(
                 masterListenEnabled = master,
-                enabledAppIds = migrateEnabledNotificationApps(apps, groupNames) +
-                    apps.filter { it.startsWith("custom:") },
-                pausedGroupSelections = AppGroup.entries.mapNotNull { group ->
-                    prefs.getStringSet(PAUSED_PREFIX + group.name, null)?.let { group to it.toSet() }
-                }.toMap(),
+                enabledAppIds = selection.enabledAppIds,
+                pausedGroupSelections = selection.pausedGroupSelections,
                 followedConversations = followed,
                 appConversations = perAppConversations,
                 customApps = customApps,
@@ -337,18 +331,12 @@ object NotificationCaptureStore {
         val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putBoolean(KEY_MASTER, updated.masterListenEnabled)
-            .putStringSet(KEY_APPS, updated.enabledAppIds)
-            .also { editor ->
-                AppGroup.entries.forEach { group ->
-                    editor.putStringSet(PAUSED_PREFIX + group.name, updated.pausedGroupSelections[group])
-                }
-            }
+            .also { NotificationAppSelectionPreferences.write(it, updated) }
             .putString(KEY_CUSTOM_APPS, serializeCustomApps(updated.customApps))
             .putString(KEY_APP_CONVERSATIONS, serializeAppConversations(updated.appConversations))
             .putString(KEY_EXCLUDED_TITLES, serializeAppConversations(updated.excludedTitles.mapValues { (_, names) ->
                 names.map { FollowedConversation(it, ConversationMatch.EXACT) }.toSet()
             }))
-            .remove(KEY_GROUPS)
             .remove(KEY_QQ_KEYWORDS)
             .also { editor ->
                 FollowedChatApp.entries.forEach { app ->
@@ -409,7 +397,12 @@ object NotificationCaptureStore {
 
     @Synchronized
     fun clearLocalSettings(context: Context) {
-        updateConfig(context) { NotificationWhitelistConfig(masterListenEnabled = false, enabledAppIds = emptySet()) }
+        updateConfig(context) {
+            NotificationWhitelistConfig(
+                masterListenEnabled = false, enabledAppIds = emptySet(),
+                pausedGroupSelections = AppGroup.entries.associateWith { emptySet() }
+            )
+        }
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().remove(KEY_OBSERVED_TITLES).apply()
         clearMetricsAndPending()
     }

@@ -3,17 +3,16 @@ package com.geomind.app.engine
 import com.geomind.app.data.entity.PlaceEntity
 import com.geomind.app.data.entity.TaskCategory
 import java.time.Instant
-import java.time.LocalDate
 import java.time.MonthDay
 import java.time.ZoneId
 
 internal object CampusNotice {
-    private val mention = Regex("""^(?:@\s*(?:全体成员|所有人)\s*[,，:：]?\s*)+""")
+    private val mention = Regex("""^(?:[@＠]\s*(?:全体成员|所有人)\s*[,，:：]?\s*)+""")
     private val summaryPrefix = Regex("""^\s*[\[［(（【]?\s*\d+\s*条(?:新消息)?\s*[\]］)）】]\s*""")
     private val sender = Regex("""^([^:：\r\n]{1,48})[：:]\s*(?=\S)""")
     private val role = Regex("""学委|学习委员|班长|团支书|辅导员|教学秘书|任课老师|老师|课代表|助教|群管理员""")
     private val countedSender = Regex("""[（(]\s*\d+\s*条(?:新消息)?\s*[）)]$""")
-    private val eventWords = Regex("""毕业照|毕业合影|例会|志愿服务培训会|大学物理实验课?|大物实验课?|量子物理实验课?|物理实验课?|实验报告|高数作业|体测补测|年级大会|年级会议|培训会|培训讲座|班会|宣讲会|讲座|面试|答辩|体测|迎新""")
+    private val eventWords = Regex("""毕业照|毕业合影|例会|志愿服务培训会|大学物理实验课?|大物实验课?|量子物理实验课?|物理实验课?|实验报告|高数作业|体测补测|体质健康测试|体能测试|年级大会|年级会议|培训会|培训讲座|班会|宣讲会|讲座|面试|答辩|体测|迎新""")
     private val classSubject = Regex("""实验(?:课)?(?:[（(].*[)）])?$|课$|调课|换教室|教室调整""")
     private val studySubject = Regex("""作业|报告|论文|考试|补交|提交""")
     private val generic = setOf("作业", "报告", "实验", "课程", "课", "通知", "活动", "校园通知")
@@ -37,10 +36,10 @@ internal object CampusNotice {
         return body.trim()
     }
 
-    private const val EVENT = "毕业照|毕业合影|例会|班会|体测|面试|答辩|宣讲会|实验|课程|调课|停课|作业|报告|讲座|会议|打印|年级大会|年级会议|培训会|培训讲座"
+    private const val EVENT = "毕业照|毕业合影|例会|班会|体测|体质健康测试|体能测试|面试|答辩|宣讲会|实验|课程|调课|停课|作业|报告|讲座|会议|打印|年级大会|年级会议|培训会|培训讲座"
     private val event = Regex(EVENT)
-    private val strongEvent = Regex("班会|体测|面试|答辩|宣讲会|讲座|会议|迎新|停课|调课|物理实验|实验课")
-    private val note = Regex("""^(?:(?:另外|此外)[，,]?\s*)?(?:请|务必|记得|必须)?(?:提前|按时|准时)?(?:携带|带上|需带|必带|记得带|签到|互相转告|保持安静)""")
+    private val strongEvent = Regex("班会|体测|体质健康测试|体能测试|面试|答辩|宣讲会|讲座|会议|迎新|停课|调课|物理实验|实验课")
+    private val note = Regex("""^(?:(?:另外|此外)[，,]?\s*)?(?:请|务必|记得|必须)?(?:提前|按时|准时)?(?:携带|带上|需带|必带|记得带|签到|互相转告|保持安静|穿运动鞋)""")
     private val heading = Regex("""^(?:【[^】]+】\s*)?(?:(?:各位(?:同学|老师)|同学们|大家)[，,：:！! ]*)?(?:通知如下|安排如下|请互相转告|请查收|收到请回复)[：:。！! ]*$""")
     private val timeLabel = """(?:活动时间|上课时间|开始时间|截止时间|新时间|时间|日期)\s*[:：]"""
     private val placeLabel = """(?:活动地点|上课地点|集合地点|新地点|地点|场地|教室)\s*[:：]"""
@@ -49,8 +48,8 @@ internal object CampusNotice {
     private val clauseBoundary = Regex("""[；;。！？!?\n\r]+|[，,]\s*(?=(?:(?:另外|此外|还有|另通知|另有|其次|同时)|(?:志愿服务)?培训会|年级大会|(?:$EVENT)(?:补测|复试|课)?\s*(?:今天|明天|后天|周[一二三四五六日天]|\d{1,4}[年月日:：点])))""")
     private val markedTime = Regex("""(?:^|[\s，,：:])$timeLabel\s*([^\r\n，,；;。]+)""")
     private val markedPlace = Regex("""(?:^|[\s，,：:])$placeLabel\s*([^\r\n，,；;。！？]+)""")
-    private val venue = Regex("""[\p{IsHan}A-Za-z0-9]{0,24}(?:中心|会堂|礼堂|报告厅|会议室|体育馆|操场|图书馆|教学楼|实验楼|教室|号楼|楼(?=\s*[A-Za-z]?\d{2,6})|[一二三四五六]教|打印店|驿站|丰巢柜)\s*(?:[A-Za-z]?\d{1,6}(?:室|号)?|[一二三四五六七八九十]层)?|[A-Za-z]\d{2,6}(?:室|号)?""")
-    private val destination = Regex("""(?:在|前往|移至|改至|换到|调到|改到|调至|于|到)\s*([^在到，,。；;\n\r！？]{2,40}?)(?=举行|召开|进行|开始|集合|签到|报到|参加|上课|(?<=[0-9室])上(?=.{1,16}课)|(?<=[厅馆室楼])开(?=.{1,18}会)|开会|提交|[，,。；;\n\r！？]|$)""")
+    private val venue = Regex("""[\p{IsHan}A-Za-z0-9]{0,24}(?:中心|会堂|礼堂|报告厅|会议室|体育馆|田径场|操场|图书馆|教学楼|实验楼|教室|办公室|校医院|文印店|号楼|楼(?=\s*[A-Za-z]?\d{2,6})|[一二三四五六]教|打印店|驿站|丰巢柜)\s*(?:[A-Za-z]?\d{1,6}(?:室|号)?|[一二三四五六七八九十][楼层])?|[A-Za-z]\d{2,6}(?:室|号)?""")
+    private val destination = Regex("""(?:在|前往|去|移至|改至|换到|调到|改到|调至|于|到)\s*([^在到，,。；;\n\r！？]{2,40}?)(?=举行|召开|进行|开始|集合|签到|报到|参加|还书|归还|上课|(?<=[0-9室])上(?=.{1,16}课)|(?<=[厅馆室楼0-9])开(?=.{1,18}会)|开会|提交|领取|办理|打印|拿回|[，,。；;\n\r！？]|$)""")
     private val alternative = Regex("""或|任选|待定|待通知|二选一|[/／、]|[馆厅楼室场](?:和|及|与)""")
     private val nonVenue = Regex("""原定|原在|取消|不再|不在|不是|可能|拟定|待定|请勿|不要|无需|群里|群内|线上|腾讯会议""")
     private val entryPrefix = Regex("""^(?:(?:[（(]?\d{1,2}[.、）)]|[一二三四五六七八九十]+、)\s*|[-•]\s*)?""")
@@ -59,6 +58,7 @@ internal object CampusNotice {
         val value = entryPrefix.replaceFirst(text.trim(), "")
         if (value.length < 2 || field.containsMatchIn(value) || heading.matches(value) || note.containsMatchIn(value)) return false
         return event.containsMatchIn(value) ||
+            CampusAgenda.title(value) != null || CampusAssignment.from(value) != null ||
             ("迎新" in value && MessageTime.hasClock(value) && destination.containsMatchIn(value)) ||
             ("活动" in value && MessageTime.hinted(value)) ||
             (Regex("""图书馆|打印店""").containsMatchIn(value) && MessageTime.hinted(value))
@@ -67,41 +67,70 @@ internal object CampusNotice {
     fun isSupplement(text: String): Boolean = field.containsMatchIn(text) || note.containsMatchIn(text) ||
         requirement.containsMatchIn(text)
 
-    fun clauses(raw: String, canContinue: (String) -> Boolean = ::startsEvent): List<String> = buildList {
-        val text = raw.lineSequence().joinToString("\n") { cleanEnvelope(it) }
+    data class ScopedClause(
+        val text: String, val evidence: String, val dateContext: String? = null,
+        val question: Boolean = false
+    )
+
+    fun clauses(raw: String, canContinue: (String) -> Boolean = ::startsEvent): List<String> =
+        scopedClauses(raw, canContinue).map(ScopedClause::text)
+
+    fun scopedClauses(raw: String, canContinue: (String) -> Boolean = ::startsEvent): List<ScopedClause> = buildList {
+        val text = raw.replace("\r\n", "\n")
+        val boundaries = clauseBoundary.findAll(text).map {
+            Triple(it.range.first, it.range.last + 1, it.value)
+        }.toMutableList()
+        val hardBounds = listOf(0) + boundaries.flatMap { listOf(it.first, it.second) } + text.length
+        hardBounds.chunked(2).forEach { (left, right) ->
+            CampusAgenda.weakBoundaries(text.substring(left, right)).forEach { cut ->
+                val end = left + cut
+                // 逗号是分隔符，不应留作上一项的尾词。
+                var previous = end - 1
+                while (previous >= left && text[previous].isWhitespace()) previous--
+                val start = if (previous >= left && text[previous] in ",，") previous else end
+                boundaries += Triple(start, end, "")
+            }
+        }
         var start = 0
-        var end = 0
-        var sectionStart = -1
-        var acceptContinuation = false
-        fun accept(separator: String) {
-            val part = cleanEnvelope(text.substring(start, end))
-            if (part.length < 2) {
-                if (separator.count { it == '\n' } >= 2) acceptContinuation = false
-                return
-            }
-            if (unattachedField.containsMatchIn(part)) {
-                acceptContinuation = false
-                return
-            }
-            val continuation = isSupplement(part)
-            if (continuation) {
-                if (acceptContinuation && isNotEmpty()) {
-                    set(lastIndex, text.substring(sectionStart, end).trim())
+        var sectionStart = 0
+        var acceptsSupplement = false
+        var agendaDate: String? = null
+        fun accept(end: Int, separator: String) {
+            val evidence = text.substring(start, end).trim()
+            val part = evidence.lines().joinToString("\n") { cleanEnvelope(it) }.trim()
+            if (part.length >= 2) {
+                when {
+                    unattachedField.containsMatchIn(part) -> {
+                        acceptsSupplement = false
+                        agendaDate = null
+                    }
+                    isSupplement(part) -> if (acceptsSupplement && isNotEmpty()) {
+                        val expanded = text.substring(sectionStart, end).trim()
+                        set(lastIndex, last().copy(
+                            text = expanded.lines().joinToString("\n") { cleanEnvelope(it) }, evidence = expanded))
+                    }
+                    else -> {
+                        val timed = CampusAgenda.verifiedAction(part) && !ChangeIntent.matches(part)
+                        val knownDate = MessageTime.leadingDate(CampusAgenda.startText(part))
+                        val inherited = agendaDate.takeIf { timed && knownDate == null && !MessageTime.hasDateHint(part) }
+                        add(ScopedClause(part, evidence, inherited, separator.any { it == '?' || it == '？' }))
+                        sectionStart = start
+                        acceptsSupplement = canContinue(part)
+                        if (!timed || (knownDate == null && MessageTime.hasDateHint(part))) agendaDate = null
+                        else if (knownDate != null) agendaDate = knownDate
+                    }
                 }
-            } else {
-                add(part)
-                sectionStart = start
-                acceptContinuation = canContinue(part)
             }
-            if (separator.count { it == '\n' } >= 2) acceptContinuation = false
+            if (separator.count { it == '\n' } >= 2) {
+                acceptsSupplement = false
+                agendaDate = null
+            } else if (separator.any { it in "。！？!?" }) agendaDate = null
         }
-        for (separator in clauseBoundary.findAll(text)) {
-            end = separator.range.first
-            accept(separator.value)
-            start = separator.range.last + 1
+        for ((end, next, separator) in boundaries.sortedBy { it.first }) {
+            accept(end, separator)
+            start = next
         }
-        end = text.length
-        accept("")
+        accept(text.length, "")
     }
 
     fun timeText(text: String): String {
@@ -186,9 +215,9 @@ internal object CampusNotice {
         return Place(found.singleOrNull(), found.size > 1)
     }
 
-    fun pastedGroups(text: String, referenceMillis: Long?): List<PastedGroup> {
+    fun pastedGroups(text: String, referenceMillis: Long?, nowMillis: Long = System.currentTimeMillis()): List<PastedGroup> {
         val zone = ZoneId.systemDefault()
-        val reference = referenceMillis?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() } ?: LocalDate.now(zone)
+        val reference = referenceMillis?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() } ?: Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
         val groups = mutableListOf<PastedGroup>()
         val lines = mutableListOf<String>()
         var anchor: Long? = null
@@ -197,11 +226,11 @@ internal object CampusNotice {
             groups.add(PastedGroup(lines.joinToString("\n"), anchor))
             lines.clear()
         }
-        text.split('\n', '；', ';').forEach { raw ->
+        text.lines().forEach { raw ->
             val line = raw.trim()
             val header = datedSender.find(line)
             if (header == null) {
-                if (line.isNotEmpty()) lines.add(line)
+                if (line.isNotEmpty() || lines.isNotEmpty()) lines.add(line)
             } else {
                 flush()
                 anchor = runCatching {

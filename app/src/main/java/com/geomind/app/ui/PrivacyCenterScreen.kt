@@ -72,6 +72,7 @@ internal fun PrivacyCenterScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val connecting by NotificationCaptureStore.connecting.collectAsState()
     val reconnect by NotificationCaptureStore.needsReconnect.collectAsState()
     val notifEnabled by NotificationCaptureStore.hasSystemAccess.collectAsState()
     var permissions by remember(context) { mutableStateOf(TaskReminderScheduler.capabilities(context)) }
@@ -128,7 +129,12 @@ internal fun PrivacyCenterScreen(
                         }
                     }
                     if (notifEnabled && !connected && reconnect) {
-                        Text("系统连接已断开，请点「去管理」将知途开关关闭再重新打开即可恢复", color = BrandAmber)
+                        Text("6 秒内未收到系统连接回调。若刚清理后台，请点「去管理」关闭并重新开启知途通知使用权。可在应用详情检查自启动、允许后台活动及电池限制。", color = BrandAmber)
+                        Row {
+                            TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null))) }) { Text("应用详情") }
+                            TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }) { Text("电池管理") }
+                        }
                         TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
                             Text("去管理")
                         }
@@ -138,6 +144,8 @@ internal fun PrivacyCenterScreen(
                         granted = notifEnabled,
                         status = when {
                             !notifEnabled -> "未授权，不会接收通知"
+                            !connected && reconnect -> "已授权，系统尚未连接"
+                            !connected && connecting -> "已授权，正在重新连接"
                             !connected -> "已授权，等待系统连接"
                             else -> "已连接 ✓"
                         },
@@ -207,6 +215,7 @@ internal fun PrivacyCenterScreen(
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("智能解析与隐私保护", fontWeight = FontWeight.Bold)
+                    if (com.geomind.app.BuildConfig.DEBUG) LocalAssistControls()
                     NotificationRelayCard(notificationRelay, onEnableRelay, onConfigureRelay, onDisableRelay)
                     HorizontalDivider()
                     ToggleRow("应用锁", lockEnabled, onChangeLock)

@@ -10,6 +10,8 @@ import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.data.entity.TaskWriteReceipt
 import com.geomind.app.data.entity.UserFeedbackAction
+import com.geomind.app.engine.CancelledSessionRestore
+import com.geomind.app.engine.isRestorationNotice
 import com.geomind.app.engine.LocalTaskParser
 import com.geomind.app.engine.ParsedProposalItem
 import com.geomind.app.engine.ProposalAction
@@ -86,7 +88,19 @@ internal class ConfirmProposalUseCase @javax.inject.Inject constructor(
                         "已确认新建：${newTask?.title}"
                     }
                 }
-                ProposalAction.NEEDS_REVIEW -> "未修改事项，请按原文核对"
+                ProposalAction.NEEDS_REVIEW -> if (!proposal.isRestorationNotice) {
+                    "未修改事项，请按原文核对"
+                } else {
+                    val latest = proposal.targetTask?.let { taskDao.getById(it.id) }
+                    val reopened = latest?.let { CancelledSessionRestore.apply(proposal, it, now, chosenRemindAtMillis.takeIf { hasExplicitRemindChoice }) }
+                    if (latest == null || reopened == null) {
+                        replacement = proposal.copy(targetTask = null, candidates = emptyList(), changeSummary = CancelledSessionRestore.MANUAL)
+                        return@withTransaction "原事项已变化或不能安全恢复，请手动核对"
+                    }
+                    repository.writeTaskRevision(latest, reopened, proposal.evidenceQuote, proposal.sourceApp, proposal.operationId)
+                    update = reopened
+                    reopened.changeSummary
+                }
                 ProposalAction.CANCEL, ProposalAction.UPDATE -> {
                     val latest = proposal.targetTask?.let { taskDao.getById(it.id) }
                     when {

@@ -57,7 +57,8 @@ internal fun extractRawPlace(clause: String): String? {
         .find(clause)?.value
 }
 
-internal fun extractCarryItem(clause: String): String? {
-    val m = Regex("""(?:记得带|必带|携带|需带|请带|带上|准备|交一份|提交)\s*([A-Za-z0-9\u4e00-\u9fa5、和]{2,14})""").find(clause)
+internal fun extractCarryItem(clause: String, includeSubmission: Boolean = true): String? {
+    val submission = if (includeSubmission) "|提交" else ""
+    val m = Regex("""(?:记得带|必带|携带|需带|请带|带上|准备|交一份$submission)\s*([A-Za-z0-9\u4e00-\u9fa5、和]{2,24})""").find(clause)
     return m?.groupValues?.getOrNull(1)?.let { "必带/要求：$it" }
 }
