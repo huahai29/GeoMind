@@ -28,20 +28,29 @@ internal fun assistedItems(
         val line = part.evidence.trim()
         val key = ChangeIntent.canonical(line)
         if (key.isBlank() || !seen.add(key) || covered.any { key in it || it in key } ||
-            part.question || ChangeIntent.matches(line) || ChangeIntent.chat(line) ||
+            part.question || IntentSummary.irrelevant(line) || ChangeIntent.matches(line) || ChangeIntent.chat(line) ||
             skipIntent.containsMatchIn(line) || CampusAgenda.notActionable(line)) continue
         val score = model.score(line) ?: continue
         probe?.invoke(Step.AB_SCORED, 1)
         probe?.invoke(Step.ASSIST_SCORE, (score.value * 1_000_000).roundToInt())
         if (!score.isCandidate) continue
-        val title = Scrubber.clean(masker.maskText(line)).take(80)
-        if (tasks.any { !it.isCompleted && it.title == title }) continue
-        val whenText = if (MessageTime.hasDateHint(line)) line else part.dateContext.orEmpty() + line
+        val title = IntentSummary.title(masker.maskText(line))
+
+        val whenText = IntentSummary.timeText(if (MessageTime.hasDateHint(line)) line else part.dateContext.orEmpty() + line)
         val due = if (MessageTime.hasClock(whenText) && !MessageTime.ambiguousClock(whenText))
             MessageTime.parse(whenText, reference) else null
+        if (tasks.any { !it.isCompleted && it.title == title && it.sourceQuote == line && it.deadlineMillis == due }) continue
         val place = CampusNotice.place(line, places)
+        val amount = IntentSummary.amount(line)
+        val details = listOfNotNull(
+            if (due == null) IntentSummary.partial(whenText, reference) else null,
+            amount,
+            if ("群文件" in line) "提交至群文件" else null,
+            Scrubber.clean(masker.maskText(line)).take(180).takeUnless { it == title }
+        ).joinToString(" · ").ifBlank { null }
         items += ParsedProposalItem(ProposalAction.CREATE,
-            patch = TaskPatch(title = title, category = TaskCategory.LIFE, deadlineMillis = due,
+            patch = TaskPatch(title = title, detailAppend = details, deadlineMillis = due,
+                category = if (amount != null && "电费" in title) TaskCategory.BILL else TaskCategory.LIFE,
                 placeKeyword = place.name.takeUnless { place.uncertain }),
             timeUncertain = due == null && MessageTime.hinted(whenText),
             evidenceQuote = line, maskedPreview = Scrubber.clean(masker.maskText(line)), sourceApp = source,

@@ -14,6 +14,17 @@ internal fun Step.status(n: Int): String = when (this) {
 }
 
 internal fun Step.explanation(): String = when (this) {
+    Step.REBIND_AUTO -> "自动请求系统重连"
+    Step.REBIND_MANUAL -> "手动请求系统重连"
+    Step.REBIND_TIMEOUT -> "6 秒内未收到连接回调"
+    Step.REBIND_ERROR -> "系统重连请求抛出异常"
+    Step.REBIND_SKIPPED -> "手动请求过密或已连接"
+    Step.REBIND_RETRY -> "重试系统重连"
+    Step.CLOUD_IO -> "云端通信异常"
+    Step.CLOUD_HTTP -> "云端 HTTP 错误码"
+    Step.CLOUD_TIMEOUT -> "云端响应超时"
+    Step.CLOUD_INVALID -> "云端返回或配置异常"
+    Step.TITLE_POLISHED -> "已采用云端标题，保留本地字段"
     Step.REFERENCE_NOW -> "手动粘贴允许按导入日期推算"
     Step.MODEL_ENABLED -> "正式小模型可用且已开启"
     Step.CLOUD_AVAILABLE -> "云解析器可用"

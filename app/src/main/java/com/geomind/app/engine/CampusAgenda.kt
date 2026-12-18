@@ -7,7 +7,7 @@ package com.geomind.app.engine
 internal object CampusAgenda {
     private val intro = Regex("""^(?:各位(?:同学|老师)|同学们|大家|另外|此外|还有|顺便通知)[\s，,：:]+""")
     private val course = Regex("""(?:[\d室]上|开始上)([\p{IsHan}A-Za-z0-9]{2,24}课)(?=[，,。；;！!？?\s]|$)""")
-    private val namedEvent = Regex("""(?:进行|参加|举行|召开|开)([\p{IsHan}A-Za-z0-9]{0,20}?(?:体质健康测试|体能测试|补课|考试|讨论会|班会|答辩|体测))(?!成绩|结果|结束)""")
+    private val namedEvent = Regex("""(?:进行|参加|举行|召开|开)([\p{IsHan}A-Za-z0-9]{0,20}?(?:体质健康测试|体能测试|补课|考试|讨论会|班级会议|班会|答辩|体测))(?!成绩|结果|结束)""")
     private val returns = Regex("""(?:去|到|前往)图书馆(?:[一二三四五六七八九十\d]+[楼层])?(还书|归还(?:《[^》\r\n]+》)?)""")
     private val timedAction = Regex("""(?:去|前往|在|参加|举行|进行|召开|开班会|开会|提交|上传|归还|还书|缴费|充值)""")
     private val topic = Regex("""体测|体质健康测试|体能测试|考试|讨论会|班会|答辩|补课|(?:提交|上传|上交)|还书|归还""")
@@ -42,6 +42,7 @@ internal object CampusAgenda {
         return course.find(main)?.groupValues?.get(1)
             ?: namedEvent.find(main)?.groupValues?.get(1)
             ?: returns.find(main)?.groupValues?.get(1)
+            ?: "领取体检报告".takeIf { "领取体检报告" in main }
     }
 
     fun verifiedAction(text: String): Boolean = !notActionable(text) && shapedAction(text)

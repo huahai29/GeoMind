@@ -28,6 +28,15 @@ internal fun LocalAssistControls() {
             prefs.edit().putBoolean(LocalAssistSettings.REFERENCE, it).apply()
         })
     }
+    var polish by remember { mutableStateOf(prefs.getBoolean("polish", false)) }
+    Row {
+        Text("允许 L2 优化过长或笼统的标题", Modifier.weight(1f))
+        Switch(polish, {
+            polish = it
+            prefs.edit().putBoolean("polish", it).apply()
+        })
+    }
+    Text("默认关闭。仍需云端授权，会发送对应脱敏片段，仅采纳标题，不改时间地点。", style = MaterialTheme.typography.bodySmall)
     HorizontalDivider()
 }
 

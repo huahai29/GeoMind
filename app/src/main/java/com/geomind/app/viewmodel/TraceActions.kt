@@ -22,8 +22,8 @@ internal class TraceActions(private val ctx: Context, private val scope: Corouti
     fun clear() { flowTrace.clear(); status.value = "" }
     fun photoMime(id: UUID) = flowTrace.photo(id)?.mime
     fun deletePhoto(id: UUID) = flowTrace.deletePhoto(id)
-    fun export(uri: Uri, ids: Set<UUID>?) = write {
-        DiagnosticExports.write(ctx, uri, ids)
+    fun export(uri: Uri, ids: Set<UUID>?, combined: Boolean = false) = write {
+        DiagnosticExports.write(ctx, uri, ids, combined)
     }
     fun exportPhoto(uri: Uri, id: UUID) = write { DiagnosticExports.writePhoto(ctx, uri, id) }
     private fun write(op: () -> Unit) {

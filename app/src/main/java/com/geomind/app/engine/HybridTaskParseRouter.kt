@@ -48,6 +48,7 @@ class HybridTaskParseRouter(
         referenceTimestampMillis: Long? = messageTimestampMillis,
         probe: ((Step, Int) -> Unit)?,
         assist: PortableIntentClassifier? = null,
+        polish: Boolean = false,
         allowCloud: () -> Boolean = { true }
     ): HybridParseResult {
         probe?.invoke(Step.MODEL_ENABLED, if (assist != null) 1 else 0)
@@ -83,7 +84,12 @@ class HybridTaskParseRouter(
         }
 
         // 复杂口语/多事项/疑似变更 -> 尝试走全请求脱敏 L2 DeepSeek
-        val cloudInput = l2Parser?.let { selectCloudInput(cloudBody, localProposals) }
+        val polishable = localProposals.filter { polish && it.targetTask == null &&
+            it.pendingAction == null && it.action in listOf(ProposalAction.CREATE, ProposalAction.NEEDS_REVIEW) &&
+            (it.patch.title == "校园通知" || (it.routeLayer == ASSIST_LAYER && it.patch.title.orEmpty().length > 16)) &&
+            !ChangeIntent.matches(it.evidenceQuote) && !PRIVATE_CONTEXT.containsMatchIn(it.evidenceQuote) &&
+            !com.geomind.app.diagnostics.Scrubber.containsCredential(it.evidenceQuote) }
+        val cloudInput = l2Parser?.let { selectCloudInput(cloudBody, localProposals - polishable.toSet()) }
         val review = if (l2Parser != null && PRIVATE_CONTEXT.containsMatchIn(cloudBody)) {
             "含隐私信息的片段仅在本机核对"
         } else null
@@ -105,9 +111,24 @@ class HybridTaskParseRouter(
                 for (cloud in l2Proposals) {
                     val quote = cloud.evidenceQuote.trim()
                     val source = cloudInput.lineSequence().singleOrNull { quote.isNotEmpty() && quote in it } ?: continue
+                    val original = polishable.singleOrNull { it.evidenceQuote.trim() == source }
+                    if (original != null) {
+                        val title = cloud.patch.title?.trim().orEmpty()
+                        val pos = pending.indexOf(original)
+                        if (pos >= 0 && cloud.action == ProposalAction.CREATE && title.length in 2..20 &&
+                            title != "校园通知" && title != original.patch.title &&
+                            title.all { it.isLetterOrDigit() || it == ' ' } &&
+                            title in source &&
+                            !ChangeIntent.matches(title)) {
+                            pending[pos] = original.copy(patch = original.patch.copy(title = title),
+                                routeLayer = original.routeLayer + "+L2_TITLE")
+                            probe?.invoke(Step.TITLE_POLISHED, 1)
+                        }
+                        continue
+                    }
                     val index = pending.indexOfFirst { quote in it.evidenceQuote || it.evidenceQuote in source }
                     val local = pending.getOrNull(index)
-                    if (local != null && (local.routeLayer == ASSIST_LAYER || ChangeIntent.decision(local) != RouteDecision.NEED_CLOUD)) continue
+                    if (local != null && (local.routeLayer.endsWith("+L2_TITLE") || local.routeLayer == ASSIST_LAYER || ChangeIntent.decision(local) != RouteDecision.NEED_CLOUD)) continue
                     if (ChangeIntent.question(cloudBody) && cloud.action == ProposalAction.CANCEL) continue
                     val scoped = cloud.copy(referenceTimestampMillis = referenceTimestampMillis)
                     val linked = ChangeIntent.protectUnknownChange(linkCloud(scoped, source, local, activeTasks))
@@ -119,6 +140,13 @@ class HybridTaskParseRouter(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val http = Regex("DeepSeek HTTP ([0-9]{3})").matchEntire(e.message.orEmpty())
+                when {
+                    http != null -> probe?.invoke(Step.CLOUD_HTTP, http.groupValues[1].toInt())
+                    e is java.net.SocketTimeoutException || e.message == "云解析总时限已到" -> probe?.invoke(Step.CLOUD_TIMEOUT, 1)
+                    e is java.io.IOException -> probe?.invoke(Step.CLOUD_IO, 1)
+                    else -> probe?.invoke(Step.CLOUD_INVALID, 1)
+                }
                 probe?.invoke(Step.CLOUD_FALLBACK, localProposals.size)
                 HybridParseResult(
                     proposals = localProposals,
@@ -186,9 +214,9 @@ class HybridTaskParseRouter(
     }
 
     private fun selectCloudInput(body: String, localProposals: List<ParsedProposalItem>): String? {
-        val localQuotes = localProposals.filter { it.routeLayer == ASSIST_LAYER || ChangeIntent.decision(it) != RouteDecision.NEED_CLOUD }.map { it.evidenceQuote.trim() }.filter { it.isNotEmpty() }
+        val localQuotes = localProposals.filter { it.patch.title == "校园通知" || it.routeLayer == ASSIST_LAYER || ChangeIntent.decision(it) != RouteDecision.NEED_CLOUD }.map { it.evidenceQuote.trim() }.filter { it.isNotEmpty() }
         val fragments = body.split(CLOUD_FRAGMENT_SEPARATOR).map(String::trim).filter { fragment ->
-            fragment.length >= 4 && !ChangeIntent.chat(fragment) && !PRIVATE_CONTEXT.containsMatchIn(fragment) &&
+            fragment.length >= 4 && !IntentSummary.irrelevant(fragment) && !ChangeIntent.chat(fragment) && !PRIVATE_CONTEXT.containsMatchIn(fragment) &&
                 localQuotes.none { quote -> fragment in quote || quote in fragment }
         }
         if (fragments.size > 8) return null

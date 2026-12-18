@@ -19,6 +19,9 @@ internal fun FlowDiagnosticCenter(actions: TraceActions) {
     val panel by actions.panel.collectAsState()
     val message by actions.message.collectAsState()
     var checked by remember { mutableStateOf(emptySet<UUID>()) }
+    var expanded by remember { mutableStateOf(false) }
+    var limit by remember { mutableStateOf(10) }
+    var combined by rememberSaveable { mutableStateOf(false) }
     var exporting by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var photo by rememberSaveable { mutableStateOf<UUID?>(null) }
     var confirmPhoto by remember { mutableStateOf<UUID?>(null) }
@@ -27,7 +30,7 @@ internal fun FlowDiagnosticCenter(actions: TraceActions) {
         it?.let { uri -> actions.export(uri, null) }
     }
     val sampleFile = rememberLauncherForActivityResult(CreateDocument("application/json")) {
-        if (it != null && exporting.isNotEmpty()) actions.export(it, exporting.map(UUID::fromString).toSet())
+        if (it != null && exporting.isNotEmpty()) actions.export(it, exporting.map(UUID::fromString).toSet(), combined)
         exporting = arrayListOf()
     }
     val photoResult: (android.net.Uri?) -> Unit = { uri ->
@@ -36,11 +39,23 @@ internal fun FlowDiagnosticCenter(actions: TraceActions) {
     }
     val pngFile = rememberLauncherForActivityResult(CreateDocument("image/png"), photoResult)
     val jpegFile = rememberLauncherForActivityResult(CreateDocument("image/jpeg"), photoResult)
-    Disclosure("开发测试记录 · V3.1 · " + if (panel.active) "记录中" else "已停止") {
+    Disclosure("开发测试记录 · V3.2 · " + if (panel.active) "记录中" else "已停止") {
         Text("只在当前进程有效。记录已勾选应用的来件、刷新、导入及解析阶段，不含通知正文、群名、原图或系统标识。最多 1000 个步骤，导出含版本、机型、系统版本和采样时间。系统没回调时无法证明收过通知。")
-        Button({ actions.session(!panel.active); checked = emptySet() }) {
+        Button({ actions.session(!panel.active); checked = emptySet(); expanded = false; limit = 10 }) {
             Text(if (panel.active) "停止记录（暂留本次数据）" else "开始测试并记录脱敏样本（替换上次）")
         }
+        if (panel.samples.isNotEmpty()) TextButton({
+            checked = if (checked.containsAll(panel.samples.map { it.id })) emptySet() else panel.samples.map { it.id }.toSet()
+        }) { Text("全选 / 取消全选 · 导出含文案、判断步骤和纠错") }
+        val selected = checked.intersect(panel.samples.map { it.id }.toSet())
+        TextButton({ combined = false; exporting = selected.mapTo(arrayListOf()) { it.toString() }; sampleFile.launch("GeoMind-selected-samples.json") }, enabled = selected.isNotEmpty()) {
+            Text("我已核对，导出选中的 ${selected.size} 条样本")
+        }
+        if (panel.samples.isNotEmpty()) Button({
+            combined = true
+            exporting = selected.mapTo(arrayListOf()) { it.toString() }
+            sampleFile.launch("GeoMind-review.json")
+        }, enabled = selected.isNotEmpty()) { Text("导出选中样本 + 全部诊断步骤") }
         Text("步骤：${panel.eventCount}，已淘汰：${panel.evicted}")
         panel.recent.forEach { Text("${it.id.toString().take(8)} · ${it.step.explanation()}（${it.count}）", style = MaterialTheme.typography.bodySmall) }
         TextButton({ traceFile.launch("GeoMind-steps.json") }, enabled = panel.eventCount > 0) { Text("只导出诊断步骤") }
@@ -63,10 +78,11 @@ internal fun FlowDiagnosticCenter(actions: TraceActions) {
             }
         }
         if (panel.samples.isNotEmpty()) TextButton({
-            checked = if (checked.containsAll(panel.samples.map { it.id })) emptySet() else panel.samples.map { it.id }.toSet()
-        }) { Text("全选 / 取消全选 · 导出含文案、判断步骤和纠错") }
-        panel.samples.forEach { s -> key(s.id) {
-            Text("${s.entry} · ${s.input.take(42)}", style = MaterialTheme.typography.bodySmall)
+            expanded = !expanded
+            limit = 10
+        }) { Text(if (expanded) "收起测试样本" else "查看测试样本（${panel.samples.size}）") }
+        if (expanded) panel.samples.take(limit).forEach { s -> key(s.id) {
+            Text("${s.entry} · ${s.input.take(70)}", maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
             Text(s.output.lineSequence().firstOrNull().orEmpty(), style = MaterialTheme.typography.bodySmall)
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Checkbox(s.id in checked, { v -> checked = if (v) checked + s.id else checked - s.id })
@@ -74,10 +90,7 @@ internal fun FlowDiagnosticCenter(actions: TraceActions) {
                 TextButton({ actions.delete(s.id); checked -= s.id }) { Text("删除") }
             }
         } }
-        val selected = checked.intersect(panel.samples.map { it.id }.toSet())
-        TextButton({ exporting = selected.mapTo(arrayListOf()) { it.toString() }; sampleFile.launch("GeoMind-selected-samples.json") }, enabled = selected.isNotEmpty()) {
-            Text("我已核对，导出选中的 ${selected.size} 条样本")
-        }
+        if (expanded && limit < panel.samples.size) TextButton({ limit += 10 }) { Text("加载更多（每次 10 条）") }
         TextButton({ confirmClear = true }) { Text("停止并清空测试记录、样本和原图") }
         if (message.isNotEmpty()) Text(message)
     }

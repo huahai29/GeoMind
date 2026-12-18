@@ -12,6 +12,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class CaptureGuardTest {
+    @Test fun explicitRetryDoesNotWaitForAutomaticCooldown() {
+        val throttle = RebindThrottle()
+        assertTrue(throttle.request(0,true,false))
+        assertTrue(throttle.request(5,true,false,true))
+        assertFalse(throttle.request(6,true,false,true))
+        assertFalse(throttle.request(2006,false,false,true))
+        assertFalse(throttle.request(2006,true,true,true))
+        assertTrue(throttle.request(2006,true,false,true))
+    }
     private val qq = "com.tencent.mobileqq"
     private val config = NotificationWhitelistConfig(enabledAppIds = setOf("qq","wechat","dingtalk"))
     private val allowed = config.withAppConversations("qq", setOf(FollowedConversation("班会群", ConversationMatch.EXACT, "fixture-allow")))

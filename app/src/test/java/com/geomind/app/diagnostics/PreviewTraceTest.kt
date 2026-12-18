@@ -36,6 +36,10 @@ class PreviewTraceTest {
         assertEquals(1,selected.length()); assertEquals("PREVIEW_ON",selected.getJSONObject(0).getString("source"))
         assertFalse(samples.toString().contains(off.id.toString()))
         assertTrue(samples.toString().contains("ASSIST_SCORE"))
+        val combined = DiagnosticExports.payload(session,setOf(on.id),35,true)
+        assertEquals(1, combined.getJSONArray("samples").length())
+        assertEquals(session.events().size, combined.getJSONArray("events").length())
+        assertFalse(combined.toString().contains("3-5-728"))
     }
     @Test fun enabledProbeWithoutSampleModeDoesNotKeepTextOrOriginals() {
         val session = TraceSession()

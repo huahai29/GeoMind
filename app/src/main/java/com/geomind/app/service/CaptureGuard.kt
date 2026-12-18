@@ -84,14 +84,16 @@ internal data class CaptureTicket(val generation: Long, val pkg: String, val con
 
 internal class RebindThrottle {
     private var last: Long? = null
-    fun reset() { last = null }
+    private var lastManual: Long? = null
+    fun reset() { last = null; lastManual = null }
 
     fun stillWaiting(startedAt: Long, granted: Boolean, connected: Boolean) =
         granted && !connected && last == startedAt
 
     fun request(now: Long, granted: Boolean, connected: Boolean, manual: Boolean = false): Boolean {
         val cooldown = if (manual) 2_000L else 30_000L
-        if (!granted || connected || last?.let { now - it < cooldown } == true) return false
+        if (!granted || connected || (if (manual) lastManual else last)?.let { now - it < cooldown } == true) return false
+        if (manual) lastManual = now
         last = now
         return true
     }

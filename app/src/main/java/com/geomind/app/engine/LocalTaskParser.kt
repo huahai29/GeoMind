@@ -36,7 +36,7 @@ class LocalTaskParser(
 
         for (segment in clauses) {
             val clause = segment.text
-            if (ChangeIntent.chat(clause) || CampusAgenda.notActionable(clause, segment.question)) continue
+            if ((!ChangeIntent.matches(clause) && IntentSummary.irrelevant(clause)) || ChangeIntent.chat(clause) || CampusAgenda.notActionable(clause, segment.question)) continue
             val parsed = parseSingleClause(
                 clause = clause,
                 sourceApp = sourceApp,

@@ -270,6 +270,8 @@ internal fun ProposalDiffConfirmDialog(
                 if (proposal.sourceType == SourceType.SHARE_OCR) OcrCorrection(proposal, saving, onCorrectOcr)
                 val source = if (importedFragment) "本地补全" else if (supplement) "同会话补充" else when (proposal.routeLayer) {
                     com.geomind.app.engine.ASSIST_LAYER -> "L1.5 · 本地小模型补充，请核实"
+                    "L1.5_LOCAL+L2_TITLE" -> "L1.5 · 本地小模型，L2 优化标题"
+                    "L1_LOCAL+L2_TITLE" -> "L1 · 本地规则，L2 优化标题"
                     "L1_LOCAL" -> "L1 · 本地规则"
                     "L2_DEEPSEEK" -> "L2 · DeepSeek"
                     else -> proposal.routeLayer

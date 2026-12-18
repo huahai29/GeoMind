@@ -10,12 +10,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object DiagnosticExports {
-    fun write(context: Context, uri: Uri, sampleIds: Set<UUID>?) {
-        val payload = payload(flowTrace, sampleIds, Build.VERSION.SDK_INT).put("deviceModel", Build.MODEL.take(60))
+    fun write(context: Context, uri: Uri, sampleIds: Set<UUID>?, combined: Boolean = false) {
+        val payload = payload(flowTrace, sampleIds, Build.VERSION.SDK_INT, combined).put("deviceModel", Build.MODEL.take(60))
         requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(payload.toString(2)) }
     }
-    internal fun payload(session: TraceSession, sampleIds: Set<UUID>?, apiLevel: Int): JSONObject {
-        val body = JSONObject().put("schema", 1).put("fixVersion", "3.1").put("build", BuildConfig.VERSION_NAME)
+    internal fun payload(session: TraceSession, sampleIds: Set<UUID>?, apiLevel: Int, combined: Boolean = false): JSONObject {
+        val body = JSONObject().put("schema", 1).put("fixVersion", "3.2").put("build", BuildConfig.VERSION_NAME)
             .put("revision", BuildConfig.DIAGNOSTIC_REVISION).put("androidApi", apiLevel)
         if (sampleIds != null) {
             body.put("kind", "reviewed_samples").put("samples", JSONArray().apply {
@@ -39,6 +39,11 @@ internal object DiagnosticExports {
                 session.events().forEach { e -> put(JSONObject().put("id", e.id.toString()).put("source", e.entry.name)
                     .put("step", e.step.name).put("resultType", e.step.status(e.count)).put("meaning", e.step.explanation()).put("count", e.count).put("wallMillis", e.wallMillis).put("elapsedMs", e.elapsedMillis)) }
             })
+        }
+        if (combined && sampleIds != null) {
+            val trace = payload(session, null, apiLevel)
+            body.put("kind", "reviewed_samples_and_trace").put("events", trace.getJSONArray("events"))
+                .put("evicted", trace.getLong("evicted"))
         }
         return body
     }

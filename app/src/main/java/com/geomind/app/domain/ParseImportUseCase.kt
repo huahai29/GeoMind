@@ -31,6 +31,7 @@ internal class ParseImportUseCase @javax.inject.Inject constructor(
         val router = connection?.router ?: HybridTaskParseRouter(localParser)
         return router.parseTraced(rawText, sourceApp, messageTimestampMillis, activeTasks, knownPlaces,
             referenceTimestampMillis = referenceTimestampMillis,
+            polish = com.geomind.app.service.LocalAssistSettings.prefs(ctx).getBoolean("polish", false),
             assist = com.geomind.app.service.LocalAssistSettings.model(ctx),
             probe = trace?.let { t -> { s, n -> flowTrace.mark(t, s, n) } },
             allowCloud = gate.permission(ticket) {

@@ -68,10 +68,35 @@ class GeoMindNotificationListener : NotificationListenerService() {
         }
     }
 
+    private var discovery: kotlinx.coroutines.Job? = null
+
+    // Rankings can arrive after the notification. Recheck only active, authorized metadata.
+    override fun onNotificationRankingUpdate(rankingMap: RankingMap?) {
+        super.onNotificationRankingUpdate(rankingMap)
+        scheduleDiscovery()
+    }
+
+    private fun scheduleDiscovery() {
+        if (discovery?.isActive == true) return
+        discovery = serviceScope.launch {
+            kotlinx.coroutines.delay(750)
+            val store = NotificationCaptureStore
+            synchronized(store) {
+                if (!store.ownsListenerConnection(connectionOwner) || store.isClearing ||
+                    !store.refreshSystemAccess(applicationContext)) return@synchronized
+                val config = store.config.value
+                if (!config.masterListenEnabled) return@synchronized
+                config.allApps().filter { it.id in setOf("qq", "wechat") && it.packages.any(config::isPackageAllowed) }
+                    .forEach { store.mergeActiveTitlesForApp(it.id, it.packages) }
+            }
+        }
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         NotificationCaptureStore.ensureLoaded(applicationContext)
         NotificationCaptureStore.listenerConnected(applicationContext, connectionOwner, ::readActiveConversationCandidates)
+        scheduleDiscovery()
     }
 
     override fun onListenerDisconnected() {
@@ -108,6 +133,12 @@ class GeoMindNotificationListener : NotificationListenerService() {
                     else -> Entry.OTHER_SELECTED_APP
                 })
                 val key = verifiedConversationKey(sbn, rankings, getSystemService(UserManager::class.java)) { flowTrace.mark(trace, it) }
+                if (com.geomind.app.engine.FollowedChatApp.forPackage(pkg) != null) {
+                    if (key == null) scheduleDiscovery()
+                    else config.findAppByPackage(pkg)?.let {
+                        store.recordVerifiedCandidate(it.id, FollowedConversation("系统会话", ConversationMatch.EXACT, key))
+                    }
+                }
                 AndroidCaptureReader.read(notification, pkg, sbn.postTime, config, store.guard, key, trace) { raw ->
                     if (key != null && raw != null) config.findAppByPackage(pkg)?.let {
                         flowTrace.mark(trace, Step.VERIFIED_CANDIDATE)
@@ -210,6 +241,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
             val result = (connection?.router ?: offlineRouter).parseTraced(
                 extracted.parsingText, extracted.sourceLabel, timestamp, activeTasks, allPlaces,
                 cloudBody = extracted.cloudBody,
+                polish = com.geomind.app.service.LocalAssistSettings.prefs(applicationContext).getBoolean("polish", false),
                 assist = com.geomind.app.service.LocalAssistSettings.model(applicationContext),
                 probe = trace?.let { t -> { s, n -> flowTrace.mark(t, s, n) } },
                 referenceTimestampMillis = reference,

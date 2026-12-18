@@ -7,9 +7,10 @@ internal data class CampusAssignment(
     val details: List<String>
 ) {
     companion object {
-        private const val OBJECT = """[\p{IsHan}A-Za-z0-9·]{1,26}?(?:实验报告|报告|作文|论文|作业)"""
+        private const val OBJECT = """[\p{IsHan}A-Za-z0-9·]{1,26}?(?:实验报告|报告|作文|论文|作业|课程设计)"""
         private const val SUBMISSION_FOLLOWS = """(?=\s*(?:请|需要|须|应|要|提交|上传|上交|交到))"""
         private val markedSubject = Regex("""(?:把|将)($OBJECT)$SUBMISSION_FOLLOWS""")
+        private val trailingSubject = Regex("""(?:提交|上传|上交)($OBJECT)(?=至|到|[，,。；;]|$)""")
         private val leadingSubject = Regex("""^($OBJECT)$SUBMISSION_FOLLOWS""")
         private val submission = Regex("""提交|上传|上交|交到""")
         private val destination = Regex("""(?:提交|上传)(?:至|到)|交到""")
@@ -22,7 +23,7 @@ internal data class CampusAssignment(
         fun from(clause: String): CampusAssignment? {
             if (negative.containsMatchIn(clause) || !submission.containsMatchIn(clause)) return null
             val body = CampusAgenda.startText(clause)
-            val match = markedSubject.find(body) ?: leadingSubject.find(body) ?: return null
+            val match = markedSubject.find(body) ?: leadingSubject.find(body) ?: trailingSubject.find(body) ?: return null
             val raw = match.groupValues[1].takeUnless(MessageTime::hinted) ?: return null
             if (!MessageTime.hasClock(body) && !MessageTime.hasDateHint(body)) return null
             val receiver = destination.find(body)?.let { body.substring(it.range.last + 1).trimStart() }.orEmpty()

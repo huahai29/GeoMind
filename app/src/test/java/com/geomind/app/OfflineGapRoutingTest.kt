@@ -72,6 +72,50 @@ class OfflineGapRoutingTest {
             "周五之前把实习协议交到辅导员办公室", emptyList()).name)
     }
 
+    @Test fun version32Replay() = runBlocking {
+        val base = java.time.LocalDate.of(2026,12,18).atStartOfDay(java.time.ZoneId.systemDefault())
+        suspend fun parse(text: String) = HybridTaskParseRouter().parseTraced(text,"粘贴",null,emptyList(),emptyList(),
+            referenceTimestampMillis = base.toInstant().toEpochMilli(), probe = null, assist = model).proposals
+        val three = parse("明天上午十点在教学楼B301进行高等数学补课，后天下午四点在南区田径场参加体测，下周一晚上八点前提交计算机组成原理实验报告。")
+        assertEquals(three.toString(), listOf("高等数学补课","体测","提交计算机组成原理实验报告"), three.map { it.patch.title })
+        assertEquals(listOf(34L,64L,92L).map { base.plusHours(it).toInstant().toEpochMilli() }, three.map { it.patch.deadlineMillis })
+        val db = parse("上周布置的那个数据库小项目大家抓紧弄一下，周五晚上九点之前丢到群文件里面。").single()
+        assertEquals("提交数据库小项目", db.patch.title)
+        assertEquals(base.plusHours(21).toInstant().toEpochMilli(), db.patch.deadlineMillis)
+        val umbrella = parse("明天出门记得带伞").single()
+        assertEquals("出门带伞", umbrella.patch.title)
+        assertNull(umbrella.patch.deadlineMillis)
+        assertTrue(umbrella.patch.detailAppend.orEmpty().contains("2026-12-19"))
+    }
+
+    @Test fun labelsAndNegatives() = runBlocking {
+        suspend fun parse(text: String) = HybridTaskParseRouter().parseTraced(text, "粘贴", null, emptyList(), emptyList(),
+            probe = null, assist = model).proposals
+        for (t in listOf("小王明天上午九点要去参加研究生复试，希望他能够顺利通过。","最近降温比较厉害，大家注意保暖。"))
+            assertTrue(t,parse(t).isEmpty())
+        assertFalse(com.geomind.app.engine.IntentSummary.irrelevant("小王明天参加面试，请你帮他把材料带来"))
+        val cases = mapOf("各位同学，明天上午九点在教学楼C205召开班级会议，请班干部提前十分钟到场。" to "班级会议",
+            "数据库课程设计请于后天晚上十点前提交到学习通。" to "提交数据库课程设计",
+            "另外，下周一上午十点需要到校医院领取体检报告。" to "领取体检报告",
+            "请大家在周五之前完成个人信息核对" to "核对个人信息",
+            "宿舍快没电了，记得明天充五十块" to "宿舍电费充值")
+        cases.forEach { (t,expected) -> assertEquals(t,expected,parse(t).single().patch.title) }
+        assertEquals("学校西门快递站",parse("【顺丰速运】您的快递已到学校西门快递站，取件码6-2-193，请于后天下午六点前领取。").single().patch.placeKeyword)
+    }
+
+    @Test fun polishingMayOnlyShortenTheTitle() = runBlocking {
+        val text = "明天下午两点记得去图书馆把上次借给同学的那份资料拿回来"
+        val fake = FakeCloud(response(text, "资料拿回来"))
+        suspend fun run(enabled: Boolean) = fake.router.parseTraced(text, "粘贴", 1797585267128L,
+            emptyList(), emptyList(), probe = null, assist = model, polish = enabled).proposals.single()
+        val original = run(false)
+        assertTrue(fake.observed.isEmpty())
+        val revised = run(true)
+        assertEquals("资料拿回来", revised.patch.title)
+        assertEquals(original.patch.copy(title = revised.patch.title), revised.patch)
+        assertEquals(original.action, revised.action)
+    }
+
     private val covered = "班会明天下午2点"
     private val missing = "迎新志愿者周末领取服务证"
     private val supplementTitle = "领取志愿服务证"

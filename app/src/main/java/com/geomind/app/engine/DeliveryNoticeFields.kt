@@ -16,7 +16,7 @@ internal object DeliveryNoticeFields {
     private val negated = Regex("""不必|不用|无需|不要求|不是|并非|请勿|千万别""")
     private val carrier = Regex("""(顺丰|中通|圆通|申通|韵达|极兔|京东|邮政|EMS)(?=的?(?:快递|快件|包裹|包邮|速运|速递))""", RegexOption.IGNORE_CASE)
     private val arrival = Regex("""已到(?:达)?|到达|存入|存放(?:在|至)|放在|放至|投递至|送达""")
-    private val depot = Regex("""^\s*([\p{IsHan}A-Za-z0-9-]{0,30}?(?:菜鸟驿站|丰巢快递柜|丰巢柜|快递驿站|快递柜|快递点))""")
+    private val depot = Regex("""^\s*([\p{IsHan}A-Za-z0-9-]{0,30}?(?:菜鸟驿站|丰巢快递柜|丰巢柜|快递驿站|快递柜|快递点|快递站|代收点|快递服务站))""")
     private val openUntil = Regex("""((?:今天|今日|明天|明日)?营业(?:时间)?(?:截至|截止|至|到))\s*($CLOCK)""")
     private val pieces = Regex("""[，,。！？!?；;\n]+""")
     private val hourMinute = DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.ROOT)

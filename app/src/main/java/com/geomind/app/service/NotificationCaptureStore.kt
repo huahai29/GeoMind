@@ -54,6 +54,7 @@ object NotificationCaptureStore {
     private val reconnect = NotificationListenerReconnect(this, ::refreshSystemAccess) { context ->
         pruneInbox(context, granted = false, requireStillRevoked = true)
     }
+    val connecting = reconnect.connecting
     val needsReconnect = reconnect.needsReconnect
 
     @Synchronized
@@ -229,6 +230,8 @@ object NotificationCaptureStore {
     internal fun recordVerifiedCandidate(appId: String, candidate: FollowedConversation) {
         val key = candidate.conversationKey ?: return
         val map = _verifiedCandidates.value
+        val existing = map[appId].orEmpty().firstOrNull { it.conversationKey == key }
+        if (existing != null && (candidate.name == "系统会话" || candidate.name.isBlank())) return
         val previous = map[appId].orEmpty().filterNot { it.conversationKey == key }
         _verifiedCandidates.value = map + (appId to (listOf(candidate.copy(
             name = cleanConversationTitle(candidate.name).ifBlank { "系统会话" })) + previous)

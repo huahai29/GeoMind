@@ -1,5 +1,6 @@
 package com.geomind.app.service
 
+import com.geomind.app.diagnostics.*
 import android.content.ComponentName
 import android.content.Context
 import android.os.SystemClock
@@ -28,11 +29,15 @@ internal class NotificationListenerReconnect(
     val needsReconnect = disconnected.asStateFlow()
     private var owner: Any? = null
     private var automatic: Job? = null
-    private var manualTimeout: Job? = null
+    private val waiting = MutableStateFlow(false)
+    val connecting = waiting.asStateFlow()
+
+    private fun record(step: Step) = flowTrace.mark(flowTrace.begin(Entry.LISTENER), step)
 
     fun attach(instance: Any): Boolean {
         val replaced = owner != null && owner !== instance
         owner = instance
+        record(Step.CONNECTED)
         resetRetries()
         return replaced
     }
@@ -42,14 +47,14 @@ internal class NotificationListenerReconnect(
     fun detach(instance: Any): Boolean {
         if (!owns(instance)) return false
         owner = null
+        record(Step.DISCONNECTED)
         return true
     }
 
     fun resetRetries() {
         automatic?.cancel()
         automatic = null
-        manualTimeout?.cancel()
-        manualTimeout = null
+        waiting.value = false
         throttle.reset()
         disconnected.value = false
     }
@@ -58,16 +63,28 @@ internal class NotificationListenerReconnect(
         val granted = refreshAccess(context)
         if (!manual && automatic?.isActive == true) return
         val startedAt = SystemClock.elapsedRealtime()
-        if (!throttle.request(startedAt, granted, owner != null, manual)) return
+        if (!throttle.request(startedAt, granted, owner != null, manual)) {
+            if (manual) record(if (!granted) Step.NO_ACCESS else Step.REBIND_SKIPPED)
+            return
+        }
+        automatic?.cancel()
         disconnected.value = false
+        waiting.value = true
+        record(if (manual) Step.REBIND_MANUAL else Step.REBIND_AUTO)
         requestRebind(context)
-        manualTimeout?.cancel()
-        manualTimeout = scope.launch {
-            delay(6_000)
-            synchronized(monitor) {
-                if (isActive && automatic?.isActive != true &&
-                    throttle.stillWaiting(startedAt, refreshAccess(context), owner != null)) {
-                    disconnected.value = true
+        automatic = scope.launch {
+            for (wait in listOf(2_000L, 4_000L, 10_000L)) {
+                delay(wait)
+                synchronized(monitor) {
+                    if (!isActive || owner != null || !canRetry(context)) return@launch
+                    if (wait == 4_000L) {
+                        waiting.value = false
+                        disconnected.value = true
+                        record(Step.REBIND_TIMEOUT)
+                    } else {
+                        record(Step.REBIND_RETRY)
+                        requestRebind(context)
+                    }
                 }
             }
         }
@@ -75,20 +92,7 @@ internal class NotificationListenerReconnect(
 
     fun retry(context: Context) {
         resetRetries()
-        automatic = scope.launch {
-            if (!synchronized(monitor) { isActive && owner == null && canRetry(context) }) return@launch
-            for (wait in listOf(1_000L, 4_000L, 12_000L)) {
-                delay(wait)
-                synchronized(monitor) {
-                    if (!isActive || owner != null || !canRetry(context)) return@launch
-                    requestRebind(context)
-                }
-            }
-            delay(6_000)
-            synchronized(monitor) {
-                if (isActive && owner == null && canRetry(context)) disconnected.value = true
-            }
-        }
+        if (canRetry(context)) request(context, false)
     }
 
     private fun canRetry(context: Context): Boolean {
@@ -100,6 +104,6 @@ internal class NotificationListenerReconnect(
     private fun requestRebind(context: Context) {
         val component = ComponentName(context, GeoMindNotificationListener::class.java)
         runCatching { NotificationListenerService.requestRebind(component) }
-            .onFailure { Log.w("GeoMindNotification", "Rebind failed: ${it.javaClass.simpleName}") }
+            .onFailure { record(Step.REBIND_ERROR); Log.w("GeoMindNotification", "Rebind failed: ${it.javaClass.simpleName}") }
     }
 }
