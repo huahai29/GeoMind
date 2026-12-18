@@ -19,7 +19,9 @@ internal object DiagnosticExports {
             .put("revision", BuildConfig.DIAGNOSTIC_REVISION).put("androidApi", apiLevel)
         if (sampleIds != null) {
             body.put("kind", "reviewed_samples").put("samples", JSONArray().apply {
-                session.panel.value.samples.filter { it.id in sampleIds }.forEach { s ->
+                val selected = session.panel.value.samples.filter { it.id in sampleIds }
+                require(selected.size == sampleIds.size) { "Selected samples expired" }
+                selected.forEach { s ->
                     put(JSONObject().put("id", s.id.toString()).put("source", s.entry.name)
                         .put("detectedCount", s.detectedCount ?: JSONObject.NULL)
                         .put("predictions", JSONArray().apply { s.predicted.forEach { p -> put(JSONObject()

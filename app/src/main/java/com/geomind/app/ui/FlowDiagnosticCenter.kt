@@ -7,6 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import com.geomind.app.diagnostics.*
@@ -18,16 +19,16 @@ internal fun FlowDiagnosticCenter(actions: TraceActions) {
     val panel by actions.panel.collectAsState()
     val message by actions.message.collectAsState()
     var checked by remember { mutableStateOf(emptySet<UUID>()) }
-    var exporting by remember { mutableStateOf(emptySet<UUID>()) }
-    var photo by remember { mutableStateOf<UUID?>(null) }
+    var exporting by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var photo by rememberSaveable { mutableStateOf<UUID?>(null) }
     var confirmPhoto by remember { mutableStateOf<UUID?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     val traceFile = rememberLauncherForActivityResult(CreateDocument("application/json")) {
         it?.let { uri -> actions.export(uri, null) }
     }
     val sampleFile = rememberLauncherForActivityResult(CreateDocument("application/json")) {
-        if (it != null && exporting.isNotEmpty()) actions.export(it, exporting)
-        exporting = emptySet()
+        if (it != null && exporting.isNotEmpty()) actions.export(it, exporting.map(UUID::fromString).toSet())
+        exporting = arrayListOf()
     }
     val photoResult: (android.net.Uri?) -> Unit = { uri ->
         if (uri != null) photo?.let { actions.exportPhoto(uri, it) }
@@ -69,7 +70,7 @@ internal fun FlowDiagnosticCenter(actions: TraceActions) {
             }
         } }
         val selected = checked.intersect(panel.samples.map { it.id }.toSet())
-        TextButton({ exporting = selected; sampleFile.launch("GeoMind-selected-samples.json") }, enabled = selected.isNotEmpty()) {
+        TextButton({ exporting = selected.mapTo(arrayListOf()) { it.toString() }; sampleFile.launch("GeoMind-selected-samples.json") }, enabled = selected.isNotEmpty()) {
             Text("我已核对，导出选中的 ${selected.size} 条样本")
         }
         TextButton({ confirmClear = true }) { Text("停止并清空测试记录、样本和原图") }
