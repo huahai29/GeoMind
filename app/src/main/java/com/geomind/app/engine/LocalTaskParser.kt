@@ -98,6 +98,10 @@ class LocalTaskParser(
         }
     }
 
+    // The preview shares L1's boundaries; it does not alter the normal import flow.
+    internal fun clausesForPasteExperiment(segment: Input): List<String> =
+        CampusNotice.clauses(segment.text.trim(), ::isCampusEvent)
+
     private fun parseSingleClause(
         clause: String,
         sourceApp: String,

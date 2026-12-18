@@ -19,13 +19,14 @@ internal class OcrImportCoordinator(
     val active = _active.asStateFlow()
 
     @Synchronized
-    fun submit(block: suspend () -> Unit) {
+    fun submit(onCancelled: () -> Unit = {}, block: suspend () -> Unit) {
         val previous = current
         val next = scope.launch(start = CoroutineStart.LAZY) { imports.withLock { block() } }
         current = next
         _active.value = true
         previous?.cancel()
-        next.invokeOnCompletion {
+        next.invokeOnCompletion { cause ->
+            if (cause is kotlinx.coroutines.CancellationException) onCancelled()
             synchronized(this) {
                 if (current === next) {
                     current = null

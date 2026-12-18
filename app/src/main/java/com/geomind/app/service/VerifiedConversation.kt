@@ -1,5 +1,6 @@
 package com.geomind.app.service
 
+import com.geomind.app.diagnostics.Step
 import android.app.Notification
 import android.os.Build
 import android.os.UserManager
@@ -25,15 +26,19 @@ internal fun verifiedConversationKey(
 }
 
 internal fun verifiedConversationKey(
-    sbn: StatusBarNotification, rankings: NotificationListenerService.RankingMap?, users: UserManager?
+    sbn: StatusBarNotification, rankings: NotificationListenerService.RankingMap?, users: UserManager?,
+    report: (Step) -> Unit = {}
 ): String? {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+    fun reject(reason: Step): String? { report(reason); return null }
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return reject(Step.OLD_ANDROID)
+    if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return reject(Step.GROUP_SUMMARY)
     val ranking = NotificationListenerService.Ranking()
-    if (rankings?.getRanking(sbn.key, ranking) != true || !ranking.isConversation) return null
-    val shortcut = ranking.conversationShortcutInfo ?: return null
-    val channel = ranking.channel ?: return null
+    if (rankings?.getRanking(sbn.key, ranking) != true) return reject(Step.NO_RANK)
+    if (!ranking.isConversation) return reject(Step.NOT_CONVERSATION)
+    val shortcut = ranking.conversationShortcutInfo ?: return reject(Step.NO_SHORTCUT)
+    val channel = ranking.channel ?: return reject(Step.NO_CHANNEL)
     return verifiedConversationKey(sbn.packageName, shortcut.`package`,
         users?.getSerialNumberForUser(sbn.user) ?: -1, shortcut.userHandle == sbn.user,
         true, sbn.notification.shortcutId, shortcut.id, channel.conversationId,
-        !channel.parentChannelId.isNullOrBlank())
+        !channel.parentChannelId.isNullOrBlank()).also { report(if (it == null) Step.IDENTITY_MISMATCH else Step.VERIFIED_KEY) }
 }

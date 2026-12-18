@@ -1,5 +1,6 @@
 package com.geomind.app.viewmodel
 
+import com.geomind.app.diagnostics.*
 import com.geomind.app.performance.Diagnostics
 import com.geomind.app.performance.Metric
 import com.geomind.app.performance.Outcome
@@ -265,17 +266,19 @@ internal class ImportViewModel @javax.inject.Inject constructor(
     ) {
         if (session.clearingLocalData) return
         val ticket = NotificationCloudSettings.importTicket()
+        val trace = flowTrace.begin(Entry.PASTE)
         viewModelScope.launch {
             importGate.run(ticket) {
-                imports.withLock { parseIncomingText(rawText, sourceApp, messageTimestampMillis, ticket) }
-            }
-        }
+                imports.withLock { parseIncomingText(rawText, sourceApp, messageTimestampMillis, ticket, trace = trace) }
+            } ?: flowTrace.mark(trace, Step.REVOKED)
+        }.invokeOnCompletion { if (it is CancellationException) flowTrace.mark(trace, Step.CANCELLED) }
     }
 
     private suspend fun parseIncomingText(
         rawText: String, sourceApp: String, messageTimestampMillis: Long?,
         ticket: ImportCaptureGate.Ticket,
-        deliver: suspend (List<ParsedProposalItem>) -> Unit = { enqueueProposals(ticket, it) }
+        deliver: suspend (List<ParsedProposalItem>) -> Unit = { enqueueProposals(ticket, it) },
+        trace: Token? = flowTrace.begin(Entry.SHARED_TEXT)
     ): Boolean {
         _isParsing.value = true
         _parsingStatusText.value = "端侧解析中…"
@@ -283,19 +286,23 @@ internal class ImportViewModel @javax.inject.Inject constructor(
             val active = repository.proposalTasks()
             val allPlaces = repository.allPlaces()
             val proposals = withContext(Dispatchers.Default) {
-                localParser.pastedSegments(rawText, messageTimestampMillis).flatMap { segment ->
-                    parseImport(segment.text, sourceApp, segment.sent, active, allPlaces, segment.reference, ticket)
+                localParser.pastedSegments(rawText, messageTimestampMillis).also { flowTrace.mark(trace, Step.SEGMENTS, it.size) }.flatMap { segment ->
+                    parseImport(segment.text, sourceApp, segment.sent, active, allPlaces, segment.reference, ticket, trace)
                         .map { it.copy(sourceType = SourceType.SHARE_TEXT) }
                 }.distinctProposals()
             }
             deliver(proposals)
+            finishImport(trace, proposals) { rawText }
             if (proposals.isEmpty()) {
                 _toastMessage.value = "未识别到可执行的日程或变更事项"
             }
             return true
         } catch (e: CancellationException) {
+            if (trace?.entry == Entry.SHARED_TEXT) flowTrace.mark(trace, Step.CANCELLED)
             throw e
         } catch (e: Exception) {
+            flowTrace.mark(trace, Step.FAILED)
+            if (trace?.sample == true) flowTrace.offer(trace, rawText, "解析失败（与未发现事项分开）")
             _toastMessage.value = "文字解析失败，请重试"
             return false
         } finally {
@@ -314,7 +321,10 @@ internal class ImportViewModel @javax.inject.Inject constructor(
     ) {
         if (uris.isEmpty() || session.clearingLocalData) return
         val ticket = NotificationCloudSettings.importTicket()
-        ocrImports.submit { importGate.run(ticket) { parseScreenshots(uris, sourcePrefix, ticket) } }
+        val trace = flowTrace.begin(Entry.SCREENSHOT)
+        ocrImports.submit(onCancelled = { flowTrace.mark(trace, Step.CANCELLED) }) {
+            importGate.run(ticket) { parseScreenshots(uris, sourcePrefix, ticket, trace = trace) } ?: flowTrace.mark(trace, Step.REVOKED)
+        }
     }
 
     fun cancelScreenshotImport() {
@@ -325,11 +335,20 @@ internal class ImportViewModel @javax.inject.Inject constructor(
     private suspend fun parseScreenshots(
         uris: List<Uri>, sourcePrefix: String,
         ticket: ImportCaptureGate.Ticket,
-        deliver: suspend (List<ParsedProposalItem>) -> Unit = { enqueueProposals(ticket, it) }
+        deliver: suspend (List<ParsedProposalItem>) -> Unit = { enqueueProposals(ticket, it) },
+        trace: Token? = flowTrace.begin(Entry.SHARED_IMAGE)
     ): Boolean {
         _isParsing.value = true
         val ctx = getApplication<GeoMindApplication>()
         try {
+            flowTrace.mark(trace, Step.OCR_INPUT, uris.size)
+            if (trace?.photo == true) {
+                val saved = uris.singleOrNull()?.let { u -> withContext(Dispatchers.IO) {
+                    try { DiagnosticExports.retain(ctx, u, trace) } catch (e: java.io.IOException) { false }
+                    catch (e: SecurityException) { false } catch (e: IllegalArgumentException) { false }
+                } } == true
+                flowTrace.mark(trace, if (saved) Step.PHOTO_RETAINED else Step.PHOTO_NOT_RETAINED)
+            }
             val ocrSummary = Diagnostics.measure(Metric.OCR, {
                 when {
                     it.failedCount == it.totalRequested -> Outcome.FAILED
@@ -349,7 +368,11 @@ internal class ImportViewModel @javax.inject.Inject constructor(
             val allPlaces = repository.allPlaces()
             val allProposals = mutableListOf<ParsedProposalItem>()
 
+            flowTrace.mark(trace, Step.OCR_OK, ocrSummary.successCount)
+            flowTrace.mark(trace, Step.OCR_FAILED, ocrSummary.failedCount)
+            flowTrace.mark(trace, Step.OCR_TRUNCATED, ocrSummary.truncatedCount)
             val segments = ocrSummary.items.flatMap { image -> image.segments.map { image to it } }
+            flowTrace.mark(trace, Step.SEGMENTS, segments.size)
             segments.forEachIndexed { idx, (item, segment) ->
                 _parsingStatusText.value = "解析消息 (${idx + 1}/${segments.size})..."
                 val sourceLabel = if (ocrSummary.items.size > 1) {
@@ -365,7 +388,7 @@ internal class ImportViewModel @javax.inject.Inject constructor(
                         activeTasks = active,
                         knownPlaces = allPlaces,
                         referenceTimestampMillis = segment.referenceTimestampMillis,
-                        ticket = ticket
+                        ticket = ticket, trace = trace
                     )
                 }
                 allProposals.addAll(proposals)
@@ -373,6 +396,7 @@ internal class ImportViewModel @javax.inject.Inject constructor(
 
             val batch = allProposals.distinctProposals()
             deliver(batch)
+            finishImport(trace, batch) { segments.asSequence().map { it.second.cleanedText.take(4500) }.take(25).joinToString("\n").take(4500) }
 
             _toastMessage.value = buildString {
                 if (ocrSummary.truncatedCount > 0) {
@@ -391,7 +415,11 @@ internal class ImportViewModel @javax.inject.Inject constructor(
             }
             return true
         } catch (t: Throwable) {
-            if (t is kotlinx.coroutines.CancellationException) throw t
+            if (t is kotlinx.coroutines.CancellationException) {
+                if (trace?.entry == Entry.SHARED_IMAGE) flowTrace.mark(trace, Step.CANCELLED)
+                throw t
+            }
+            flowTrace.mark(trace, Step.FAILED)
             _toastMessage.value = "批量截屏处理失败(${t.javaClass.simpleName})：${t.message ?: "请重试或改用真机测试"}"
             return false
         } finally {

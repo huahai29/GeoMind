@@ -1,5 +1,6 @@
 package com.geomind.app.service
 
+import com.geomind.app.diagnostics.*
 import android.app.Notification
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
@@ -22,10 +23,11 @@ internal object AndroidCaptureReader {
         config: NotificationWhitelistConfig,
         guard: CaptureGuard,
         conversationKey: String? = null,
+        trace: Token? = null,
         discover: (String?) -> Unit
     ): List<FourFieldNotificationInput>? {
         if (!config.isPackageAllowed(pkg)) return null
-        val extras = notification.extras ?: return null
+        val extras = notification.extras ?: run { flowTrace.mark(trace, Step.NO_EXTRAS); return null }
         val summary = notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
         val conversation = extras.containsKey(Notification.EXTRA_CONVERSATION_TITLE)
         val hidden = extras.containsKey("android.hiddenConversationTitle")
@@ -34,6 +36,10 @@ internal object AndroidCaptureReader {
             extras.containsKey(Notification.EXTRA_TITLE_BIG), isMessagingStyle(extras) && (conversation || hidden),
             extras.containsKey(Notification.EXTRA_SUB_TEXT))
         val title = candidate(notification, pkg, config)
+        if (trace != null && !summary) {
+            if (conversationKey != null && title.isNullOrBlank()) flowTrace.mark(trace, Step.MISSING_TITLE)
+            if (!config.allowsCapture(pkg, conversationKey)) flowTrace.mark(trace, Step.DENIED_CONVERSATION)
+        }
         return guard.read(fields, title, config, discover, conversationKey) {
             readNotificationInput(notification, pkg, title, postTimeMillis, conversationKey)
         }

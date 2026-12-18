@@ -25,6 +25,7 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(
     private val repository: TaskRepository
 ) : AndroidViewModel(session.application) {
     val diagnostics = DiagnosticActions(viewModelScope)
+    val flowDiagnostics = TraceActions(session.application, viewModelScope)
     private val locks = session.locks
     private val taskWrites = session.taskWrites
     private val ocrImports = session.ocrImports
@@ -118,6 +119,7 @@ internal class PrivacyViewModel @javax.inject.Inject constructor(
     fun clearAllLocalData() {
         if (session.clearingLocalData) return
         session.clearingLocalData = true
+        com.geomind.app.diagnostics.flowTrace.clear()
         NotificationCaptureStore.setClearing(true)
         NotificationCloudSettings.importGate.invalidate()
         ocrImports.cancel()

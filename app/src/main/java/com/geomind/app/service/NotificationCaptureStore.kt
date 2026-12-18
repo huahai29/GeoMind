@@ -1,5 +1,7 @@
 package com.geomind.app.service
 
+import com.geomind.app.diagnostics.*
+
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ComponentName
@@ -169,7 +171,7 @@ object NotificationCaptureStore {
         }
     }
 
-    @Volatile private var activeTitleReader: ((Set<String>) -> List<FollowedConversation>)? = null
+    @Volatile private var activeTitleReader: ((Set<String>, Token?) -> List<FollowedConversation>)? = null
     @Volatile private var initialized = false
     private val captures = CaptureEpoch(this)
     val generation: Long get() = captures.current
@@ -197,7 +199,7 @@ object NotificationCaptureStore {
     }
 
     internal suspend fun processCapture(expected: Long, parse: suspend () -> Unit) =
-        captures.process(expected, parse)
+        captures.runIfCurrent(expected, parse)
 
     @Volatile var metricsGeneration = 0L
         private set
@@ -206,7 +208,7 @@ object NotificationCaptureStore {
         get() = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})"
 
     @Synchronized
-    internal fun listenerConnected(context: Context, owner: Any, titleReader: (Set<String>) -> List<FollowedConversation>) {
+    internal fun listenerConnected(context: Context, owner: Any, titleReader: (Set<String>, Token?) -> List<FollowedConversation>) {
         refreshSystemAccess(context)
         if (reconnect.attach(owner)) invalidateCaptures()
         activeTitleReader = titleReader
@@ -238,9 +240,7 @@ object NotificationCaptureStore {
             .take(MAX_OBSERVED_TITLES_PER_APP))
     }
 
-    /**
-     * 仅记录清洗后的非空对话框标题（绝不存储正文），供 Tab 3「待加入监听的对话框」一键点选
-     */
+    /** Only cleaned non-empty labels, never notification bodies. */
     @Synchronized
     fun recordObservedDialogTitle(context: Context?, appId: String, rawTitle: String?) {
         context?.let(::ensureLoaded)
@@ -255,10 +255,22 @@ object NotificationCaptureStore {
     }
 
     @Synchronized
-    fun mergeActiveTitlesForApp(appId: String, packages: Set<String>) {
-        if (!hasSystemAccess.value || !config.value.masterListenEnabled) return
-        activeTitleReader?.invoke(packages).orEmpty().asReversed()
+    fun mergeActiveTitlesForApp(appId: String, packages: Set<String>, matchesSearch: ((String) -> Boolean)? = null) {
+        val trace = flowTrace.begin(when (appId) { "qq" -> Entry.REFRESH_QQ; "wechat" -> Entry.REFRESH_WECHAT; else -> Entry.REFRESH })
+        if (!hasSystemAccess.value) { flowTrace.mark(trace, Step.NO_ACCESS); return }
+        if (!config.value.masterListenEnabled) { flowTrace.mark(trace, Step.MASTER_OFF); return }
+        val reader = activeTitleReader ?: run { flowTrace.mark(trace, Step.DISCONNECTED); return }
+        flowTrace.mark(trace, Step.CONNECTED)
+        reader(packages, trace).asReversed()
             .forEach { candidate -> recordVerifiedCandidate(appId, candidate) }
+        if (trace != null) {
+            val followed = config.value.conversationsForApp(appId).mapNotNull { it.conversationKey }.toSet()
+            val all = _verifiedCandidates.value[appId].orEmpty()
+            flowTrace.mark(trace, Step.ALREADY_FOLLOWED, all.count { it.conversationKey in followed })
+            val pending = all.filterNot { it.conversationKey in followed }
+            flowTrace.mark(trace, Step.VISIBLE_BEFORE_SEARCH, pending.size)
+            matchesSearch?.let { search -> flowTrace.mark(trace, Step.VISIBLE_AFTER_SEARCH, pending.count { search(it.name) }) }
+        }
     }
 
     fun ensureLoaded(context: Context) {

@@ -10,6 +10,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
@@ -26,6 +27,7 @@ import com.geomind.app.data.entity.TaskEntity
 import com.geomind.app.ui.theme.BrandRed
 import com.geomind.app.viewmodel.AppViewModel
 import com.geomind.app.viewmodel.ImportViewModel
+import com.geomind.app.viewmodel.PasteIntentExperimentViewModel
 import com.geomind.app.viewmodel.ProposalViewModel
 import com.geomind.app.viewmodel.TaskViewModel
 import java.util.UUID
@@ -50,6 +52,7 @@ internal fun TaskDialogs.Render(
     taskVm: TaskViewModel,
     importVm: ImportViewModel,
     proposalVm: ProposalViewModel,
+    pasteExperimentVm: PasteIntentExperimentViewModel,
     snackbarHostState: SnackbarHostState,
     requestReminderPermission: (Long?) -> Unit,
     launchScreenshotPicker: () -> Unit
@@ -81,6 +84,8 @@ internal fun TaskDialogs.Render(
     }
     // 弹窗 1：手动建清单 / 粘贴消息或选截屏（最多 9 张）离线 OCR 解析
     if (showAddDialog) {
+        val experimentState by pasteExperimentVm.state.collectAsState()
+        DisposableEffect(pasteExperimentVm) { onDispose { pasteExperimentVm.close() } }
         AddOrParseDialog(
             openPasteTab = openPasteTab,
             saving = savingManual,
@@ -103,6 +108,11 @@ internal fun TaskDialogs.Render(
                 importVm.analyzeIncomingText(text, source, ts)
                 showAddDialog = false
             },
+            experimentState = experimentState,
+            onExperimentToggle = pasteExperimentVm::toggle,
+            onExperimentInputChanged = pasteExperimentVm::inputChanged,
+            onExperimentClose = pasteExperimentVm::close,
+            onExperimentRun = pasteExperimentVm::run,
             onPickScreenshots = {
                 showAddDialog = false
                 launchScreenshotPicker()

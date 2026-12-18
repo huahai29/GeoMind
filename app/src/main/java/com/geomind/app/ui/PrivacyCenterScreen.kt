@@ -50,6 +50,7 @@ import com.geomind.app.ui.theme.BrandRed
 @Composable
 internal fun PrivacyCenterScreen(
     diagnostics: com.geomind.app.viewmodel.DiagnosticActions,
+    flowDiagnostics: com.geomind.app.viewmodel.TraceActions,
     lockEnabled: Boolean,
     onChangeLock: (Boolean) -> Unit,
     whitelistConfig: NotificationWhitelistConfig,
@@ -222,6 +223,7 @@ internal fun PrivacyCenterScreen(
         }
         if (com.geomind.app.BuildConfig.ENABLE_DIAGNOSTICS) {
             item(key = "performance") { DiagnosticCenter(diagnostics) }
+            if (com.geomind.app.BuildConfig.DEBUG) item(key = "flow-trace") { FlowDiagnosticCenter(flowDiagnostics) }
         }
         item { PrivacyRecords { confirm = ClearTarget.PRIVACY } }
         item {

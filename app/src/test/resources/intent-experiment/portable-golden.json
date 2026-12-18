@@ -1,0 +1,56 @@
+[
+  {
+    "text": "宿舍快没电了，记得明天充五十块",
+    "intent_score": 0.6406153862184634,
+    "candidate": true,
+    "status": "scored"
+  },
+  {
+    "text": "我上周就把报告交好了",
+    "intent_score": 0.3560477519130205,
+    "candidate": false,
+    "status": "scored"
+  },
+  {
+    "text": "@全体成员 明天 08:30 去一号楼一零一",
+    "intent_score": 0.8934443165994,
+    "candidate": true,
+    "status": "scored"
+  },
+  {
+    "text": "高中时期我常在Ｅ２０６，跟这次没关系",
+    "intent_score": 0.35652523918981566,
+    "candidate": false,
+    "status": "scored"
+  },
+  {
+    "text": "楼换了\t改到１号楼101\n时间不动",
+    "intent_score": 0.8687700527680873,
+    "candidate": true,
+    "status": "scored"
+  },
+  {
+    "text": "刚收到：👀 明天下午两点半补课",
+    "intent_score": 0.9083128677074007,
+    "candidate": true,
+    "status": "scored"
+  },
+  {
+    "text": "昨天说的停赛通知撤销，恢复原安排",
+    "intent_score": 0.5960221314973738,
+    "candidate": true,
+    "status": "scored"
+  },
+  {
+    "text": "  ",
+    "intent_score": null,
+    "candidate": false,
+    "status": "no_features"
+  },
+  {
+    "text": "🧊🛼",
+    "intent_score": null,
+    "candidate": false,
+    "status": "no_features"
+  }
+]

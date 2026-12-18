@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,6 +32,7 @@ import com.geomind.app.data.entity.TaskCategory
 import com.geomind.app.engine.OcrBatchLimitPolicy
 import com.geomind.app.ui.theme.BrandAmber
 import com.geomind.app.ui.theme.BrandBlue
+import com.geomind.app.viewmodel.PasteIntentExperimentViewModel
 
 @Composable
 internal fun AddOrParseDialog(
@@ -41,6 +43,11 @@ internal fun AddOrParseDialog(
     saving: Boolean,
     onAddManual: (String, String, TaskCategory, Long?, String?, Long?, Long?) -> Unit,
     onAnalyzeText: (String, String, Long?) -> Unit,
+    experimentState: PasteIntentExperimentViewModel.State,
+    onExperimentToggle: (Boolean) -> Unit,
+    onExperimentInputChanged: () -> Unit,
+    onExperimentClose: () -> Unit,
+    onExperimentRun: (String, String, Long?) -> Unit,
     onPickScreenshots: () -> Unit
 ) {
     var modeTab by rememberSaveable { mutableIntStateOf(if (openPasteTab) 1 else 0) }
@@ -62,7 +69,10 @@ internal fun AddOrParseDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         title = {
             TabRow(selectedTabIndex = modeTab) {
-                Tab(enabled = !saving, selected = modeTab == 0, onClick = { modeTab = 0 }, text = { Text("手动建清单") })
+                Tab(enabled = !saving, selected = modeTab == 0, onClick = {
+                    if (modeTab == 1) onExperimentClose()
+                    modeTab = 0
+                }, text = { Text("手动建清单") })
                 Tab(enabled = !saving, selected = modeTab == 1, onClick = { modeTab = 1 }, text = { Text("解析通知/截屏") })
             }
         },
@@ -125,18 +135,21 @@ internal fun AddOrParseDialog(
                             sourceName = "QQ · 软件2301通知群"
                             simulateStaleOldMsg = false
                             inputText = "明天上午的大物实验改到实验楼B301，预习报告照常带；另外体测补测明天下午4点在南区操场，必带校园卡"
+                            onExperimentInputChanged()
                         }) { Text("① 换教室+体测", fontSize = 11.sp) }
 
                         OutlinedButton(onClick = {
                             sourceName = "短信 · 丰巢快递柜"
                             simulateStaleOldMsg = false
                             inputText = "【丰巢】您的包裹已转放5号楼丰巢柜，新取件码884210，超18小时开始收费，联系13812345678"
+                            onExperimentInputChanged()
                         }) { Text("② 快递换柜+脱敏", fontSize = 11.sp) }
 
                         OutlinedButton(onClick = {
                             sourceName = "相册旧截屏 (2天前)"
                             simulateStaleOldMsg = true
                             inputText = "通知：大物实验课仍在三教204上课"
+                            onExperimentInputChanged()
                         }) { Text("③ 旧截屏防倒覆盖", fontSize = 11.sp) }
                     }
                     OutlinedTextField(
@@ -144,13 +157,25 @@ internal fun AddOrParseDialog(
                         onValueChange = {
                             inputText = it
                             simulateStaleOldMsg = false
+                            onExperimentInputChanged()
                         },
+                        modifier = Modifier.testTag("paste-notice-input"),
                         label = { Text("粘贴 QQ/微信/短信 或分享的 OCR 文本") },
                         minLines = 3
                     )
                     if (simulateStaleOldMsg) {
                         Text("样例消息模拟于 48 小时前发送", fontSize = 11.sp, color = BrandAmber)
                     }
+                    PasteIntentExperimentPanel(
+                        state = experimentState,
+                        canRun = !saving && inputText.isNotBlank(),
+                        canToggle = !saving,
+                        onToggle = onExperimentToggle,
+                        onRun = {
+                            val ts = if (simulateStaleOldMsg) System.currentTimeMillis() - 48L * 3600_000L else null
+                            onExperimentRun(inputText, sourceName, ts)
+                        }
+                    )
                 }
             }
         },
