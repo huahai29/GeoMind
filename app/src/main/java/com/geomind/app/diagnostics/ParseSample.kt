@@ -5,8 +5,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-internal fun finishImport(trace: Token?, rows: List<ParsedProposalItem>, input: () -> String) {
+internal fun finishImport(trace: Token?, rows: List<ParsedProposalItem>, allOcrFailed: Boolean = false, input: () -> String) {
     if (trace == null) return
+    if (allOcrFailed) {
+        flowTrace.mark(trace, Step.FAILED)
+        return
+    }
     flowTrace.mark(trace, Step.UNCERTAIN_TIME, rows.count { it.timeUncertain })
     flowTrace.mark(trace, if (rows.isEmpty()) Step.NO_RESULT else Step.RESULT, rows.size)
     if (!trace.sample) return

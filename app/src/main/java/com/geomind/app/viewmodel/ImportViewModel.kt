@@ -396,7 +396,10 @@ internal class ImportViewModel @javax.inject.Inject constructor(
 
             val batch = allProposals.distinctProposals()
             deliver(batch)
-            finishImport(trace, batch) { segments.asSequence().map { it.second.cleanedText.take(4500) }.take(25).joinToString("\n").take(4500) }
+            finishImport(
+                trace, batch,
+                allOcrFailed = ocrSummary.totalRequested > 0 && ocrSummary.failedCount == ocrSummary.totalRequested
+            ) { segments.asSequence().map { it.second.cleanedText.take(4500) }.take(25).joinToString("\n").take(4500) }
 
             _toastMessage.value = buildString {
                 if (ocrSummary.truncatedCount > 0) {

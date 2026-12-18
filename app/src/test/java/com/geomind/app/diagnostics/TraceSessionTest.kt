@@ -7,6 +7,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TraceSessionTest {
+    @Test fun credentialsAreHiddenEvenWhenSeparated() {
+        for (hint in listOf("口令", "口 令", "动态码", "登录ＯＴＰ", "verification code", "password")) {
+            assertFalse(Scrubber.clean("$hint abcXYZ").contains("abcXYZ"))
+        }
+    }
+
+    @Test fun failedBatchDoesNotBecomeAnEmptyTrainingExample() {
+        flowTrace.start()
+        flowTrace.arm(true)
+        finishImport(flowTrace.begin(Entry.SCREENSHOT), emptyList(), allOcrFailed = true) {
+            error("failed batch must not be sampled")
+        }
+        assertEquals(Step.FAILED, flowTrace.events().last().step)
+        assertTrue(flowTrace.panel.value.samples.isEmpty())
+        finishImport(flowTrace.begin(Entry.SCREENSHOT), emptyList()) { "普通文本" }
+        assertEquals(Step.NO_RESULT, flowTrace.events().last().step)
+        assertEquals(1, flowTrace.panel.value.samples.size)
+    }
+
     @After fun close() = flowTrace.clear()
 
     @Test fun offAndReleaseCannotRecordEvenIfArmed() {
