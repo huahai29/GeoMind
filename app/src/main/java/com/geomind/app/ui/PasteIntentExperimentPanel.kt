@@ -12,6 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,7 +47,11 @@ internal fun PasteIntentExperimentPanel(
             )
         }
         Text("关：只看 L1。开：另看模型提示。仅本机预览，不联网、不保存事项。开启开发样本模式才暂存脱敏试跑样本。", fontSize = 12.sp)
-        OutlinedButton(onClick = onRun, enabled = canRun && !state.loading) {
+        OutlinedButton(
+            onClick = onRun,
+            enabled = canRun && !state.loading,
+            modifier = Modifier.testTag("paste-trial-run")
+        ) {
             Text(if (state.loading) "本机试跑中…" else "本机试跑")
         }
         if (state.failed) Text("试跑失败，可以重试；正常解析不受影响。", fontSize = 12.sp)
@@ -60,7 +65,7 @@ private fun PasteExperimentResults(result: LocalIntentPasteExperiment.Preview) {
         Text("试跑文本过长，请分段后重试；不影响正常解析。", fontSize = 12.sp)
         return
     }
-    Text("A · L1 本机提议：${result.localCount} 条", fontSize = 12.sp)
+    Text("A · L1 本机提议：${result.localCount} 条", Modifier.testTag("paste-trial-local"), fontSize = 12.sp)
     result.localTitles.forEach { title ->
         Text(title, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -69,7 +74,7 @@ private fun PasteExperimentResults(result: LocalIntentPasteExperiment.Preview) {
         LocalIntentPasteExperiment.Status.NO_FRAGMENTS -> Text("B · 没有可试跑的额外片段", fontSize = 12.sp)
         LocalIntentPasteExperiment.Status.MODEL_UNAVAILABLE -> Text("B · 模型文件不可用，只显示 L1", fontSize = 12.sp)
         LocalIntentPasteExperiment.Status.SCORED -> {
-            Text("B · 额外模型提示：${result.hintCount} 条", fontSize = 12.sp)
+            Text("B · 额外模型提示：${result.hintCount} 条", Modifier.testTag("paste-trial-model"), fontSize = 12.sp)
             Text(
                 "评分片段 ${result.scoredCount} 个，未命中特征 ${result.noFeaturesCount} 个；阈值 ${result.threshold?.let(::displayScore)}。",
                 fontSize = 11.sp
