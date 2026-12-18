@@ -220,6 +220,7 @@ internal fun NotificationWhitelistCard(
                         Switch(
                             checked = groupOn,
                             onCheckedChange = { checked ->
+                                if (checked) expandedGroups = expandedGroups + group
                                 update { it.withGroupToggled(group, checked) }
                             },
                             modifier = Modifier.semantics { contentDescription = "批量启停${group.label}" }
@@ -232,7 +233,7 @@ internal fun NotificationWhitelistCard(
 
                         if (!groupOn) {
                             Text(
-                                text = "当前已全部关闭（默认保护隐私，未勾选 App 零正文读取、零日志）",
+                                text = "当前未启用任何应用，请在下方选择要监听的应用。",
                                 fontSize = 11.sp,
                                 color = Color(0xFF64748B),
                                 modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
@@ -259,15 +260,7 @@ internal fun NotificationWhitelistCard(
                                     pendingDialogs = pendingDialogs,
                                     onToggleApp = {
                                         val nextEnabled = !isEnabled
-                                        update { current ->
-                                            current.copy(
-                                                enabledAppIds = if (nextEnabled) {
-                                                    current.enabledAppIds + app.id
-                                                } else {
-                                                    current.enabledAppIds - app.id
-                                                }
-                                            )
-                                        }
+                                        update { it.withAppEnabled(app.id, nextEnabled) }
                                         if (nextEnabled) {
                                             expandedApps = expandedApps + app.id
                                         }
@@ -286,7 +279,7 @@ internal fun NotificationWhitelistCard(
                                         update { current ->
                                             val nextSet = current.conversationsForApp(app.id) + entry
                                             current.withAppConversations(app.id, nextSet)
-                                                .copy(enabledAppIds = current.enabledAppIds + app.id)
+                                                .withAppEnabled(app.id, true)
                                         }
                                     },
                                     onRemoveDialog = { entry ->

@@ -13,7 +13,8 @@ import com.geomind.app.data.entity.TaskEntity
  * 3. 典型校园调课、换教室、体测/面试换场地与相对时间解析（支持 Phase 1 纯离线验收与防旧消息覆盖验证）
  */
 class LocalTaskParser(
-    private val masker: PrivacyMasker = PrivacyMasker()
+    private val masker: PrivacyMasker = PrivacyMasker(),
+    private val nowMillis: () -> Long = System::currentTimeMillis
 ) {
 
     fun parse(
@@ -31,18 +32,19 @@ class LocalTaskParser(
         val proposals = mutableListOf<ParsedProposalItem>()
 
         // 支持一段群消息按分号/换行拆分为多个子句，独立判定每条 item 的 action（修复单 action 缺陷）
-        val clauses = CampusNotice.clauses(trimmed, ::isCampusEvent)
+        val clauses = CampusNotice.scopedClauses(trimmed, ::isCampusEvent)
 
-        for (clause in clauses) {
-            if (ChangeIntent.chat(clause)) continue
+        for (segment in clauses) {
+            val clause = segment.text
+            if (ChangeIntent.chat(clause) || CampusAgenda.notActionable(clause, segment.question)) continue
             val parsed = parseSingleClause(
                 clause = clause,
                 sourceApp = sourceApp,
                 messageTimestampMillis = messageTimestampMillis,
                 activeTasks = activeTasks,
                 knownPlaces = knownPlaces,
-                maskedPreview = maskedBundle.session.maskText(clause),
-                referenceTimestampMillis = referenceTimestampMillis
+                maskedPreview = maskedBundle.session.maskText(segment.evidence),
+                referenceTimestampMillis = referenceTimestampMillis, dateContext = segment.dateContext
             )
             if (parsed != null) {
                 val item = when {
@@ -62,11 +64,11 @@ class LocalTaskParser(
                             changeSummary = "请核对消息含义或手动关联已有事项")
                     else -> ChangeIntent.reconcile(parsed, activeTasks)
                 }
-                val past = item.patch.deadlineMillis?.let { it <= System.currentTimeMillis() } == true
+                val past = item.patch.deadlineMillis?.let { it <= nowMillis() } == true
                 val guarded = ChangeIntent.protectUnknownChange(item)
                 proposals.add(guarded.copy(
                     timeUncertain = past || guarded.timeUncertain,
-                    referenceTimestampMillis = referenceTimestampMillis
+                    referenceTimestampMillis = referenceTimestampMillis, evidenceQuote = segment.evidence
                 ))
             }
         }
@@ -75,25 +77,27 @@ class LocalTaskParser(
 
     fun parsePastedText(
         rawText: String, sourceApp: String, messageTimestampMillis: Long?,
-        activeTasks: List<TaskEntity>, knownPlaces: List<PlaceEntity>
-    ): List<ParsedProposalItem> = pastedSegments(rawText, messageTimestampMillis).flatMap { (text, sent, reference) ->
+        activeTasks: List<TaskEntity>, knownPlaces: List<PlaceEntity>, referenceTimestampMillis: Long? = messageTimestampMillis
+    ): List<ParsedProposalItem> = pastedSegments(rawText, messageTimestampMillis, referenceTimestampMillis).flatMap { (text, sent, reference) ->
         parse(text, sourceApp, sent, activeTasks, knownPlaces, reference).map { it.copy(sourceType = SourceType.SHARE_TEXT) }
     }.distinctProposals()
 
     internal data class Input(val text: String, val sent: Long?, val reference: Long?)
 
-    internal fun pastedSegments(rawText: String, messageTimestampMillis: Long?) =
-        CampusNotice.pastedGroups(rawText, messageTimestampMillis).flatMap { group ->
+    internal fun pastedSegments(rawText: String, messageTimestampMillis: Long?, referenceTimestampMillis: Long? = messageTimestampMillis) =
+        CampusNotice.pastedGroups(rawText, referenceTimestampMillis, nowMillis()).flatMap { group ->
         val zone = java.time.ZoneId.systemDefault()
-        val date = (group.dayAnchor ?: messageTimestampMillis)?.let {
+        val date = (group.dayAnchor ?: referenceTimestampMillis)?.let {
             java.time.Instant.ofEpochMilli(it).atZone(zone).toLocalDate()
-        } ?: java.time.LocalDate.now(zone)
-        val segments = OcrChatTextProcessor.cleanAndExtract(group.text.lines(), date, zone)
+        } ?: java.time.Instant.ofEpochMilli(nowMillis()).atZone(zone).toLocalDate()
+        val segments = OcrChatTextProcessor.cleanAndExtract(group.text.lines(), date, zone, preserveParagraphs = true)
         segments.map { segment ->
             val exact = segment.extractedMessageTimestampMillis ?: messageTimestampMillis.takeIf {
                 group.dayAnchor == null && segment.detectedHeaderText == null
             }
-            val reference = exact ?: segment.referenceTimestampMillis ?: group.dayAnchor
+            val reference = exact ?: segment.referenceTimestampMillis ?: group.dayAnchor ?: referenceTimestampMillis.takeIf {
+                segment.detectedHeaderText == null
+            }
             Input(segment.cleanedText, exact, reference)
         }
     }
@@ -109,7 +113,8 @@ class LocalTaskParser(
         activeTasks: List<TaskEntity>,
         knownPlaces: List<PlaceEntity>,
         maskedPreview: String,
-        referenceTimestampMillis: Long?
+        referenceTimestampMillis: Long?,
+        dateContext: String?
     ): ParsedProposalItem? {
         // 规则 1：快递取件 / 换柜 / 超时收费预警
         if (DELIVERY_HINT.containsMatchIn(clause)) {
@@ -117,9 +122,8 @@ class LocalTaskParser(
         }
 
         // 规则 2：会员自动续费 / 账单防反薅
-        if (BILL_HINT.containsMatchIn(clause)) {
-            return parseBillClause(clause, sourceApp, messageTimestampMillis, maskedPreview, referenceTimestampMillis)
-        }
+        parseBillClause(clause, sourceApp, messageTimestampMillis, maskedPreview, referenceTimestampMillis)
+            ?.let { return it }
 
         if (!ChangeIntent.matches(clause)) parseRequestedAction(clause, sourceApp, messageTimestampMillis, knownPlaces, maskedPreview, referenceTimestampMillis)
             ?.let { return it }
@@ -127,7 +131,7 @@ class LocalTaskParser(
         // 规则 3：校园调课 / 换教室 / 体测面试换场地 / 作业延期与补充要求
         if (isCampusEvent(clause) || ChangeIntent.matches(clause)) {
             return parseCampusEventClause(clause, sourceApp, messageTimestampMillis, activeTasks, knownPlaces, maskedPreview,
-                referenceTimestampMillis = referenceTimestampMillis)
+                referenceTimestampMillis = referenceTimestampMillis, nowMillis = nowMillis(), dateContext = dateContext)
         }
 
         return null
@@ -139,6 +143,10 @@ class LocalTaskParser(
                 CampusNotice.startsEvent(clause))
 
     fun selectCandidate(item: ParsedProposalItem, task: TaskEntity, places: List<PlaceEntity>): ParsedProposalItem {
+        if (item.isRestorationNotice) {
+            if (task !in item.candidates || !CancelledSessionRestore.eligible(task, nowMillis())) return item
+            return item.copy(targetTask = task, changeSummary = "请核对选中的原场次")
+        }
         require(!task.isCompleted && (task in item.candidates || item.pendingAction != null))
         item.pendingAction?.let { intended ->
             val patch = if (intended == ProposalAction.UPDATE && item.routeLayer == HybridTaskParseRouter.ROUTE_LAYER_L1 &&
@@ -165,7 +173,7 @@ class LocalTaskParser(
                 item.maskedPreview, item.referenceTimestampMillis)
         } else {
             parseCampusEventClause(item.evidenceQuote, item.sourceApp, item.sourceTimestampMillis, listOf(task), places,
-                item.maskedPreview, task, item.referenceTimestampMillis)
+                item.maskedPreview, task, item.referenceTimestampMillis, nowMillis = nowMillis())
         }
         return result.copy(
             sourceType = item.sourceType,

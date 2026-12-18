@@ -50,6 +50,9 @@ class HybridTaskParseRouter(
         allowCloud: () -> Boolean = { true }
     ): HybridParseResult {
         val trimmed = rawText.trim()
+        CancelledSessionRestore.notice(trimmed, sourceApp, messageTimestampMillis)?.let {
+            return HybridParseResult(listOf(it), ROUTE_LAYER_L1)
+        }
         if (trimmed.isEmpty() || ChangeIntent.chat(trimmed)) {
             probe?.invoke(Step.FILTERED, 0)
             return HybridParseResult(emptyList(), ROUTE_LAYER_L1)
@@ -134,7 +137,8 @@ class HybridTaskParseRouter(
             !cloud.patch.title.isNullOrBlank() && cloud.patch.title != "校园通知") {
             val guarded = if (cloud.timeUncertain && MessageTime.hinted(source)) cloud.copy(
                 action = ProposalAction.NEEDS_REVIEW,
-                changeSummary = MessageTime.reviewHint(cloud.patch.deadlineMillis)
+                changeSummary = cloud.patch.deadlineMillis?.let { MessageTime.reviewHint(it) }
+                    ?: MessageTime.incompleteReview(source, cloud.referenceTimestampMillis)
             ) else cloud
             return ChangeIntent.reconcile(guarded, active)
         }

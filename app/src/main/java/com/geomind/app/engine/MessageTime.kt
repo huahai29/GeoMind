@@ -10,12 +10,13 @@ import java.time.ZoneId
 internal object MessageTime {
     val change = Regex("""统一改为|更改为|改到|调到|改为|调整[为到至]|变更为|变为|改期[至到为]|延期[至到]|推迟[到至]|提前[到至]|移至|改至|改在|改成|换成|换到|换至|顺延[到至]|延后[到至]""")
     private val absolute = Regex("""(?<!\d)(?:(\d{4})[年/-])?(\d{1,2})[月/-](\d{1,2})[日号]?(?!\d)""")
+    private val thisMonth = Regex("""本月\s*(\d{1,2})[日号](?!楼|柜)""")
     private val week = Regex("""(下下|下|本|这)?(?:周|星期|礼拜)([一二三四五六日天])""")
     private val relative = Regex("""大后天|后天|明天|明早|明晚|今天|今晚|今早|昨天""")
     private val unknown = Regex("""周|星期|礼拜|下月|下个月|月底|月初|下次|另行|待定|假期|[一二三四五六七八九十\d]+(?:[年月日]|号(?!楼|柜))|[一二三四五六七八九十\d]+天后""")
     private const val NUMBER = """(?:\d{1,2}|[零〇一二两三四五六七八九十]{1,3})"""
     private val clock = Regex(
-        """(?<![A-Za-z0-9])(?:(凌晨|上午|早上|中午|下午|晚上|晚))?\s*($NUMBER)\s*(?:[:：]\s*($NUMBER)(?!\d)|[点时]\s*(半|$NUMBER(?=分|[^\d一二三四五六七八九十]|$))?\s*分?)"""
+        """(?<![A-Za-z0-9])(?:(凌晨|上午|早上|中午|下午|晚上|早|晚))?\s*($NUMBER)\s*(?:[:：]\s*($NUMBER)(?!\d)|[点时]\s*(半|$NUMBER(?=分|[^\d一二三四五六七八九十]|$))?\s*分?)"""
     )
 
     fun target(text: String) = change.find(text)?.let { text.substring(it.range.last + 1).trim() } ?: text
@@ -38,9 +39,13 @@ internal object MessageTime {
         return datePrefix.take(minOf(dateStart, clockStart))
             .replace(Regex("""(?:原定(?:于)?|[从由]|在|于|的|[\s，、：:])+$"""), "")
     }
+    fun leadingDate(text: String): String? = sequenceOf(thisMonth, absolute, week, relative)
+        .mapNotNull { it.find(text.trimStart()) }.firstOrNull { it.range.first == 0 }?.value
+
     fun hasDateHint(text: String) = absolute.containsMatchIn(text) || relative.containsMatchIn(text) || unknown.containsMatchIn(text)
     fun yearless(text: String) = absolute.find(text)?.let { it.groupValues[1].isBlank() && "月" in it.value } == true
     fun hasClock(text: String) = clock.containsMatchIn(text)
+    fun clockOnly(text: String): LocalTime? = clock.matchEntire(text.trim())?.let { clockTime(it) }
     fun withoutClock(text: String) = clock.replace(text, "")
     fun hinted(text: String) = hasClock(text) || hasDateHint(text) ||
         Regex("凌晨|上午|早上|中午|下午|晚上").containsMatchIn(text)
@@ -48,12 +53,13 @@ internal object MessageTime {
     fun date(text: String, base: Long?): LocalDate? {
         val day = base?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
         val dates = absolute.findAll(text).toList()
+        val months = thisMonth.findAll(text).toList()
         val weeks = week.findAll(text).toList()
         val days = relative.findAll(text).toList()
         val weekday = weeks.singleOrNull()?.takeIf { it.groupValues[1].isEmpty() }
         val repeatsWeekday = dates.size == 1 && weekday != null && days.isEmpty()
-        if (!repeatsWeekday && dates.size + weeks.size + days.size > 1) return null
-        val remaining = relative.replace(week.replace(absolute.replace(text, ""), ""), "")
+        if ((!repeatsWeekday || months.isNotEmpty()) && dates.size + weeks.size + days.size + months.size > 1) return null
+        val remaining = relative.replace(week.replace(thisMonth.replace(absolute.replace(text, ""), ""), ""), "")
         if (unknown.containsMatchIn(remaining)) return null
         dates.firstOrNull()?.let {
             val (y, m, d) = it.destructured
@@ -70,6 +76,7 @@ internal object MessageTime {
             }
         }
         day ?: return null
+        months.singleOrNull()?.let { return runCatching { day.withDayOfMonth(it.groupValues[1].toInt()) }.getOrNull() }
         weeks.firstOrNull()?.let {
             val (prefix, dow) = it.destructured
             val delta = weekdayNumber(dow) - day.dayOfWeek.value
@@ -113,11 +120,33 @@ internal object MessageTime {
         return expected / 60_000L == instant / 60_000L
     }
 
-    fun reviewHint(deadline: Long?): String {
-        if (deadline == null) return "请核对新的日期和时间"
+    fun reviewHint(deadline: Long?, change: Boolean = false, nowMillis: Long = System.currentTimeMillis()): String {
+        if (deadline == null) return if (change) "请核对新的日期和时间" else "请核对日期和时间"
         val year = Instant.ofEpochMilli(deadline).atZone(ZoneId.systemDefault()).year
-        val note = if (deadline <= System.currentTimeMillis()) "已过期，跨年请手动改年份" else "请确认年份"
+        val note = if (deadline <= nowMillis) "已过期，跨年请手动改年份" else "请确认年份"
         return "无发送时间，暂按 $year 年推断，$note"
+    }
+
+    fun ambiguousClock(clause: String): Boolean = clock.findAll(target(clause)).any { time ->
+        val (period, hour, colonMinutes) = time.destructured
+        period.isEmpty() && colonMinutes.isEmpty() && number(hour)?.let { it in 1..12 } == true
+    }
+
+    fun clockForReview(clause: String): LocalTime? {
+        if (ambiguousClock(clause)) return null
+        val candidate = target(clause)
+        val single = clock.findAll(candidate).take(2).singleOrNull() ?: return null
+        return clockTime(single)
+    }
+
+    fun incompleteReview(clause: String, reference: Long?, change: Boolean = false): String {
+        if (ambiguousClock(clause)) return "原文未说明上午或下午，请核对具体时刻"
+        val value = clockForReview(clause)
+        if (value != null && date(target(clause), reference) == null)
+            return "已识别时刻 $value，请核对日期"
+        if (value == null && hasDateHint(clause) && date(target(clause), reference) != null && !hasClock(clause))
+            return "已识别日期，请核对具体时刻"
+        return reviewHint(null, change)
     }
 
     fun parse(clause: String, base: Long?): Long? = schedule(clause, base)?.takeIf { it.rangeText == null }?.start
@@ -151,11 +180,11 @@ internal object MessageTime {
 
     private fun clockTime(match: MatchResult, inheritedPeriod: String = ""): LocalTime? {
         val (period, rawHour, colonMinutes, pointMinutes) = match.destructured
-        var hour = parseClockNumber(rawHour) ?: return null
+        var hour = number(rawHour) ?: return null
         val minute = when (val m = colonMinutes.ifEmpty { pointMinutes }) {
             "" -> 0
             "半" -> 30
-            else -> parseClockNumber(m) ?: return null
+            else -> number(m) ?: return null
         }
         when (period.ifEmpty { inheritedPeriod }) {
             "中午" -> if (hour in 1..3) hour += 12 else if (hour !in 11..13) return null
@@ -166,7 +195,7 @@ internal object MessageTime {
         return LocalTime.of(hour, minute)
     }
 
-    private fun parseClockNumber(value: String): Int? {
+    fun number(value: String): Int? {
         value.toIntOrNull()?.let { return it }
         val digits = "零一二三四五六七八九"
         val normalized = value.replace('两', '二').replace('〇', '零')

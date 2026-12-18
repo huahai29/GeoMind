@@ -103,7 +103,8 @@ object OcrChatTextProcessor {
         rawLines: List<String>,
         referenceDate: LocalDate = LocalDate.now(),
         zone: ZoneId = ZoneId.systemDefault(),
-        located: Boolean = false
+        located: Boolean = false,
+        preserveParagraphs: Boolean = false
     ): List<OcrMessageSegment> {
         val segments = mutableListOf<OcrMessageSegment>()
         val cleaned = mutableListOf<String>()
@@ -129,7 +130,10 @@ object OcrChatTextProcessor {
 
         rawLines.forEachIndexed { index, raw ->
             val line = raw.trim()
-            if (line.isEmpty()) return@forEachIndexed
+            if (line.isEmpty()) {
+                if (preserveParagraphs && cleaned.isNotEmpty() && cleaned.last().isNotEmpty()) cleaned.add("")
+                return@forEachIndexed
+            }
             if (located && Regex("""\d{1,2}[:：]\d{2}""").matches(line)) {
                 // 有几何信息时，状态栏已在合并时过滤。正文中的单独时刻可能是活动时间。
                 if (cleaned.isNotEmpty()) cleaned[cleaned.lastIndex] += " " + line else cleaned.add(line)

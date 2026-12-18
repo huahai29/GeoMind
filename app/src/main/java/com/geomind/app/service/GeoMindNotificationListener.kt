@@ -187,6 +187,11 @@ class GeoMindNotificationListener : NotificationListenerService() {
         if (!NotificationCaptureStore.canContinueParsing(ticket)) { flowTrace.mark(trace, Step.REVOKED); return }
         try {
             val timestamp = input.trustedSendTime()
+            com.geomind.app.engine.CancelledSessionRestore.notice(extracted.parsingText, extracted.sourceLabel,
+                timestamp.takeUnless { extracted.possiblePreview })?.let {
+                publish(capture, listOf(it))
+                return
+            }
             // 单独的补充字段只进入本地待核对队列，避免通用解析将其建成新事项。
             if (!input.conversationKey.isNullOrBlank() && !extracted.possiblePreview) {
                 val fragment = ConversationCompletion.fragment(extracted.parsingText, extracted.sourceLabel, timestamp)

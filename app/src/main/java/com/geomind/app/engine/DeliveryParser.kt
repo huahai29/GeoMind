@@ -15,16 +15,20 @@ internal fun parseDeliveryClause(
 ): ParsedProposalItem {
     val code = PickupCodes.readNotice(clause)
     val targetText = PARCEL_MOVE.find(clause)?.let { clause.substring(it.range.last + 1) } ?: clause
-    val placeMatch = NUMBERED_LOCKER.find(targetText)?.value ?: matchKnownPlace(targetText, knownPlaces)
+    val placeMatch = DeliveryNoticeFields.destination(targetText, moved = targetText != clause)
+        ?: NUMBERED_LOCKER.find(targetText)?.value ?: matchKnownPlace(targetText, knownPlaces)
         ?: extractRawPlace(targetText) ?: NUMBERED_LOCKER.find(clause)?.value
         ?: matchKnownPlace(clause, knownPlaces) ?: extractRawPlace(clause)
     val isOverdueWarning = clause.contains("收费") || clause.contains("滞留") || clause.contains("超时")
     val isCabinetMoved = PARCEL_MOVE.containsMatchIn(clause) || PARCEL_CODE_CHANGE.containsMatchIn(clause)
     val warning = if (isOverdueWarning) OVERDUE_WINDOW.find(clause)?.value ?: "滞留/超时收费预警" else null
+    val cutoff = DeliveryNoticeFields.pickupCutoff(clause, referenceTimestampMillis)
+    val detail = listOfNotNull(code?.let { "取件码：$it" }, warning,
+        DeliveryNoticeFields.carrier(clause)?.let { "承运商：$it" }, DeliveryNoticeFields.openingHours(clause))
     val creation = TaskPatch(
         title = "${placeMatch.orEmpty()}取快递", category = TaskCategory.DELIVERY,
-        detailAppend = listOfNotNull(code?.let { "取件码：$it" }, warning).joinToString(" · ").ifBlank { "收到新快递通知" },
-        deadlineMillis = MessageTime.parse(clause, referenceTimestampMillis), placeKeyword = placeMatch
+        detailAppend = detail.joinToString(" · ").ifBlank { "收到新快递通知" },
+        deadlineMillis = cutoff.millis, placeKeyword = placeMatch
     )
 
     val packages = activeTasks.filter { it.category == TaskCategory.DELIVERY && !it.isCompleted }
@@ -106,7 +110,7 @@ internal fun parseDeliveryClause(
     return ParsedProposalItem(
         action = ProposalAction.CREATE,
         patch = creation,
-        timeUncertain = messageTimestampMillis == null,
+        timeUncertain = cutoff.uncertain,
         evidenceQuote = clause,
         sourceApp = sourceApp,
         sourceTimestampMillis = messageTimestampMillis,
