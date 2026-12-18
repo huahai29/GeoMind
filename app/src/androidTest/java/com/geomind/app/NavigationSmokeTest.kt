@@ -1,11 +1,14 @@
 package com.geomind.app
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.compose.ui.test.onAllNodesWithText
@@ -22,6 +25,12 @@ import org.junit.Test
 class NavigationSmokeTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    private fun showConversationToggle(app: String) {
+        // The permission card can fill the viewport before the lazy list composes the whitelist.
+        val toggle = hasContentDescription("展开或收起${app}对话框列表")
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(toggle)
+    }
+
     @Test fun whitelistUndoSurvivesLeavingPrivacy() {
         if (ui.onAllNodesWithText("仅通知使用").fetchSemanticsNodes().isNotEmpty()) {
             ui.onNodeWithText("仅通知使用").performClick()
@@ -35,6 +44,7 @@ class NavigationSmokeTest {
                 privacy.updateWhitelistConfig { it.withAppConversations("qq", it.conversationsForApp("qq") + entry) }
             }
             ui.onNodeWithText("隐私感知").performClick()
+            showConversationToggle("QQ / TIM")
             ui.onNodeWithContentDescription("展开或收起QQ / TIM对话框列表").performScrollTo().performClick()
             ui.onNodeWithContentDescription("移出对话框 切页撤销测试").performScrollTo().performClick()
             ui.runOnIdle { check(entry !in conversations()) }
@@ -72,6 +82,7 @@ class NavigationSmokeTest {
         ui.onNodeWithText("知途 · 隐私与感知中心").assertIsDisplayed()
         // 筛选不授予读取权限，未连接监听时也可以使用。
         for (app in listOf("QQ / TIM", "微信")) {
+            showConversationToggle(app)
             val toggle = ui.onNodeWithContentDescription("展开或收起" + app + "对话框列表")
             toggle.performScrollTo().performClick()
             ui.onNodeWithText("按关键词筛选候选会话").performScrollTo().performTextInput("班级")

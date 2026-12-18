@@ -279,8 +279,8 @@ internal fun NotificationWhitelistCard(
                                             NotificationCaptureStore.mergeActiveTitlesForApp(app.id, app.packages)
                                         }
                                     },
-                                    onRefreshPending = {
-                                        NotificationCaptureStore.mergeActiveTitlesForApp(app.id, app.packages)
+                                    onRefreshPending = { predicate ->
+                                        NotificationCaptureStore.mergeActiveTitlesForApp(app.id, app.packages, predicate)
                                     },
                                     onAddDialog = { entry ->
                                         update { current ->
@@ -371,7 +371,7 @@ private fun AppDialogRowBlock(
     pendingDialogs: List<FollowedConversation>,
     onToggleApp: () -> Unit,
     onToggleExpand: () -> Unit,
-    onRefreshPending: () -> Unit,
+    onRefreshPending: ((String) -> Boolean) -> Unit,
     onAddDialog: (FollowedConversation) -> Unit,
     onRemoveDialog: (FollowedConversation) -> Unit,
     onRemoveCustomApp: (() -> Unit)?
@@ -582,7 +582,7 @@ private fun AppDialogRowBlock(
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     TextButton(
-                                        onClick = onRefreshPending,
+                                        onClick = { onRefreshPending { it.contains(filter.trim(), ignoreCase = true) } },
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                     ) {
                                         Text("刷新", fontSize = 11.sp)

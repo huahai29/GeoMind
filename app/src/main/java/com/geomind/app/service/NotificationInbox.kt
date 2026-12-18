@@ -34,10 +34,10 @@ internal object NotificationInbox {
         now: Long,
         onInserted: (List<NotificationInboxEntry>) -> Unit = {},
         allowed: () -> Boolean
-    ) {
-        try {
+    ): Int? {
+        return try {
             db.withTransaction {
-                if (!allowed()) return@withTransaction
+                if (!allowed()) return@withTransaction null
                 val inbox = db.notificationInboxDao()
                 val inserted = entries.filter { inbox.insert(it) != -1L }
                 inbox.prune(now - RETENTION_MS)
@@ -46,9 +46,10 @@ internal object NotificationInbox {
                 if (!allowed()) throw CaptureRevoked()
                 onInserted(inserted)
                 currentCoroutineContext().ensureActive()
+                inserted.size
             }
         } catch (_: CaptureRevoked) {
-            // This is an expected discard, not an offline retry.
+            null // Expected discard, not an offline retry.
         }
     }
 

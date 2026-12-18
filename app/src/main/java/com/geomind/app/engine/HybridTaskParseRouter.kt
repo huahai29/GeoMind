@@ -1,5 +1,6 @@
 package com.geomind.app.engine
 
+import com.geomind.app.diagnostics.Step
 import com.geomind.app.performance.Diagnostics
 import com.geomind.app.performance.Metric
 import com.geomind.app.performance.Outcome
@@ -33,9 +34,24 @@ class HybridTaskParseRouter(
         cloudBody: String = rawText,
         referenceTimestampMillis: Long? = messageTimestampMillis,
         allowCloud: () -> Boolean = { true }
+    ): HybridParseResult = parseTraced(rawText, sourceApp, messageTimestampMillis, activeTasks,
+        knownPlaces, cloudBody, referenceTimestampMillis, null, allowCloud)
+
+
+    internal suspend fun parseTraced(
+        rawText: String,
+        sourceApp: String,
+        messageTimestampMillis: Long?,
+        activeTasks: List<TaskEntity>,
+        knownPlaces: List<PlaceEntity>,
+        cloudBody: String = rawText,
+        referenceTimestampMillis: Long? = messageTimestampMillis,
+        probe: ((Step, Int) -> Unit)?,
+        allowCloud: () -> Boolean = { true }
     ): HybridParseResult {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty() || ChangeIntent.chat(trimmed)) {
+            probe?.invoke(Step.FILTERED, 0)
             return HybridParseResult(emptyList(), ROUTE_LAYER_L1)
         }
 
@@ -50,8 +66,10 @@ class HybridTaskParseRouter(
             )
         }
 
+        probe?.invoke(Step.L1, localProposals.size)
         // 简单固定格式且无多事项/无变更消歧时，直接 0ms L1 离线直出，绝不滥用大模型
         if (shouldStayOnL1(trimmed, localProposals)) {
+            probe?.invoke(Step.LOCAL_SHORTCUT, localProposals.size)
             return HybridParseResult(localProposals, ROUTE_LAYER_L1)
         }
 
@@ -61,6 +79,7 @@ class HybridTaskParseRouter(
             "含隐私信息的片段仅在本机核对"
         } else null
         if (l2Parser != null && !cloudInput.isNullOrEmpty() && allowCloud()) {
+            probe?.invoke(Step.CLOUD_ROUTE, 1) // route selected; not evidence of a sent network request
             return try {
                 val l2Proposals = Diagnostics.measure(Metric.CLOUD, { if (it.isEmpty()) Outcome.EMPTY else Outcome.OK }) {
                     l2Parser.parse(
@@ -71,7 +90,8 @@ class HybridTaskParseRouter(
                         allowRequest = allowCloud
                     )
                 }
-                if (!allowCloud()) return HybridParseResult(localProposals, ROUTE_LAYER_L1)
+                probe?.invoke(Step.CLOUD_RESULT, l2Proposals.size)
+                if (!allowCloud()) { probe?.invoke(Step.REVOKED, 0); return HybridParseResult(localProposals, ROUTE_LAYER_L1) }
                 val pending = localProposals.toMutableList()
                 for (cloud in l2Proposals) {
                     val quote = cloud.evidenceQuote.trim()
@@ -90,6 +110,7 @@ class HybridTaskParseRouter(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                probe?.invoke(Step.CLOUD_FALLBACK, localProposals.size)
                 HybridParseResult(
                     proposals = localProposals,
                     routeLayer = ROUTE_LAYER_L1,
@@ -98,6 +119,7 @@ class HybridTaskParseRouter(
             }
         }
 
+        probe?.invoke(if (l2Parser != null && cloudInput.isNullOrEmpty()) Step.CLOUD_FILTERED else Step.NO_CLOUD_OR_NO_AUTH, 0)
         return HybridParseResult(
             proposals = localProposals,
             routeLayer = ROUTE_LAYER_L1,

@@ -1,5 +1,6 @@
 package com.geomind.app.domain
 
+import com.geomind.app.diagnostics.*
 import com.geomind.app.GeoMindApplication
 import com.geomind.app.service.ImportCaptureGate
 import kotlinx.coroutines.currentCoroutineContext
@@ -18,16 +19,19 @@ internal class ParseImportUseCase @javax.inject.Inject constructor(
 ) {
     suspend operator fun invoke(
         rawText: String, sourceApp: String, messageTimestampMillis: Long?, activeTasks: List<TaskEntity>,
-        knownPlaces: List<PlaceEntity>, referenceTimestampMillis: Long?, ticket: ImportCaptureGate.Ticket
+        knownPlaces: List<PlaceEntity>, referenceTimestampMillis: Long?, ticket: ImportCaptureGate.Ticket,
+        trace: Token? = null
     ): List<ParsedProposalItem> {
         currentCoroutineContext().ensureActive()
+        flowTrace.mark(trace, if (messageTimestampMillis == null) Step.SOURCE_TIME_UNKNOWN else Step.SOURCE_TIME_KNOWN)
         importCompletion(rawText, sourceApp, messageTimestampMillis,
-            referenceTimestampMillis, activeTasks)?.let { return listOf(it) }
+            referenceTimestampMillis, activeTasks)?.let { flowTrace.mark(trace, Step.LOCAL_COMPLETION); return listOf(it) }
         val gate = NotificationCloudSettings.importGate
         val connection = if (gate.allowsCloud(ticket)) NotificationCloudSettings.connection(ctx) else null
         val router = connection?.router ?: HybridTaskParseRouter(localParser)
-        return router.parse(rawText, sourceApp, messageTimestampMillis, activeTasks, knownPlaces,
+        return router.parseTraced(rawText, sourceApp, messageTimestampMillis, activeTasks, knownPlaces,
             referenceTimestampMillis = referenceTimestampMillis,
+            probe = trace?.let { t -> { s, n -> flowTrace.mark(t, s, n) } },
             allowCloud = gate.permission(ticket) {
                 connection != null && NotificationCloudSettings.isImportConnectionCurrent(ticket, connection)
             }).proposals

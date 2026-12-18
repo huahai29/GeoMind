@@ -34,6 +34,7 @@ import com.geomind.app.viewmodel.ProposalViewModel
 import com.geomind.app.viewmodel.PrivacyViewModel
 import com.geomind.app.viewmodel.RouteViewModel
 import com.geomind.app.viewmodel.PlaceViewModel
+import com.geomind.app.viewmodel.PasteIntentExperimentViewModel
 import java.util.UUID
 
 @dagger.hilt.android.AndroidEntryPoint
@@ -42,6 +43,7 @@ class MainActivity : ComponentActivity() {
     private val appVm: AppViewModel by viewModels()
     private val taskVm: TaskViewModel by viewModels()
     private val importVm: ImportViewModel by viewModels()
+    private val pasteExperimentVm: PasteIntentExperimentViewModel by viewModels()
     private val proposalVm: ProposalViewModel by viewModels()
     private val privacyVm: PrivacyViewModel by viewModels()
     private val routeVm: RouteViewModel by viewModels()
@@ -90,7 +92,8 @@ class MainActivity : ComponentActivity() {
                     }
                 } else {
                     holder.SaveableStateProvider("home") {
-                        GeoMindApp(appVm, taskVm, importVm, proposalVm, privacyVm, routeVm, placeVm, lockEnabled, ::changeLock)
+                        GeoMindApp(appVm, taskVm, importVm, proposalVm, privacyVm, routeVm, placeVm,
+                            pasteExperimentVm, lockEnabled, ::changeLock)
                     }
                 }
             }

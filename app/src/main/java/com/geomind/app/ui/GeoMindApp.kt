@@ -20,6 +20,7 @@ import androidx.navigation.compose.rememberNavController
 import com.geomind.app.viewmodel.AppViewModel
 import com.geomind.app.viewmodel.ImportViewModel
 import com.geomind.app.viewmodel.PlaceViewModel
+import com.geomind.app.viewmodel.PasteIntentExperimentViewModel
 import com.geomind.app.viewmodel.PrivacyViewModel
 import com.geomind.app.viewmodel.ProposalViewModel
 import com.geomind.app.viewmodel.RouteViewModel
@@ -36,6 +37,7 @@ internal fun GeoMindApp(
     privacyVm: PrivacyViewModel,
     routeVm: RouteViewModel,
     placeVm: PlaceViewModel,
+    pasteExperimentVm: PasteIntentExperimentViewModel,
     lockEnabled: Boolean, onChangeLock: (Boolean) -> Unit) {
     val tasks by appVm.tasks.collectAsState()
     val places by appVm.places.collectAsState()
@@ -170,6 +172,7 @@ internal fun GeoMindApp(
             val notificationRelay by privacyVm.notificationRelay.collectAsState()
             PrivacyCenterScreen(
                 diagnostics = privacyVm.diagnostics,
+                flowDiagnostics = privacyVm.flowDiagnostics,
                 lockEnabled = lockEnabled,
                 onChangeLock = onChangeLock,
                 whitelistConfig = whitelistConfig,
@@ -207,5 +210,6 @@ internal fun GeoMindApp(
         }
     )
     placeDialogs.Render(appVm, routeVm, placeVm, snackbarHostState)
-    taskDialogs.Render(appVm, taskVm, importVm, proposalVm, snackbarHostState, requestReminderPermission, launchScreenshotPicker)
+    taskDialogs.Render(appVm, taskVm, importVm, proposalVm, pasteExperimentVm, snackbarHostState,
+        requestReminderPermission, launchScreenshotPicker)
 }
