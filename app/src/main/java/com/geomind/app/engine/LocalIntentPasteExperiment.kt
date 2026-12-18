@@ -57,6 +57,11 @@ internal class LocalIntentPasteExperiment(
             val results = localParser.parse(segment.text, source, segment.sent, tasks, places, segment.reference)
             local.addAll(results.map { it.copy(sourceType = SourceType.SHARE_TEXT) })
             if (!modelEnabled) continue
+            // Check before splitting so a detached value cannot become a candidate.
+            if (isCredential(segment.text)) {
+                skippedSensitive++
+                continue
+            }
             val covered = results.asSequence().filter(::hasReliableCoverage)
                 .map { ChangeIntent.canonical(it.evidenceQuote) }.filter(String::isNotEmpty).toSet()
             for (fragment in localParser.clausesForPasteExperiment(segment)) {
@@ -117,7 +122,7 @@ internal class LocalIntentPasteExperiment(
     }
 
     private fun isCredential(text: String) =
-        CREDENTIAL.containsMatchIn(PortableIntentClassifier.normalize(text))
+        com.geomind.app.diagnostics.Scrubber.containsCredential(text)
 
     private fun hasReliableCoverage(item: ParsedProposalItem): Boolean =
         when (ChangeIntent.decision(item)) {
@@ -128,9 +133,5 @@ internal class LocalIntentPasteExperiment(
     companion object {
         const val MAX_INPUT_LENGTH = 8_000
         private const val MAX_SHOWN = 5
-        private val CREDENTIAL = Regex(
-            "(?:验证码|动态口令|登录密码|支付密码|一次性密码|一次性口令|(?<![A-Za-z])OTP(?![A-Za-z]))",
-            RegexOption.IGNORE_CASE
-        )
     }
 }

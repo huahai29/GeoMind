@@ -63,7 +63,7 @@ class LocalIntentPasteExperimentTest {
 
     @Test fun credentialDoesNotLoadOrReachClassifier() {
         val runner = LocalIntentPasteExperiment(LocalTaskParser()) { error("no model read expected") }
-        for (text in listOf("登录验证码804211，五分钟内有效。", "登录ＯＴＰ 731002。")) {
+        for (text in listOf("登录验证码804211，五分钟内有效。", "登录ＯＴＰ 731002。", "口令 abcXYZ", "动态码 abcXYZ", "verification code abcXYZ")) {
             val result = runner.run(text, "测试粘贴", null, emptyList(), emptyList(), true)
             assertEquals(Status.NO_FRAGMENTS, result.modelStatus)
             assertEquals(1, result.skippedSensitive)
