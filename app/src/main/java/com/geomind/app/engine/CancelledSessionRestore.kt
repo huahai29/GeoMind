@@ -11,7 +11,7 @@ internal object CancelledSessionRestore {
     private val uncertain = Regex("尚未|还没|未确认|不再|是否|可能|拟|计划|如果|假如|若|另行通知|[？?]|确认中|讨论")
     private val changed = Regex("新一届|新一场|另加|另有|加开|改期|改为|改到|换到|调整|延期|推迟|提前至|地点为|时间为")
     private val unchanged = Regex("(?:原定)?(?:时间[和、，,及]?地点|时间与地点|时间|地点)(?:均|都)?不变")
-    private val contextOnly = Regex("^(?:由于|因|因为|天气|根据|经|接到|刚收到|通知|最新通知)")
+    private val contextOnly = Regex("^(?:由于|因|因为|天气|根据|经|接到|刚刚?收到|通知|最新通知)")
     private val separateAction = Regex("提交|上传|取件|领取|缴费|充值|参加|集合|打印|选课|签到|还书")
     private val explicitSchedule = Regex("[0-9一二三四五六七八九十两]+[点时月日]|今天|明天|后天|下周|本周")
 

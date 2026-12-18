@@ -44,6 +44,27 @@ internal object MessageTime {
 
     fun hasDateHint(text: String) = absolute.containsMatchIn(text) || relative.containsMatchIn(text) || unknown.containsMatchIn(text)
     fun yearless(text: String) = absolute.find(text)?.let { it.groupValues[1].isBlank() && "月" in it.value } == true
+    // Carry a period only across consecutive clocks in the same half-day.
+    fun continuationDate(day: String?, previous: String?, current: String): String? {
+        if (day == null || previous == null || !ambiguousClock(current)) return day
+        val prior = clock.findAll(previous).singleOrNull() ?: return day
+        val next = clock.findAll(current).singleOrNull() ?: return day
+        if (next.range.first != 0) return day
+        val period = prior.groupValues[1]
+        if (period !in setOf("上午", "下午", "晚上", "早上", "早", "晚")) return day
+        val start = number(prior.groupValues[2]) ?: return day
+        val end = number(next.groupValues[2]) ?: return day
+        if (start !in 1..10 || end !in (start + 1)..11 || end - start > 3) return day
+        if (period == "下午" && end > 6) return day
+        return if (day.endsWith(period)) day else day + period
+    }
+
+    fun withoutLeadingTime(text: String): String {
+        val rest = text.removePrefix(leadingDate(text).orEmpty()).trimStart()
+        val time = clock.find(rest)?.takeIf { it.range.first == 0 } ?: return rest
+        return rest.substring(time.range.last + 1).trimStart()
+    }
+
     fun hasClock(text: String) = clock.containsMatchIn(text)
     fun clockOnly(text: String): LocalTime? = clock.matchEntire(text.trim())?.let { clockTime(it) }
     fun withoutClock(text: String) = clock.replace(text, "")
@@ -150,6 +171,12 @@ internal object MessageTime {
     }
 
     fun parse(clause: String, base: Long?): Long? = schedule(clause, base)?.takeIf { it.rangeText == null }?.start
+
+    fun hasExplicitRange(text: String): Boolean {
+        val parts = clock.findAll(target(text)).take(3).toList()
+        return parts.size == 2 && parts.first().groupValues[1].isNotEmpty() &&
+            RANGE_SEPARATOR.matches(target(text).substring(parts[0].range.last + 1, parts[1].range.first).trim())
+    }
 
     fun schedule(clause: String, base: Long?): Schedule? {
         val text = target(clause)

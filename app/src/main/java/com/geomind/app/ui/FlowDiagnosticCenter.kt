@@ -39,7 +39,7 @@ internal fun FlowDiagnosticCenter(actions: TraceActions) {
     }
     val pngFile = rememberLauncherForActivityResult(CreateDocument("image/png"), photoResult)
     val jpegFile = rememberLauncherForActivityResult(CreateDocument("image/jpeg"), photoResult)
-    Disclosure("开发测试记录 · V3.2 · " + if (panel.active) "记录中" else "已停止") {
+    Disclosure("开发测试记录 · V3.3.2 · " + if (panel.active) "记录中" else "已停止") {
         Text("只在当前进程有效。记录已勾选应用的来件、刷新、导入及解析阶段，不含通知正文、群名、原图或系统标识。最多 1000 个步骤，导出含版本、机型、系统版本和采样时间。系统没回调时无法证明收过通知。")
         Button({ actions.session(!panel.active); checked = emptySet(); expanded = false; limit = 10 }) {
             Text(if (panel.active) "停止记录（暂留本次数据）" else "开始测试并记录脱敏样本（替换上次）")

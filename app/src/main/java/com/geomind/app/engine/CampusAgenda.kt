@@ -7,10 +7,10 @@ package com.geomind.app.engine
 internal object CampusAgenda {
     private val intro = Regex("""^(?:各位(?:同学|老师)|同学们|大家|另外|此外|还有|顺便通知)[\s，,：:]+""")
     private val course = Regex("""(?:[\d室]上|开始上)([\p{IsHan}A-Za-z0-9]{2,24}课)(?=[，,。；;！!？?\s]|$)""")
-    private val namedEvent = Regex("""(?:进行|参加|举行|召开|开)([\p{IsHan}A-Za-z0-9]{0,20}?(?:体质健康测试|体能测试|补课|考试|讨论会|班级会议|班会|答辩|体测))(?!成绩|结果|结束)""")
+    private val namedEvent = Regex("""(?:进行|参加|举行|召开|开)([\p{IsHan}A-Za-z0-9]{0,20}?(?:体质健康测试|体能测试|补课|考试|讨论会|小组会议|组会|班级会议|补考|讲座|开幕式|大会|班会|答辩|体测))(?!成绩|结果|结束)""")
     private val returns = Regex("""(?:去|到|前往)图书馆(?:[一二三四五六七八九十\d]+[楼层])?(还书|归还(?:《[^》\r\n]+》)?)""")
-    private val timedAction = Regex("""(?:去|前往|在|参加|举行|进行|召开|开班会|开会|提交|上传|归还|还书|缴费|充值)""")
-    private val topic = Regex("""体测|体质健康测试|体能测试|考试|讨论会|班会|答辩|补课|(?:提交|上传|上交)|还书|归还""")
+    private val timedAction = Regex("""(?:去|前往|在|参加|举行|进行|召开|开班会|开会|开组会|提交|上传|归还|还书|缴费|充值)""")
+    private val topic = Regex("""体测|体质健康测试|体能测试|考试|讨论会|组会|小组会议|讲座|补考|班会|答辩|补课|(?:提交|上传|上交)|还书|归还""")
     private val negative = Regex("""不用|无需|不要|不必|不需要|不用再|[没未]有必要|不参加|不去|不提交|未安排""")
     private val conditional = Regex("""(?:^|[，,])\s*(?:如果|假如|万一|若是|听说|据说|其他班|隔壁班|别的班)""")
     private val doubtful = Regex("""(?:已|已经|刚)(?:结束|完成|提交|上传|归还|还了)|(?:是否|要不要|会不会|是不是)|(?:成绩|结果)已|[吗么？?]$""")
@@ -53,8 +53,17 @@ internal object CampusAgenda {
             (titleShape(main) != null || CampusAssignment.from(text) != null)
     }
 
+    private fun independent(text: String): Boolean {
+        val s = text.trimEnd(' ', '，', ',')
+        return shapedAction(s) || (MessageTime.hasClock(s) && AgendaBoundary.action(s) &&
+            !isRequirement(s) && !notActionable(s))
+    }
+
+    private fun isRequirement(s: String) = advance.containsMatchIn(s) || CampusNotice.isSupplement(s)
+
     fun weakBoundaries(text: String): List<Int> {
-        if (ChangeIntent.matches(text)) return emptyList()
+        if (ChangeIntent.matches(text) || "请于" in text && RequestedCampusAction.findAll(text).isNotEmpty()) return emptyList()
+        val parallel = AgendaBoundary.cuts(text) + ClauseScope.cuts(text)
         val starts = newStart.findAll(text).filterNot { start ->
             // “明天下午…”是一个锚点，不在“下午”前二次切开。
             val before = text.take(start.range.first)
@@ -66,12 +75,12 @@ internal object CampusAgenda {
                 if (index <= left) continue
                 val head = text.substring(left, index)
                 val next = text.substring(index, starts.getOrElse(i + 1) { text.length })
-                if (shapedAction(head) && shapedAction(next) && !(notActionable(head) && conditional.containsMatchIn(head))) {
+                if (independent(head) && independent(next) && !(notActionable(head) && conditional.containsMatchIn(head))) {
                     add(index)
                     left = index
                 }
             }
-        }
+        }.plus(parallel).distinct().sorted()
     }
 
     fun details(clause: String, start: Long?): List<String> = buildList {

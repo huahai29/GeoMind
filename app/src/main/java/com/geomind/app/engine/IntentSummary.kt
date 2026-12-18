@@ -29,6 +29,9 @@ internal object IntentSummary {
     fun title(text: String): String {
         val plain = timeText(text).trim()
         val title = when {
+            "电费" in plain && "轮到你" in plain -> "充值宿舍电费"
+            "补一下" in plain && "缺" in plain && "银行卡复印件" in plain -> "补交银行卡复印件"
+            "电子版" in plain && "作业" in plain && "发到" in plain -> "提交电子版作业"
             "宿舍" in plain && "电" in plain && charge.containsMatchIn(plain) -> "宿舍电费充值"
             "个人信息" in plain && "核对" in plain -> "核对个人信息"
             "实习协议" in plain && "交" in plain -> "提交实习协议"

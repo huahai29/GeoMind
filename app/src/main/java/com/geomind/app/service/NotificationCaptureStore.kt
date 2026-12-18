@@ -136,6 +136,7 @@ object NotificationCaptureStore {
             invalidateCaptures()
             _incompleteCards.value = emptyList()
             _observedDialogTitles.value = emptyMap()
+            discovery.clear()
             _verifiedCandidates.value = emptyMap()
             previews.clear()
         }
@@ -167,7 +168,7 @@ object NotificationCaptureStore {
         }
     }
 
-    @Volatile private var activeTitleReader: ((Set<String>, Token?) -> List<FollowedConversation>)? = null
+    @Volatile private var activeTitleReader: ((Set<String>, Token?, (Step) -> Unit) -> List<FollowedConversation>)? = null
     @Volatile private var initialized = false
     private val captures = CaptureEpoch(this)
     val generation: Long get() = captures.current
@@ -204,7 +205,7 @@ object NotificationCaptureStore {
         get() = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})"
 
     @Synchronized
-    internal fun listenerConnected(context: Context, owner: Any, titleReader: (Set<String>, Token?) -> List<FollowedConversation>) {
+    internal fun listenerConnected(context: Context, owner: Any, titleReader: (Set<String>, Token?, (Step) -> Unit) -> List<FollowedConversation>) {
         refreshSystemAccess(context)
         if (reconnect.attach(owner)) invalidateCaptures()
         activeTitleReader = titleReader
@@ -223,6 +224,7 @@ object NotificationCaptureStore {
         reconnect.retry(context.applicationContext)
     }
 
+    internal val discovery = DiscoveryTracker()
     private val _verifiedCandidates = MutableStateFlow<Map<String, List<FollowedConversation>>>(emptyMap())
     internal val verifiedCandidates = _verifiedCandidates.asStateFlow()
 
@@ -253,13 +255,14 @@ object NotificationCaptureStore {
     }
 
     @Synchronized
-    fun mergeActiveTitlesForApp(appId: String, packages: Set<String>, matchesSearch: ((String) -> Boolean)? = null) {
+    internal fun mergeActiveTitlesForApp(appId: String, packages: Set<String>, matchesSearch: ((String) -> Boolean)? = null): Set<Step> {
         val trace = flowTrace.begin(when (appId) { "qq" -> Entry.REFRESH_QQ; "wechat" -> Entry.REFRESH_WECHAT; else -> Entry.REFRESH })
-        if (!hasSystemAccess.value) { flowTrace.mark(trace, Step.NO_ACCESS); return }
-        if (!config.value.masterListenEnabled) { flowTrace.mark(trace, Step.MASTER_OFF); return }
-        val reader = activeTitleReader ?: run { flowTrace.mark(trace, Step.DISCONNECTED); return }
+        if (!hasSystemAccess.value) { flowTrace.mark(trace, Step.NO_ACCESS); return setOf(Step.NO_ACCESS) }
+        if (!config.value.masterListenEnabled) { flowTrace.mark(trace, Step.MASTER_OFF); return setOf(Step.MASTER_OFF) }
+        val reader = activeTitleReader ?: run { flowTrace.mark(trace, Step.DISCONNECTED); return setOf(Step.DISCONNECTED) }
         flowTrace.mark(trace, Step.CONNECTED)
-        reader(packages, trace).asReversed()
+        val reasons = mutableSetOf<Step>()
+        reader(packages, trace) { reasons.add(it) }.asReversed()
             .forEach { candidate -> recordVerifiedCandidate(appId, candidate) }
         if (trace != null) {
             val followed = config.value.conversationsForApp(appId).mapNotNull { it.conversationKey }.toSet()
@@ -269,6 +272,7 @@ object NotificationCaptureStore {
             flowTrace.mark(trace, Step.VISIBLE_BEFORE_SEARCH, pending.size)
             matchesSearch?.let { search -> flowTrace.mark(trace, Step.VISIBLE_AFTER_SEARCH, pending.count { search(it.name) }) }
         }
+        return reasons
     }
 
     fun ensureLoaded(context: Context) {
@@ -323,6 +327,7 @@ object NotificationCaptureStore {
         val updated = transform(_config.value)
         if (updated == _config.value) return
         invalidateCaptures()
+        discovery.retain(updated.enabledAppIds.takeIf { updated.masterListenEnabled }.orEmpty())
         _config.value = updated
         previews.entries.removeAll { (_, preview) -> !updated.allowsCapture(preview.packageName, preview.conversationKey) }
         _incompleteCards.update { cards ->
@@ -413,6 +418,7 @@ object NotificationCaptureStore {
         clearMetrics()
         _incompleteCards.value = emptyList()
         _observedDialogTitles.value = emptyMap()
+        discovery.clear()
         _verifiedCandidates.value = emptyMap()
         previews.clear()
     }

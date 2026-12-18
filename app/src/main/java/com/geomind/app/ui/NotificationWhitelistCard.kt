@@ -1,7 +1,5 @@
 package com.geomind.app.ui
 
-import android.content.Context
-import android.content.Intent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -9,8 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,23 +20,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import com.geomind.app.diagnostics.Step
+import com.geomind.app.diagnostics.explanation
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -70,8 +64,6 @@ import com.geomind.app.ui.theme.BrandGreen
 import com.geomind.app.ui.theme.BrandGreenSoft
 import com.geomind.app.ui.theme.BrandRed
 import com.geomind.app.ui.theme.BrandRedSoft
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 private val monitoredGroups = listOf(
     AppGroup.SOCIAL_GROUP,
@@ -79,29 +71,6 @@ private val monitoredGroups = listOf(
     AppGroup.CAMPUS_STUDY,
     AppGroup.BILL_LIFE
 )
-
-private data class InstalledAppOption(
-    val packageName: String,
-    val label: String
-)
-
-private fun queryLaunchableInstalledApps(
-    context: Context,
-    excludePackages: Set<String>
-): List<InstalledAppOption> {
-    val pm = context.packageManager
-    val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-    val resolved = runCatching { pm.queryIntentActivities(launcherIntent, 0) }.getOrDefault(emptyList())
-    val seen = LinkedHashMap<String, InstalledAppOption>()
-    for (info in resolved) {
-        val pkg = info.activityInfo?.packageName ?: continue
-        if (pkg == context.packageName || pkg in excludePackages || pkg in seen) continue
-        val label = runCatching { info.loadLabel(pm).toString().trim() }.getOrDefault("")
-            .ifEmpty { pkg }
-        seen[pkg] = InstalledAppOption(packageName = pkg, label = label)
-    }
-    return seen.values.sortedBy { it.label.lowercase() }
-}
 
 @Composable
 internal fun RotatingChevron(
@@ -148,6 +117,8 @@ internal fun NotificationWhitelistCard(
     update: ((NotificationWhitelistConfig) -> NotificationWhitelistConfig) -> Unit
 ) {
     val context = LocalContext.current
+    val discovery by NotificationCaptureStore.discovery.status.collectAsState()
+    val connected by NotificationCaptureStore.isListenerConnected.collectAsState()
     val candidates by NotificationCaptureStore.verifiedCandidates.collectAsState()
     var expandedGroups by remember { mutableStateOf(setOf(AppGroup.SOCIAL_GROUP)) }
     var expandedApps by remember { mutableStateOf(emptySet<String>()) }
@@ -250,7 +221,15 @@ internal fun NotificationWhitelistCard(
                                 }
                                 val isCustomApp = app.id.startsWith("custom:")
 
+                                var reasons by remember(app.id) { mutableStateOf(emptySet<Step>()) }
+                                LaunchedEffect(isAppExpanded, isEnabled, config.masterListenEnabled, connected) {
+                                    reasons = if (isAppExpanded && isEnabled && !isCustomApp && config.masterListenEnabled)
+                                        NotificationCaptureStore.mergeActiveTitlesForApp(app.id, app.packages)
+                                    else emptySet()
+                                }
                                 AppDialogRowBlock(
+                                    callbackStatus = discovery[app.id]?.description(),
+                                    reasons = reasons,
                                     app = app,
                                     enabled = isEnabled,
                                     expanded = isAppExpanded,
@@ -268,12 +247,9 @@ internal fun NotificationWhitelistCard(
                                     onToggleExpand = {
                                         val next = !isAppExpanded
                                         expandedApps = if (next) expandedApps + app.id else expandedApps - app.id
-                                        if (next) {
-                                            NotificationCaptureStore.mergeActiveTitlesForApp(app.id, app.packages)
-                                        }
                                     },
                                     onRefreshPending = { predicate ->
-                                        NotificationCaptureStore.mergeActiveTitlesForApp(app.id, app.packages, predicate)
+                                        reasons = NotificationCaptureStore.mergeActiveTitlesForApp(app.id, app.packages, predicate)
                                     },
                                     onAddDialog = { entry ->
                                         update { current ->
@@ -361,6 +337,8 @@ private fun AppDialogRowBlock(
     isCustomApp: Boolean,
     wholeApp: Boolean,
     activeDialogs: Set<FollowedConversation>,
+    callbackStatus: String?,
+    reasons: Set<Step>,
     pendingDialogs: List<FollowedConversation>,
     onToggleApp: () -> Unit,
     onToggleExpand: () -> Unit,
@@ -469,6 +447,9 @@ private fun AppDialogRowBlock(
                 ) {
                     if (!wholeApp) {
                         Text("仅限 Android 12 及以上。请先开启感知并接收一条通知，再选择系统会话。若应用未提供会话标识，请分享或粘贴原文。", fontSize = 12.sp)
+                        if (enabled) {
+                            Text(callbackStatus ?: "本次监听尚未收到该应用的通知回调。", fontSize = 12.sp)
+                        }
                         ConversationKeywords(app.id, filter) { filter = it; pendingExpanded = true }
                     }
                     // 子分组 1：已加入监听的对话框 (N)
@@ -583,7 +564,14 @@ private fun AppDialogRowBlock(
                             if (pendingExpanded) {
                                 if (matches.isEmpty()) {
                                     Text(
-                                        text = "没有匹配项。请清除筛选并保留单条新通知再刷新。Android 12 以下、折叠摘要或系统未提供可核验会话时，请手动粘贴或导入截图。",
+                                        text = when {
+                                            pendingDialogs.isNotEmpty() -> "有待选会话，请清除关键词筛选。"
+                                            !enabled -> "请先勾选该应用。"
+                                            Step.VERIFIED_KEY in reasons -> "本次核验通过的会话均已加入监听。"
+                                            reasons.isEmpty() -> "请开启感知，保留单条新通知后刷新。"
+                                            else -> "上次刷新：" + reasons.joinToString("、") { it.explanation() } +
+                                                "。请保留单条新通知后刷新。无法核验时可分享、粘贴或导入截图。"
+                                        },
                                         fontSize = 11.sp,
                                         color = Color(0xFF64748B)
                                     )
@@ -639,71 +627,6 @@ private fun AppDialogRowBlock(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun InstalledAppPickerPanel(
-    group: AppGroup,
-    existingPackages: Set<String>,
-    onSelectApp: (InstalledAppOption) -> Unit
-) {
-    val context = LocalContext.current
-    var query by remember(group) { mutableStateOf("") }
-    var installedApps by remember(group, existingPackages) { mutableStateOf<List<InstalledAppOption>>(emptyList()) }
-    var loaded by remember(group, existingPackages) { mutableStateOf(false) }
-
-    LaunchedEffect(group, existingPackages) {
-        installedApps = withContext(Dispatchers.IO) {
-            queryLaunchableInstalledApps(context, existingPackages)
-        }
-        loaded = true
-    }
-
-    val filtered = remember(installedApps, query) {
-        val kw = query.trim()
-        if (kw.isEmpty()) installedApps.take(18)
-        else installedApps.filter {
-            it.label.contains(kw, ignoreCase = true) || it.packageName.contains(kw, ignoreCase = true)
-        }.take(18)
-    }
-
-    Surface(
-        color = Color(0xFFF8FAFC),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp)
-    ) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "从本机已安装 App 中选择加入「${group.label}」（通用四字段提取，支持对话框级过滤）：",
-                fontSize = 11.sp,
-                color = Color(0xFF64748B)
-            )
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("搜索本机已安装 App 名称或包名…", fontSize = 11.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (!loaded) {
-                Text("正在读取本机已安装应用列表…", fontSize = 11.sp, color = Color(0xFF64748B))
-            } else if (filtered.isEmpty()) {
-                Text("未找到匹配的已安装应用", fontSize = 11.sp, color = Color(0xFF64748B))
-            } else {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    filtered.forEach { app ->
-                        AssistChip(
-                            onClick = { onSelectApp(app) },
-                            label = { Text("+ ${app.label}", fontSize = 12.sp) }
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 internal fun ExpandableNotificationBody(body: String) {

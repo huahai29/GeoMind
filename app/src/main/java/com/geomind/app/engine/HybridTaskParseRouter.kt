@@ -74,9 +74,11 @@ class HybridTaskParseRouter(
         }
 
         probe?.invoke(Step.L1, rules.size)
-        val localProposals = if (assist == null) rules else rules + assistedItems(
+        val localProposals = if (assist == null) rules else (rules + assistedItems(
             assist, trimmed, sourceApp, messageTimestampMillis, referenceTimestampMillis,
-            rules, activeTasks, knownPlaces, probe)
+            rules, activeTasks, knownPlaces, probe)).sortedBy { item ->
+            trimmed.indexOf(item.evidenceQuote).takeIf { it >= 0 } ?: Int.MAX_VALUE
+        }
         // 简单固定格式且无多事项/无变更消歧时，直接 0ms L1 离线直出，绝不滥用大模型
         if (shouldStayOnL1(trimmed, localProposals)) {
             probe?.invoke(Step.LOCAL_SHORTCUT, localProposals.size)
@@ -215,8 +217,12 @@ class HybridTaskParseRouter(
 
     private fun selectCloudInput(body: String, localProposals: List<ParsedProposalItem>): String? {
         val localQuotes = localProposals.filter { it.patch.title == "校园通知" || it.routeLayer == ASSIST_LAYER || ChangeIntent.decision(it) != RouteDecision.NEED_CLOUD }.map { it.evidenceQuote.trim() }.filter { it.isNotEmpty() }
-        val fragments = body.split(CLOUD_FRAGMENT_SEPARATOR).map(String::trim).filter { fragment ->
-            fragment.length >= 4 && !IntentSummary.irrelevant(fragment) && !ChangeIntent.chat(fragment) && !PRIVATE_CONTEXT.containsMatchIn(fragment) &&
+        val fragments = body.split(CLOUD_FRAGMENT_SEPARATOR).flatMap { raw ->
+            if (PRIVATE_CONTEXT.containsMatchIn(raw)) return@flatMap emptyList()
+            val parts = CampusNotice.scopedClauses(raw)
+            if (parts.size > 1) parts.map { it.evidence } else listOf(raw.trim())
+        }.filter { fragment ->
+            fragment.length >= 4 && !ClauseScope.background(fragment) && !IntentSummary.irrelevant(fragment) && !ChangeIntent.chat(fragment) && !PRIVATE_CONTEXT.containsMatchIn(fragment) &&
                 localQuotes.none { quote -> fragment in quote || quote in fragment }
         }
         if (fragments.size > 8) return null

@@ -9,7 +9,7 @@ import java.io.File
 
 class PreviewTraceTest {
     @Test fun sameInputOffOnUsesRealFrozenModelAndKeepsResultsSeparate() {
-        val model = "src/debug/assets/${PortableIntentClassifier.ASSET_PATH}"
+        val model = "src/test/resources/intent-experiment/model-v0.1.json"
         val runner = LocalIntentPasteExperiment(LocalTaskParser()) {
             listOf(File(model),File("app",model)).first { it.isFile }.readText()
         }

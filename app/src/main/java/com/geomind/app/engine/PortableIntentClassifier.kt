@@ -7,7 +7,7 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.sqrt
 
-/** Read-only CPU inference for the frozen v0.1 export; has no Android or network dependencies. */
+/** Read-only CPU inference for the frozen model export; has no Android or network dependencies. */
 internal class PortableIntentClassifier private constructor(
     private val vocabulary: Map<String, Int>,
     private val idf: DoubleArray,
@@ -44,7 +44,7 @@ internal class PortableIntentClassifier private constructor(
     }
 
     companion object {
-        const val ASSET_PATH = "intent-experiment/model-v0.1.json"
+        const val ASSET_PATH = "intent-experiment/model-v0.3.json"
         private const val SCHEMA = "geomind-intent-logreg-v1"
         private const val NORMALIZER = "unicode_nfkc_lowercase_ascii_whitespace_v1"
         private const val MAX_FEATURES = 30_000
