@@ -21,18 +21,20 @@ internal fun parseCampusEventClause(
     val assignment = CampusAssignment.from(clause).takeUnless { isChangeIntent }
     val agendaTitle = CampusAgenda.title(clause).takeUnless { isChangeIntent }
     val target = MessageTime.target(clause)
+    val venueTarget = if (isChangeIntent && "地点改为" in clause) clause.substringAfterLast("地点改为") else target
     val place = when {
-        assignment?.platform != null -> CampusNotice.Place()
+        assignment?.platform != null || "发到班级群" in clause -> CampusNotice.Place()
         assignment?.physicalPlace != null -> CampusNotice.place("地点：" + assignment.physicalPlace, knownPlaces)
         agendaTitle != null || assignment != null -> CampusNotice.place(CampusAgenda.primary(target), knownPlaces)
-        else -> CampusNotice.place(target, knownPlaces)
+        else -> CampusNotice.place(venueTarget, knownPlaces)
     }
     val parsedPlace = if ("地点不变" in clause || "地点照常" in clause) null
         else place.name ?: if (place.uncertain) null else extractTargetPlaceAfterChange(clause)
-    val ownTime = CampusNotice.timeText(if (agendaTitle != null || assignment != null) CampusAgenda.primary(clause) else clause)
+    val rawTime = CampusNotice.timeText(if (agendaTitle != null || assignment != null) CampusAgenda.primary(clause) else clause)
+    val ownTime = if (isChangeIntent) rawTime.substringBefore("，地点改为").substringBefore(",地点改为") else rawTime
     val timeText = if (dateContext == null || MessageTime.hasDateHint(ownTime)) ownTime else "$dateContext $ownTime"
     // 新识别的口语安排不能把未说明上午/下午的“两点”写成凌晨两点。
-    val ambiguousClock = (agendaTitle != null || assignment != null) && MessageTime.ambiguousClock(timeText)
+    val ambiguousClock = (agendaTitle != null || assignment != null) && MessageTime.ambiguousClock(timeText) && !MessageTime.hasExplicitRange(timeText)
     val schedule = if (ambiguousClock) null else MessageTime.schedule(timeText, referenceTimestampMillis)
     var parsedDeadline = schedule?.start.takeUnless { "时间不变" in clause }
     val carryNote = extractCarryItem(clause, includeSubmission = assignment == null) ?: clause.substringAfter("补充", "")
@@ -48,7 +50,10 @@ internal fun parseCampusEventClause(
     val subject = ChangeIntent.topic(rawSubject.substringBefore("补充"))
     val title = assignment?.title ?: agendaTitle ?: Regex("""(?:开|参加|召开)([\p{L}\d]{2,18}例会)""").find(clause)?.groupValues?.get(1)
         ?: if (subject.length >= 2 && MessageTime.beforeChange(clause) != null) rawSubject
-        else CampusNotice.inferTitle(clause, rawSubject)
+        else CampusNotice.inferTitle(clause, rawSubject).let { inferred ->
+            if (isChangeIntent || inferred != "校园通知") inferred
+            else CampusActionTitle.concise(maskedPreview, parsedPlace) ?: inferred
+        }
     // 预习报告、材料和作业可以只是课程通知里的要求。按事项名称判断类别。
     val category = CampusNotice.category(title)
     val occurrence = if (cancellation?.wholeTask == true) cancellation.subjectText else MessageTime.beforeChange(clause)
@@ -247,7 +252,7 @@ private fun campusCancellation(clause: String): CampusCancellation? {
     } else null
     val wholeTask = !CANCEL_SCOPE.containsMatchIn(subject) && if (before.isEmpty()) {
         normalizedEventName(after) == normalizedEventName(MessageTime.eventSubject(after))
-    } else PLAIN_CANCELLATION_END.matches(after.substringBefore("，").takeIf { "照常" in after } ?: after)
+    } else after.trimStart('，', ',', ' ') in setOf("大家不用去了", "不用去了", "具体恢复时间另行通知") || PLAIN_CANCELLATION_END.matches(after.substringBefore("，").takeIf { "照常" in after } ?: after)
     return CampusCancellation(subject, wholeTask, detail)
 }
 
@@ -267,4 +272,17 @@ internal fun extractTargetPlaceAfterChange(clause: String): String? {
     val target = PLACE_CHANGE.find(clause)?.groupValues?.get(1)?.trimStart() ?: return null
     if (MessageTime.hinted(target)) return null
     return PLACE_TOKEN.find(target)?.value?.trimEnd('上', '下', '中', '里', '的')
+}
+
+internal fun parseParallelInstruction(
+    segment: CampusNotice.ScopedClause, masked: String, source: String, sent: Long?, reference: Long?
+): ParsedProposalItem? {
+    val title = CampusActionTitle.instructionTitle(masked) ?: return null
+    return ParsedProposalItem(
+        ProposalAction.CREATE,
+        patch = TaskPatch(title = title, category = TaskCategory.LIFE,
+            detailAppend = IntentSummary.partial(segment.text, reference) ?: masked),
+        timeUncertain = MessageTime.hinted(segment.text), evidenceQuote = segment.evidence,
+        maskedPreview = masked, sourceApp = source, sourceTimestampMillis = sent
+    )
 }

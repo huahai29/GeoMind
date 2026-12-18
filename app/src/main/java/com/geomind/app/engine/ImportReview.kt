@@ -30,8 +30,14 @@ internal fun ParsedProposalItem.liveChoices(tasks: List<TaskEntity>): ParsedProp
 
 private val withdrawn = Regex("取消|停课|作废|撤销|不再举行|不举行|不用来|不举办|暂停举行")
 
+internal val ParsedProposalItem.isUnresolvedNew: Boolean
+    get() = action == ProposalAction.NEEDS_REVIEW && targetTask == null && candidates.isEmpty() &&
+        pendingAction == null && routeLayer == HybridTaskParseRouter.ROUTE_LAYER_L1 &&
+        patch.title == "校园通知" && !ChangeIntent.matches(evidenceQuote) &&
+        !withdrawn.containsMatchIn(evidenceQuote) && !ClauseScope.background(evidenceQuote)
+
 internal val ParsedProposalItem.canStartNew: Boolean
-    get() = action == ProposalAction.NEEDS_REVIEW && pendingAction == ProposalAction.UPDATE &&
+    get() = isUnresolvedNew || action == ProposalAction.NEEDS_REVIEW && pendingAction == ProposalAction.UPDATE &&
         targetTask == null && (candidates.isEmpty() || routeLayer == IMPORT_COMPLETION) &&
         !withdrawn.containsMatchIn(evidenceQuote)
 
@@ -45,7 +51,7 @@ internal fun ParsedProposalItem.startNew(title: String): ParsedProposalItem {
 
 internal fun ParsedProposalItem.suggestedTitle(): String? {
     val prefix = MessageTime.beforeChange(evidenceQuote) ?: evidenceQuote
-    return patch.title ?: CampusNotice.inferTitle(prefix, MessageTime.eventSubject(prefix))
+    return patch.title?.takeUnless { it == "校园通知" } ?: CampusNotice.inferTitle(prefix, MessageTime.eventSubject(prefix))
         .takeUnless { it == "校园通知" } ?: subject?.takeIf { it.isNotBlank() }
 }
 

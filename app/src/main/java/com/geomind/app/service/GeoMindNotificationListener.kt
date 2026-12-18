@@ -132,7 +132,10 @@ class GeoMindNotificationListener : NotificationListenerService() {
                     com.geomind.app.engine.FollowedChatApp.WECHAT -> Entry.WECHAT
                     else -> Entry.OTHER_SELECTED_APP
                 })
-                val key = verifiedConversationKey(sbn, rankings, getSystemService(UserManager::class.java)) { flowTrace.mark(trace, it) }
+                val key = verifiedConversationKey(sbn, rankings, getSystemService(UserManager::class.java)) { step ->
+                    flowTrace.mark(trace, step)
+                    com.geomind.app.engine.FollowedChatApp.forPackage(pkg)?.let { store.discovery.record(it.appId, step) }
+                }
                 if (com.geomind.app.engine.FollowedChatApp.forPackage(pkg) != null) {
                     if (key == null) scheduleDiscovery()
                     else config.findAppByPackage(pkg)?.let {
@@ -329,21 +332,25 @@ class GeoMindNotificationListener : NotificationListenerService() {
         )
     }
 
-    private fun readActiveConversationCandidates(packages: Set<String>, trace: Token?): List<FollowedConversation> {
-        val active = runCatching { activeNotifications }.getOrNull() ?: run { flowTrace.mark(trace, Step.REFRESH_READ_FAILED); return emptyList() }
-        val rankings = runCatching { currentRanking }.getOrNull() ?: run { flowTrace.mark(trace, Step.REFRESH_READ_FAILED); return emptyList() }
+    private fun readActiveConversationCandidates(packages: Set<String>, trace: Token?, report: (Step) -> Unit): List<FollowedConversation> {
+        fun mark(step: Step) {
+            flowTrace.mark(trace, step)
+            report(step)
+        }
+        val active = runCatching { activeNotifications }.getOrNull() ?: run { mark(Step.REFRESH_READ_FAILED); return emptyList() }
+        val rankings = runCatching { currentRanking }.getOrNull() ?: run { mark(Step.REFRESH_READ_FAILED); return emptyList() }
         val users = getSystemService(UserManager::class.java)
         val config = NotificationCaptureStore.config.value
         val selected = active.filter { it.packageName in packages && config.isPackageAllowed(it.packageName) }
-        if (selected.isEmpty()) flowTrace.mark(trace, Step.NO_ACTIVE_MATCH, 0)
+        if (selected.isEmpty()) mark(Step.NO_ACTIVE_MATCH)
         return selected.asSequence()
             .mapNotNull { entry ->
                 runCatching {
-                    val key = verifiedConversationKey(entry, rankings, users) { flowTrace.mark(trace, it) } ?: return@runCatching null
+                    val key = verifiedConversationKey(entry, rankings, users) { mark(it) } ?: return@runCatching null
                     val title = AndroidCaptureReader.candidate(entry.notification, entry.packageName, config)
                     flowTrace.mark(trace, if (title == null) Step.MISSING_TITLE else Step.VERIFIED_CANDIDATE)
                     FollowedConversation(title ?: "系统会话", ConversationMatch.EXACT, key)
-                }.onFailure { flowTrace.mark(trace, Step.REFRESH_READ_FAILED) }.getOrNull()
+                }.onFailure { mark(Step.REFRESH_READ_FAILED) }.getOrNull()
             }.toList()
     }
 }

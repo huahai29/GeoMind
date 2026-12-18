@@ -15,7 +15,7 @@ internal object DiagnosticExports {
         requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(payload.toString(2)) }
     }
     internal fun payload(session: TraceSession, sampleIds: Set<UUID>?, apiLevel: Int, combined: Boolean = false): JSONObject {
-        val body = JSONObject().put("schema", 1).put("fixVersion", "3.2").put("build", BuildConfig.VERSION_NAME)
+        val body = JSONObject().put("schema", 1).put("fixVersion", "3.3.2").put("build", BuildConfig.VERSION_NAME)
             .put("revision", BuildConfig.DIAGNOSTIC_REVISION).put("androidApi", apiLevel)
         if (sampleIds != null) {
             body.put("kind", "reviewed_samples").put("samples", JSONArray().apply {

@@ -48,8 +48,9 @@ internal object CampusNotice {
     private val clauseBoundary = Regex("""[；;。！？!?\n\r]+|[，,]\s*(?=(?:(?:另外|此外|还有|另通知|另有|其次|同时)|(?:志愿服务)?培训会|年级大会|(?:$EVENT)(?:补测|复试|课)?\s*(?:今天|明天|后天|周[一二三四五六日天]|\d{1,4}[年月日:：点])))""")
     private val markedTime = Regex("""(?:^|[\s，,：:])$timeLabel\s*([^\r\n，,；;。]+)""")
     private val markedPlace = Regex("""(?:^|[\s，,：:])$placeLabel\s*([^\r\n，,；;。！？]+)""")
-    private val venue = Regex("""[\p{IsHan}A-Za-z0-9]{0,24}(?:中心|会堂|礼堂|报告厅|会议室|体育馆|田径场|操场|图书馆|教学楼|实验楼|教室|办公室|校医院|文印店|号楼|楼(?=\s*[A-Za-z]?\d{2,6})|[一二三四五六]教|打印店|驿站|丰巢柜)\s*(?:[A-Za-z]?\d{1,6}(?:室|号)?|[一二三四五六七八九十][楼层])?|[A-Za-z]\d{2,6}(?:室|号)?""")
-    private val destination = Regex("""(?:在|前往|去|移至|改至|换到|调到|改到|调至|于|到)\s*([^在到，,。；;\n\r！？]{2,40}?)(?=举行|召开|进行|开始|集合|签到|报到|参加|还书|归还|上课|(?<=[0-9室])上(?=.{1,16}课)|(?<=[厅馆室楼0-9])开(?=.{1,18}会)|开会|提交|领取|办理|打印|拿回|[，,。；;\n\r！？]|$)""")
+    private val preciseVenue = Regex("""(?:图书馆|教学楼|实验楼|号楼|学武楼|体育馆)(?:[一二三四五六七八九十\d]+[层楼](?:报告厅)?|[A-Za-z]?\d{2,5}|报告厅)|(?:学校|校园|校区)?[东南西北]门""")
+    private val venue = Regex("""[\p{IsHan}A-Za-z0-9]{0,24}(?:学校[东南西北]门|中心|会堂|礼堂|报告厅|会议室|体育馆|田径场|操场|图书馆|教学楼|实验楼|教室|办公室|校医院|文印店|号楼|楼(?=\s*[A-Za-z]?\d{2,6})|[一二三四五六]教|打印店|驿站|丰巢柜)\s*(?:[A-Za-z]?\d{1,6}(?:室|号)?|[一二三四五六七八九十][楼层])?|[A-Za-z]\d{2,6}(?:室|号)?""")
+    private val destination = Regex("""(?:在|前往|去|到达|移至|改至|换到|调到|改到|调至|于|到)\s*([^在到，,。；;\n\r！？]{2,40}?)(?=举行|召开|进行|开始|集合|签到|报到|参加|还书|归还|上课|(?<=[0-9室])上(?=.{1,16}课)|(?<=[厅馆室楼0-9])开(?=.{1,18}会)|开会|提交|领取|办理|打印|整理|复诊|体检|拿回|的(?=.{1,12}课)|[，,。；;\n\r！？]|$)""")
     private val alternative = Regex("""或|任选|待定|待通知|二选一|[/／、]|[馆厅楼室场](?:和|及|与)""")
     private val nonVenue = Regex("""原定|原在|取消|不再|不在|不是|可能|拟定|待定|请勿|不要|无需|群里|群内|线上|腾讯会议""")
     private val entryPrefix = Regex("""^(?:(?:[（(]?\d{1,2}[.、）)]|[一二三四五六七八九十]+、)\s*|[-•]\s*)?""")
@@ -64,7 +65,8 @@ internal object CampusNotice {
             (Regex("""图书馆|打印店""").containsMatchIn(value) && MessageTime.hinted(value))
     }
 
-    fun isSupplement(text: String): Boolean = field.containsMatchIn(text) || note.containsMatchIn(text) ||
+    private val arrival = Regex("""^(?:请|大家|请大家)?提前.{1,5}分钟(?:到|签到|入场)""")
+    fun isSupplement(text: String): Boolean = arrival.containsMatchIn(text) || field.containsMatchIn(text) || note.containsMatchIn(text) ||
         requirement.containsMatchIn(text)
 
     data class ScopedClause(
@@ -77,7 +79,14 @@ internal object CampusNotice {
 
     fun scopedClauses(raw: String, canContinue: (String) -> Boolean = ::startsEvent): List<ScopedClause> = buildList {
         val text = raw.replace("\r\n", "\n")
-        val boundaries = clauseBoundary.findAll(text).map {
+        var previousEnd = 0
+        val boundaries = clauseBoundary.findAll(text).filter { match ->
+            val left = previousEnd
+            previousEnd = match.range.last + 1
+            match.value !in listOf("；", ";") || !ClauseScope.continuesSentence(
+                text.substring(left, match.range.first), text.substring(previousEnd, minOf(text.length, previousEnd + 16))
+            )
+        }.map {
             Triple(it.range.first, it.range.last + 1, it.value)
         }.toMutableList()
         val hardBounds = listOf(0) + boundaries.flatMap { listOf(it.first, it.second) } + text.length
@@ -97,10 +106,10 @@ internal object CampusNotice {
         var agendaDate: String? = null
         fun accept(end: Int, separator: String) {
             val evidence = text.substring(start, end).trim()
-            val part = evidence.lines().joinToString("\n") { cleanEnvelope(it) }.trim()
+            val part = ClauseScope.content(evidence.lines().joinToString("\n") { cleanEnvelope(it) }.trim())
             if (part.length >= 2) {
                 when {
-                    unattachedField.containsMatchIn(part) -> {
+                    ClauseScope.background(part) || unattachedField.containsMatchIn(part) -> {
                         acceptsSupplement = false
                         agendaDate = null
                     }
@@ -110,9 +119,12 @@ internal object CampusNotice {
                             text = expanded.lines().joinToString("\n") { cleanEnvelope(it) }, evidence = expanded))
                     }
                     else -> {
-                        val timed = CampusAgenda.verifiedAction(part) && !ChangeIntent.matches(part)
-                        val knownDate = MessageTime.leadingDate(CampusAgenda.startText(part))
-                        val inherited = agendaDate.takeIf { timed && knownDate == null && !MessageTime.hasDateHint(part) }
+                        val timed = !ChangeIntent.matches(part) && (CampusAgenda.verifiedAction(part) ||
+                            (AgendaBoundary.action(part) && MessageTime.hasClock(part)))
+                        val knownDate = MessageTime.leadingDate(CampusAgenda.startText(part).removePrefix("我们班"))
+                        val inherited = if (timed && knownDate == null && !MessageTime.hasDateHint(part)) {
+                            MessageTime.continuationDate(agendaDate, lastOrNull()?.text, part)
+                        } else null
                         add(ScopedClause(part, evidence, inherited, separator.any { it == '?' || it == '？' }))
                         sectionStart = start
                         acceptsSupplement = canContinue(part)
@@ -155,6 +167,7 @@ internal object CampusNotice {
                 val matches = TaskUpdateEngine.placeCandidates(label, known)
                 return matches.singleOrNull()?.name ?: label
             }
+            if (label.matches(preciseVenue)) return label
             val matching = known.flatMap { place ->
                 (listOf(place.name) + place.aliases.split(',', '，')).map(String::trim)
                     .filter { it.isNotEmpty() && label.contains(it, ignoreCase = true) }
@@ -177,6 +190,11 @@ internal object CampusNotice {
             return Place(candidates.singleOrNull(), candidates.size > 1 || (explicit && candidates.isEmpty()))
         }
         val locations = markedPlace.findAll(text).toList()
+        if (locations.isEmpty() && preciseVenue.containsMatchIn(text) &&
+            text.length <= 32 && !alternative.containsMatchIn(text) && !nonVenue.containsMatchIn(text) &&
+            !MessageTime.hinted(text) && text.matches(preciseVenue)) {
+            return Place(ClassroomNumber.display(text))
+        }
         val eventAnchor = strongEvent.find(text)?.range?.last ?: -1
         val directions = destination.findAll(text)
             .filterNot { match -> Regex("""(?:原定|原|不再|不|请勿|不要|无需|别)$""").containsMatchIn(text.substring(maxOf(0, match.range.first - 2), match.range.first)) }
@@ -258,9 +276,18 @@ internal object CampusNotice {
 
     fun specificName(title: String): String? = name(title).takeIf { it.length >= 2 && it !in generic }
 
+    private val courseName = Regex("""的([\p{IsHan}A-Za-z]{2,16}课)(?:正常|照常)进行""")
+    private val deliverable = Regex("""把([^，,。]{2,16}(?:视频|文档|材料))(剪辑|整理|制作)好发给""")
+    fun deliverableTitle(text: String): String? = deliverable.find(text)?.let {
+        it.groupValues[2] + "并发送" + it.groupValues[1]
+    }
+
     fun inferTitle(clause: String, subject: String): String {
+        courseName.find(clause)?.let { return it.groupValues[1] }
+        deliverableTitle(clause)?.let { return it }
         Regex("""(?:开|参加|举行|进行|召开)([\p{IsHan}]{2,16}(?:宣讲会|答辩))""").find(clause)
             ?.let { return it.groupValues[1] }
+        if ("电子版" in clause && "作业" in clause && "发到" in clause) return "提交电子版作业"
         val clean = subject.trim().trim('《', '》', '「', '」')
         if (clean.length in 2..32 && (classSubject.containsMatchIn(clean) || studySubject.containsMatchIn(clean) ||
                 eventWords.matches(clean))) return clean

@@ -14,7 +14,7 @@ internal fun LocalAssistControls() {
     var enabled by remember { mutableStateOf(prefs.getBoolean(LocalAssistSettings.MODEL, true)) }
     var today by remember { mutableStateOf(prefs.getBoolean(LocalAssistSettings.REFERENCE, false)) }
     Row {
-        Text("L1.5 · 本地小模型自动补漏", Modifier.weight(1f))
+        Text("L1.5 · 本地小模型 v0.3 自动补漏", Modifier.weight(1f))
         Switch(enabled, {
             enabled = it
             prefs.edit().putBoolean(LocalAssistSettings.MODEL, it).apply()

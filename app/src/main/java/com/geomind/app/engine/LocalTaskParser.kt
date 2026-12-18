@@ -34,6 +34,9 @@ class LocalTaskParser(
         // 支持一段群消息按分号/换行拆分为多个子句，独立判定每条 item 的 action（修复单 action 缺陷）
         val clauses = CampusNotice.scopedClauses(trimmed, ::isCampusEvent)
 
+        val parallel = clauses.size > 1 && clauses.count { AgendaBoundary.action(it.text) } > 1 &&
+            !ChangeIntent.matches(trimmed) && !ChangeIntent.question(trimmed) &&
+            !com.geomind.app.diagnostics.Scrubber.containsCredential(trimmed)
         for (segment in clauses) {
             val clause = segment.text
             if ((!ChangeIntent.matches(clause) && IntentSummary.irrelevant(clause)) || ChangeIntent.chat(clause) || CampusAgenda.notActionable(clause, segment.question)) continue
@@ -45,7 +48,10 @@ class LocalTaskParser(
                 knownPlaces = knownPlaces,
                 maskedPreview = maskedBundle.session.maskText(segment.evidence),
                 referenceTimestampMillis = referenceTimestampMillis, dateContext = segment.dateContext
-            )
+            ) ?: if (parallel) parseParallelInstruction(
+                segment, maskedBundle.session.maskText(clause), sourceApp,
+                messageTimestampMillis, referenceTimestampMillis
+            ) else null
             if (parsed != null) {
                 val item = when {
                     parsed.action == ProposalAction.CANCEL && ChangeIntent.question(trimmed) ->

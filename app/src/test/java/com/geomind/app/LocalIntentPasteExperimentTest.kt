@@ -15,7 +15,7 @@ class LocalIntentPasteExperimentTest {
     private val negative = "我上周就把报告交好了"
     private val pickup = "【菜鸟驿站】您的包裹已到东门菜鸟驿站，取件码3-5-728"
     private val modelJson by lazy {
-        val name = "src/debug/assets/${PortableIntentClassifier.ASSET_PATH}"
+        val name = "src/test/resources/intent-experiment/model-v0.1.json"
         listOf(File(name), File("app", name)).first { it.isFile }.readText()
     }
 

@@ -34,26 +34,30 @@ internal fun assistedItems(
         probe?.invoke(Step.AB_SCORED, 1)
         probe?.invoke(Step.ASSIST_SCORE, (score.value * 1_000_000).roundToInt())
         if (!score.isCandidate) continue
-        val title = IntentSummary.title(masker.maskText(line))
+        val place = CampusNotice.place(line, places)
+        val masked = masker.maskText(line)
+        val titleText = CampusNotice.cleanEnvelope(masked)
+        val title = CampusActionTitle.concise(titleText, place.name)
+            ?: CampusNotice.deliverableTitle(titleText)
+            ?: IntentSummary.title(titleText)
 
         val whenText = IntentSummary.timeText(if (MessageTime.hasDateHint(line)) line else part.dateContext.orEmpty() + line)
         val due = if (MessageTime.hasClock(whenText) && !MessageTime.ambiguousClock(whenText))
             MessageTime.parse(whenText, reference) else null
         if (tasks.any { !it.isCompleted && it.title == title && it.sourceQuote == line && it.deadlineMillis == due }) continue
-        val place = CampusNotice.place(line, places)
         val amount = IntentSummary.amount(line)
         val details = listOfNotNull(
             if (due == null) IntentSummary.partial(whenText, reference) else null,
             amount,
             if ("群文件" in line) "提交至群文件" else null,
-            Scrubber.clean(masker.maskText(line)).take(180).takeUnless { it == title }
+            Scrubber.clean(masked).take(180).takeUnless { it == title }
         ).joinToString(" · ").ifBlank { null }
         items += ParsedProposalItem(ProposalAction.CREATE,
             patch = TaskPatch(title = title, detailAppend = details, deadlineMillis = due,
                 category = if (amount != null && "电费" in title) TaskCategory.BILL else TaskCategory.LIFE,
                 placeKeyword = place.name.takeUnless { place.uncertain }),
             timeUncertain = due == null && MessageTime.hinted(whenText),
-            evidenceQuote = line, maskedPreview = Scrubber.clean(masker.maskText(line)), sourceApp = source,
+            evidenceQuote = line, maskedPreview = Scrubber.clean(masked), sourceApp = source,
             sourceTimestampMillis = sent, referenceTimestampMillis = reference, routeLayer = ASSIST_LAYER)
     }
     probe?.invoke(Step.AB_HINTS, items.size)
