@@ -22,7 +22,7 @@ internal fun finishImport(trace: Token?, rows: List<ParsedProposalItem>, allOcrF
         val title = Scrubber.clean(p.patch.title.orEmpty().take(140))
         val place = Scrubber.clean(p.patch.placeKeyword.orEmpty().take(100))
         val time = p.patch.deadlineMillis?.let { fmt.format(Date(it)) } ?: "未解析"
-        "#${i + 1} ${p.action} | 标题=$title | 地点=$place | 时间=$time | 待核对=${p.timeUncertain}"
+        "#${i + 1} ${p.routeLayer} ${p.action} | 标题=$title | 地点=$place | 时间=$time | 待核对=${p.timeUncertain}"
     }
     flowTrace.offer(trace, input(), "候选 ${rows.size} 条（最多列出 25 条）\n" + fields.joinToString("\n"), predicted, rows.size)
 }

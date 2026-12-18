@@ -273,7 +273,7 @@ internal class ImportViewModel @javax.inject.Inject constructor(
         val trace = flowTrace.begin(Entry.PASTE)
         viewModelScope.launch {
             importGate.run(ticket) {
-                imports.withLock { parseIncomingText(rawText, sourceApp, messageTimestampMillis, ticket, trace = trace) }
+                imports.withLock { parseIncomingText(rawText, sourceApp, messageTimestampMillis, ticket, trace = trace, manual = true) }
             } ?: flowTrace.mark(trace, Step.REVOKED)
         }.invokeOnCompletion { if (it is CancellationException) flowTrace.mark(trace, Step.CANCELLED) }
     }
@@ -282,7 +282,7 @@ internal class ImportViewModel @javax.inject.Inject constructor(
         rawText: String, sourceApp: String, messageTimestampMillis: Long?,
         ticket: ImportCaptureGate.Ticket,
         deliver: suspend (List<ParsedProposalItem>) -> Unit = { enqueueProposals(ticket, it) },
-        trace: Token? = flowTrace.begin(Entry.SHARED_TEXT)
+        trace: Token? = flowTrace.begin(Entry.SHARED_TEXT), manual: Boolean = false
     ): Boolean {
         _isParsing.value = true
         _parsingStatusText.value = "端侧解析中…"
@@ -290,7 +290,11 @@ internal class ImportViewModel @javax.inject.Inject constructor(
             val active = repository.proposalTasks()
             val allPlaces = repository.allPlaces()
             val proposals = withContext(Dispatchers.Default) {
-                localParser.pastedSegments(rawText, messageTimestampMillis).also { flowTrace.mark(trace, Step.SEGMENTS, it.size) }.flatMap { segment ->
+                val useNow = manual && com.geomind.app.service.LocalAssistSettings
+                    .prefs(getApplication()).getBoolean(com.geomind.app.service.LocalAssistSettings.REFERENCE, false)
+                if (useNow && messageTimestampMillis == null) flowTrace.mark(trace, Step.REFERENCE_NOW)
+                localParser.pastedSegments(rawText, messageTimestampMillis,
+                    messageTimestampMillis ?: System.currentTimeMillis().takeIf { useNow }).also { flowTrace.mark(trace, Step.SEGMENTS, it.size) }.flatMap { segment ->
                     parseImport(segment.text, sourceApp, segment.sent, active, allPlaces, segment.reference, ticket, trace)
                         .map { it.copy(sourceType = SourceType.SHARE_TEXT) }
                 }.distinctProposals()

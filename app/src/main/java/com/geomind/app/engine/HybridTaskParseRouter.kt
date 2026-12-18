@@ -35,7 +35,7 @@ class HybridTaskParseRouter(
         referenceTimestampMillis: Long? = messageTimestampMillis,
         allowCloud: () -> Boolean = { true }
     ): HybridParseResult = parseTraced(rawText, sourceApp, messageTimestampMillis, activeTasks,
-        knownPlaces, cloudBody, referenceTimestampMillis, null, allowCloud)
+        knownPlaces, cloudBody, referenceTimestampMillis, null, allowCloud = allowCloud)
 
 
     internal suspend fun parseTraced(
@@ -47,8 +47,11 @@ class HybridTaskParseRouter(
         cloudBody: String = rawText,
         referenceTimestampMillis: Long? = messageTimestampMillis,
         probe: ((Step, Int) -> Unit)?,
+        assist: PortableIntentClassifier? = null,
         allowCloud: () -> Boolean = { true }
     ): HybridParseResult {
+        probe?.invoke(Step.MODEL_ENABLED, if (assist != null) 1 else 0)
+        probe?.invoke(Step.CLOUD_AVAILABLE, if (l2Parser != null) 1 else 0)
         val trimmed = rawText.trim()
         CancelledSessionRestore.notice(trimmed, sourceApp, messageTimestampMillis)?.let {
             return HybridParseResult(listOf(it), ROUTE_LAYER_L1)
@@ -58,7 +61,7 @@ class HybridTaskParseRouter(
             return HybridParseResult(emptyList(), ROUTE_LAYER_L1)
         }
 
-        val localProposals = Diagnostics.measure(Metric.LOCAL, { if (it.isEmpty()) Outcome.EMPTY else Outcome.OK }) {
+        val rules = Diagnostics.measure(Metric.LOCAL, { if (it.isEmpty()) Outcome.EMPTY else Outcome.OK }) {
             localParser.parse(
                 rawText = trimmed,
                 sourceApp = sourceApp,
@@ -69,7 +72,10 @@ class HybridTaskParseRouter(
             )
         }
 
-        probe?.invoke(Step.L1, localProposals.size)
+        probe?.invoke(Step.L1, rules.size)
+        val localProposals = if (assist == null) rules else rules + assistedItems(
+            assist, trimmed, sourceApp, messageTimestampMillis, referenceTimestampMillis,
+            rules, activeTasks, knownPlaces, probe)
         // 简单固定格式且无多事项/无变更消歧时，直接 0ms L1 离线直出，绝不滥用大模型
         if (shouldStayOnL1(trimmed, localProposals)) {
             probe?.invoke(Step.LOCAL_SHORTCUT, localProposals.size)
@@ -101,7 +107,7 @@ class HybridTaskParseRouter(
                     val source = cloudInput.lineSequence().singleOrNull { quote.isNotEmpty() && quote in it } ?: continue
                     val index = pending.indexOfFirst { quote in it.evidenceQuote || it.evidenceQuote in source }
                     val local = pending.getOrNull(index)
-                    if (local != null && ChangeIntent.decision(local) != RouteDecision.NEED_CLOUD) continue
+                    if (local != null && (local.routeLayer == ASSIST_LAYER || ChangeIntent.decision(local) != RouteDecision.NEED_CLOUD)) continue
                     if (ChangeIntent.question(cloudBody) && cloud.action == ProposalAction.CANCEL) continue
                     val scoped = cloud.copy(referenceTimestampMillis = referenceTimestampMillis)
                     val linked = ChangeIntent.protectUnknownChange(linkCloud(scoped, source, local, activeTasks))
@@ -180,7 +186,7 @@ class HybridTaskParseRouter(
     }
 
     private fun selectCloudInput(body: String, localProposals: List<ParsedProposalItem>): String? {
-        val localQuotes = localProposals.filter { ChangeIntent.decision(it) != RouteDecision.NEED_CLOUD }.map { it.evidenceQuote.trim() }.filter { it.isNotEmpty() }
+        val localQuotes = localProposals.filter { it.routeLayer == ASSIST_LAYER || ChangeIntent.decision(it) != RouteDecision.NEED_CLOUD }.map { it.evidenceQuote.trim() }.filter { it.isNotEmpty() }
         val fragments = body.split(CLOUD_FRAGMENT_SEPARATOR).map(String::trim).filter { fragment ->
             fragment.length >= 4 && !ChangeIntent.chat(fragment) && !PRIVATE_CONTEXT.containsMatchIn(fragment) &&
                 localQuotes.none { quote -> fragment in quote || quote in fragment }

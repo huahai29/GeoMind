@@ -21,6 +21,57 @@ import org.junit.Test
 
 /** #14 contract only. Synthetic cases, intercepted HTTP bytes, no network or credentials. */
 class OfflineGapRoutingTest {
+    private val model by lazy {
+        val path = "src/debug/assets/" + com.geomind.app.engine.PortableIntentClassifier.ASSET_PATH
+        com.geomind.app.engine.PortableIntentClassifier.fromJson(
+            listOf(java.io.File(path), java.io.File("app", path)).first { it.isFile }.readText())
+    }
+
+    @Test fun automaticAssistIsIndependentAndOnlyProposes() = runBlocking {
+        val text = "明天出门记得带伞"
+        val router = HybridTaskParseRouter()
+        assertTrue(router.parse(text, "粘贴", null, emptyList(), emptyList()).proposals.isEmpty())
+        val fake = FakeCloud(JSONArray())
+        val stages = mutableListOf<Step>()
+        val result = fake.router.parseTraced(text, "粘贴", null, emptyList(), emptyList(),
+            probe = { s, _ -> stages += s }, assist = model)
+        assertTrue(fake.observed.isEmpty())
+        assertTrue(Step.ASSIST_SCORE in stages)
+        val candidate = result.proposals.single()
+        assertEquals("L1.5_LOCAL", candidate.routeLayer)
+        assertEquals(ProposalAction.CREATE, candidate.action)
+        assertNull(candidate.patch.deadlineMillis)
+        assertNull(candidate.targetTask)
+        val denied = fake.router.parseTraced("明天出门记得带伞。今天食堂的饭真好吃", "QQ", null,
+            emptyList(), emptyList(), probe = null, assist = model, allowCloud = { false })
+        assertTrue(fake.observed.isEmpty())
+        assertEquals("L1.5_LOCAL", denied.proposals.single().routeLayer)
+    }
+
+    @Test fun mixedAssistAndSafeSkips() = runBlocking {
+        suspend fun parse(text: String) = HybridTaskParseRouter().parseTraced(
+            text, "粘贴", null, emptyList(), emptyList(), probe = null, assist = model).proposals
+        val mixed = parse("明天下午三点去体育馆参加体测。宿舍快没电了，记得明天充五十块")
+        assertEquals(2, mixed.size)
+        assertEquals(1, mixed.count { it.routeLayer == "L1.5_LOCAL" })
+        for (sample in listOf("验证码123456，明天出门记得带伞", "今天食堂的饭真好吃", "明天不用带伞了", "明天出门记得带伞吗？")) {
+            assertTrue(sample, parse(sample).none { it.routeLayer == "L1.5_LOCAL" })
+        }
+    }
+
+    @Test fun scopedTimeAndOffice() {
+        val time = java.time.LocalDate.of(2026, 12, 17).atStartOfDay(java.time.ZoneId.systemDefault())
+        val reference = time.toInstant().toEpochMilli()
+        val text = "明天上午九点去图书馆还书下午三点去体育馆参加体测晚上八点去教学楼A301开班会"
+        val parser = com.geomind.app.engine.LocalTaskParser(nowMillis = { reference })
+        val rows = parser.parsePastedText(text, "粘贴", null, emptyList(), emptyList(), reference)
+        assertEquals(listOf(9,15,20).map { time.plusDays(1).plusHours(it.toLong()).toInstant().toEpochMilli() },
+            rows.map { it.patch.deadlineMillis })
+        assertTrue(rows.all { it.sourceTimestampMillis == null })
+        assertEquals("辅导员办公室", com.geomind.app.engine.CampusNotice.place(
+            "周五之前把实习协议交到辅导员办公室", emptyList()).name)
+    }
+
     private val covered = "班会明天下午2点"
     private val missing = "迎新志愿者周末领取服务证"
     private val supplementTitle = "领取志愿服务证"

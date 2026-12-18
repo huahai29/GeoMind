@@ -36,19 +36,19 @@ internal fun FlowDiagnosticCenter(actions: TraceActions) {
     }
     val pngFile = rememberLauncherForActivityResult(CreateDocument("image/png"), photoResult)
     val jpegFile = rememberLauncherForActivityResult(CreateDocument("image/jpeg"), photoResult)
-    Disclosure("开发测试记录 · " + if (panel.active) "记录中" else "已停止") {
+    Disclosure("开发测试记录 · V3.1 · " + if (panel.active) "记录中" else "已停止") {
         Text("只在当前进程有效。记录已勾选应用的来件、刷新、导入及解析阶段，不含通知正文、群名、原图或系统标识。最多 1000 个步骤，导出含版本、机型、系统版本和采样时间。系统没回调时无法证明收过通知。")
         Button({ actions.session(!panel.active); checked = emptySet() }) {
-            Text(if (panel.active) "停止记录（暂留本次数据）" else "开始新的测试（替换上次记录）")
+            Text(if (panel.active) "停止记录（暂留本次数据）" else "开始测试并记录脱敏样本（替换上次）")
         }
         Text("步骤：${panel.eventCount}，已淘汰：${panel.evicted}")
         panel.recent.forEach { Text("${it.id.toString().take(8)} · ${it.step.explanation()}（${it.count}）", style = MaterialTheme.typography.bodySmall) }
         TextButton({ traceFile.launch("GeoMind-steps.json") }, enabled = panel.eventCount > 0) { Text("只导出诊断步骤") }
         HorizontalDivider()
-        Text("样本模式单独授权：开启后，每次手动粘贴（含小模型开关试跑）或相册导入的文字和识别结果会自动留在本机内存，包括识别出 0 条的情况。保留最近 20 条。规则不能保证遮住姓名等隐私，请只用测试材料；逐条检查后再导出。不上传、不自动训练。")
+        Text("开始测试默认记录脱敏样本，可单独关闭。每次手动粘贴（含小模型开关试跑）或相册导入的文字和识别结果会自动留在本机内存，包括识别出 0 条的情况。保留最近 100 条。规则不能保证遮住姓名等隐私，请只用测试材料；逐条检查后再导出。不上传、不自动训练。")
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Switch(checked = panel.armed, onCheckedChange = actions::samples, enabled = panel.active)
-            Text("保存手动导入的脱敏样本")
+            Text("保存脱敏文案与判断结果（${panel.samples.size}/100）")
         }
         Text("原图默认不留。以下仅授权下一次从相册主动选入的一张原图（PNG/JPEG ≤3 MiB）；多选不保留。最多 2 张，含图片内原本的所有隐私，只在内存，不随 JSON 导出。")
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -62,7 +62,12 @@ internal fun FlowDiagnosticCenter(actions: TraceActions) {
                 TextButton({ actions.deletePhoto(id) }) { Text("删除") }
             }
         }
+        if (panel.samples.isNotEmpty()) TextButton({
+            checked = if (checked.containsAll(panel.samples.map { it.id })) emptySet() else panel.samples.map { it.id }.toSet()
+        }) { Text("全选 / 取消全选 · 导出含文案、判断步骤和纠错") }
         panel.samples.forEach { s -> key(s.id) {
+            Text("${s.entry} · ${s.input.take(42)}", style = MaterialTheme.typography.bodySmall)
+            Text(s.output.lineSequence().firstOrNull().orEmpty(), style = MaterialTheme.typography.bodySmall)
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Checkbox(s.id in checked, { v -> checked = if (v) checked + s.id else checked - s.id })
                 TextButton({ actions.edit(s.id) }) { Text("审阅 ${s.id.toString().take(8)}") }
@@ -101,8 +106,15 @@ private fun SampleEditor(row: Sample, actions: TraceActions) {
     AlertDialog(onDismissRequest = actions::close, title = { Text("本地核对样本") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("请删除姓名、学号、联系方式等。机器预测不是人工标签。")
+            val scores = row.decisions.filter { it.step == Step.ASSIST_SCORE }
+            if (scores.isNotEmpty()) Text("模型评分 " + scores.take(10).joinToString { "${it.count / 10000.0}%" })
             OutlinedTextField(input, { input = it.take(4500) }, label = { Text("脱敏输入") })
             OutlinedTextField(output, { output = it.take(4500) }, label = { Text("识别结果（可遮盖）") })
+            listOf("正确", "误报", "漏识别", "时间错误", "地点错误").chunked(3).forEach { labels ->
+                Row { labels.forEach { label ->
+                    TextButton({ expected = "$label " + expected }) { Text(label) }
+                } }
+            }
             OutlinedTextField(expected, { expected = it.take(4500) }, label = { Text("人工期望（选填）") })
         }
     }, confirmButton = { TextButton({ actions.save(row.id, input, output, expected) }) { Text("保存修改") } },

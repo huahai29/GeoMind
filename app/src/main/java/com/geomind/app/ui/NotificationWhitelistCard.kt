@@ -469,11 +469,7 @@ private fun AppDialogRowBlock(
                 ) {
                     if (!wholeApp) {
                         Text("仅限 Android 12 及以上。请先开启感知并接收一条通知，再选择系统会话。若应用未提供会话标识，请分享或粘贴原文。", fontSize = 12.sp)
-                        OutlinedTextField(
-                            value = filter, onValueChange = { filter = it; pendingExpanded = true },
-                            modifier = Modifier.fillMaxWidth(), singleLine = true,
-                            label = { Text("按关键词筛选候选会话") }
-                        )
+                        ConversationKeywords(app.id, filter) { filter = it; pendingExpanded = true }
                     }
                     // 子分组 1：已加入监听的对话框 (N)
                     Surface(

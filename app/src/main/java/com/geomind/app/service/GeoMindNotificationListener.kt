@@ -210,6 +210,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
             val result = (connection?.router ?: offlineRouter).parseTraced(
                 extracted.parsingText, extracted.sourceLabel, timestamp, activeTasks, allPlaces,
                 cloudBody = extracted.cloudBody,
+                assist = com.geomind.app.service.LocalAssistSettings.model(applicationContext),
                 probe = trace?.let { t -> { s, n -> flowTrace.mark(t, s, n) } },
                 referenceTimestampMillis = reference,
                 allowCloud = com.geomind.app.engine.CloudPermission(

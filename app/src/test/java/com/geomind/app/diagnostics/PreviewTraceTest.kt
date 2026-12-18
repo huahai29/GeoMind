@@ -15,7 +15,7 @@ class PreviewTraceTest {
         }
         val input = "【菜鸟驿站】您的包裹已到东门菜鸟驿站，取件码3-5-728\n宿舍快没电了，记得明天充五十块"
         val session = TraceSession()
-        session.start(); session.arm(true)
+        session.start()
         val off = session.begin(Entry.PREVIEW_OFF)!!
         val a = runner.run(input,"测试粘贴",null,emptyList(),emptyList(),false)
         tracePreview(off,input,a,session)
@@ -35,10 +35,11 @@ class PreviewTraceTest {
         val selected = samples.getJSONArray("samples")
         assertEquals(1,selected.length()); assertEquals("PREVIEW_ON",selected.getJSONObject(0).getString("source"))
         assertFalse(samples.toString().contains(off.id.toString()))
+        assertTrue(samples.toString().contains("ASSIST_SCORE"))
     }
     @Test fun enabledProbeWithoutSampleModeDoesNotKeepTextOrOriginals() {
         val session = TraceSession()
-        session.start()
+        session.start(); session.arm(false)
         val result = LocalIntentPasteExperiment.Preview(modelStatus = LocalIntentPasteExperiment.Status.MODEL_UNAVAILABLE)
         tracePreview(session.begin(Entry.PREVIEW_ON),"private fixture",result,session)
         assertTrue(session.panel.value.samples.isEmpty()); assertTrue(session.panel.value.photos.isEmpty())

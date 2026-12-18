@@ -42,7 +42,7 @@ internal fun NotificationRelayCard(
     var enableError by remember { mutableStateOf<String?>(null) }
     var confirm by remember(endpoint, custom) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("AI 云端语义增强（脱敏）", Modifier.weight(1f),
+        Text("L2 · DeepSeek 云端语义增强（脱敏）", Modifier.weight(1f),
             fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
         Switch(checked = endpoint != null, enabled = !enabling, onCheckedChange = {
             enableError = null

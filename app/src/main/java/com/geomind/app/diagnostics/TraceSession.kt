@@ -11,7 +11,7 @@ internal enum class Step {
     IDENTITY_MISMATCH, VERIFIED_KEY, MISSING_TITLE, VERIFIED_CANDIDATE, ALREADY_FOLLOWED,
     VISIBLE_BEFORE_SEARCH, VISIBLE_AFTER_SEARCH, NO_EXTRAS, DENIED_CONVERSATION, READER_RETURNED, READ_FAILED,
     FILTERED, EMPTY_SHELL, PARTIAL_BODY, DUPLICATE, QUEUE_FULL, QUEUED, REVOKED,
-    AB_NO_FRAGMENTS, AB_UNAVAILABLE, AB_TOO_LONG, AB_SCORED, AB_HINTS, AB_NO_FEATURES, AB_SKIPPED, AB_THRESHOLD_PPM, AB_SHOWN_SCORE_PPM,
+    REFERENCE_NOW, MODEL_ENABLED, CLOUD_AVAILABLE, ASSIST_SCORE, AB_NO_FRAGMENTS, AB_UNAVAILABLE, AB_TOO_LONG, AB_SCORED, AB_HINTS, AB_NO_FEATURES, AB_SKIPPED, AB_THRESHOLD_PPM, AB_SHOWN_SCORE_PPM,
     PHOTO_RETAINED, PHOTO_NOT_RETAINED, OCR_INPUT, OCR_OK, OCR_FAILED, OCR_TRUNCATED, SEGMENTS, SOURCE_TIME_KNOWN, SOURCE_TIME_UNKNOWN,
     L1, LOCAL_COMPLETION, LOCAL_SHORTCUT, NO_CLOUD_OR_NO_AUTH, CLOUD_FILTERED, CLOUD_ROUTE,
     CLOUD_RESULT, CLOUD_FALLBACK, UNCERTAIN_TIME, RESULT, NO_RESULT, CANCELLED, FAILED,
@@ -21,7 +21,7 @@ internal data class Token(val id: UUID, val generation: Long, val entry: Entry, 
 internal data class TraceEvent(val id: UUID, val entry: Entry, val step: Step, val count: Int,
                               val wallMillis: Long, val elapsedMillis: Long)
 internal data class Sample(val id: UUID, val entry: Entry, val input: String, val output: String, val correction: String = "",
-                           val predicted: List<Prediction> = emptyList(), val detectedCount: Int? = null)
+                           val decisions: List<TraceEvent> = emptyList(), val predicted: List<Prediction> = emptyList(), val detectedCount: Int? = null)
 internal data class Prediction(val action: String, val category: String?, val timeUncertain: Boolean,
                               val hasTime: Boolean, val hasPlace: Boolean)
 internal data class SessionPanel(
@@ -42,7 +42,7 @@ internal class TraceSession(private val eventLimit: Int = 1000, private val supp
     @Synchronized fun start() {
         if (!supported || state.value.active) return
         clear()
-        state.value = SessionPanel(active = true)
+        state.value = SessionPanel(active = true, armed = true)
     }
     @Synchronized fun stop() {
         epoch++
@@ -95,8 +95,8 @@ internal class TraceSession(private val eventLimit: Int = 1000, private val supp
     @Synchronized fun events() = ring.toList()
     @Synchronized fun offer(t: Token?, input: String, output: String, predicted: List<Prediction> = emptyList(), count: Int? = null) {
         if (!current(t) || t?.sample != true || t.sampleEpoch != sampleEpoch || t.entry !in setOf(Entry.PASTE, Entry.SCREENSHOT, Entry.PREVIEW_OFF, Entry.PREVIEW_ON)) return
-        val row = Sample(t.id, t.entry, Scrubber.clean(input), Scrubber.clean(output), predicted = predicted.take(25), detectedCount = count)
-        state.value = state.value.copy(samples = (listOf(row) + state.value.samples).take(20))
+        val row = Sample(t.id, t.entry, Scrubber.clean(input), Scrubber.clean(output), decisions = ring.filter { it.id == t.id }.takeLast(200), predicted = predicted.take(25), detectedCount = count)
+        state.value = state.value.copy(samples = (listOf(row) + state.value.samples).take(100))
     }
     @Synchronized fun edit(id: UUID) { state.value = state.value.copy(draft = state.value.samples.find { it.id == id }) }
     @Synchronized fun discard() { state.value = state.value.copy(draft = null) }
@@ -104,7 +104,7 @@ internal class TraceSession(private val eventLimit: Int = 1000, private val supp
         val draft = state.value.draft?.takeIf { it.id == id } ?: return
         val row = draft.copy(input = Scrubber.clean(input), output = Scrubber.clean(output),
             correction = Scrubber.clean(correction))
-        state.value = state.value.copy(draft = null, samples = (listOf(row) + state.value.samples.filterNot { it.id == id }).take(20))
+        state.value = state.value.copy(draft = null, samples = (listOf(row) + state.value.samples.filterNot { it.id == id }).take(100))
     }
     @Synchronized fun delete(id: UUID) {
         state.value = state.value.copy(samples = state.value.samples.filterNot { it.id == id }, draft = state.value.draft?.takeUnless { it.id == id })

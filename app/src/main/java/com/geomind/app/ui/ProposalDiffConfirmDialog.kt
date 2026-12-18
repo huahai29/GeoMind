@@ -264,10 +264,16 @@ internal fun ProposalDiffConfirmDialog(
                 if (proposal.action == ProposalAction.CREATE && proposal.sourceTimestampMillis == null) {
                     Text(if (proposal.changeSummary == "已核对日期和时间") {
                         "原消息发送时间未知；事项时间已确认。"
-                    } else "原消息发送时间未知。", fontSize = 11.sp, color = BrandAmber)
+                    } else if (proposal.referenceTimestampMillis != null) "发送时间未知，日期按参考时间推算，请核对。"
+                    else "原消息发送时间未知。", fontSize = 11.sp, color = BrandAmber)
                 }
                 if (proposal.sourceType == SourceType.SHARE_OCR) OcrCorrection(proposal, saving, onCorrectOcr)
-                val source = if (importedFragment) "本地补全" else if (supplement) "同会话补充" else proposal.routeLayer
+                val source = if (importedFragment) "本地补全" else if (supplement) "同会话补充" else when (proposal.routeLayer) {
+                    com.geomind.app.engine.ASSIST_LAYER -> "L1.5 · 本地小模型补充，请核实"
+                    "L1_LOCAL" -> "L1 · 本地规则"
+                    "L2_DEEPSEEK" -> "L2 · DeepSeek"
+                    else -> proposal.routeLayer
+                }
                 Text("来源：${proposal.sourceApp} · $source", fontSize = 11.sp, color = Color.Gray)
                 val notificationBody = proposal.notificationBody
                 if (proposal.sourceType == SourceType.NOTIFICATION) {

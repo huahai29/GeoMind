@@ -207,6 +207,7 @@ internal fun PrivacyCenterScreen(
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("智能解析与隐私保护", fontWeight = FontWeight.Bold)
+                    if (com.geomind.app.BuildConfig.DEBUG) LocalAssistControls()
                     NotificationRelayCard(notificationRelay, onEnableRelay, onConfigureRelay, onDisableRelay)
                     HorizontalDivider()
                     ToggleRow("应用锁", lockEnabled, onChangeLock)

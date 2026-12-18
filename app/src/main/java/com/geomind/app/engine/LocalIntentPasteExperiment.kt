@@ -36,7 +36,8 @@ internal class LocalIntentPasteExperiment(
         val scoredCount: Int = 0,
         val noFeaturesCount: Int = 0,
         val skippedSensitive: Int = 0,
-        val threshold: Double? = null
+        val threshold: Double? = null,
+        val scores: List<Double> = emptyList()
     )
 
     fun run(
@@ -96,11 +97,13 @@ internal class LocalIntentPasteExperiment(
         checkActive: () -> Unit
     ): Preview {
         val hints = mutableListOf<Hint>()
+        val scores = mutableListOf<Double>()
         var noFeatures = 0
         var count = 0
         for (fragment in fragments) {
             checkActive()
             val score = classifier.score(fragment)
+            if (score != null && scores.size < 100) scores.add(score.value)
             when {
                 score == null -> noFeatures++
                 score.isCandidate -> {
@@ -117,7 +120,7 @@ internal class LocalIntentPasteExperiment(
             hintCount = count,
             scoredCount = fragments.size - noFeatures,
             noFeaturesCount = noFeatures,
-            threshold = classifier.threshold
+            scores = scores, threshold = classifier.threshold
         )
     }
 

@@ -14,6 +14,10 @@ internal fun Step.status(n: Int): String = when (this) {
 }
 
 internal fun Step.explanation(): String = when (this) {
+    Step.REFERENCE_NOW -> "手动粘贴允许按导入日期推算"
+    Step.MODEL_ENABLED -> "正式小模型可用且已开启"
+    Step.CLOUD_AVAILABLE -> "云解析器可用"
+    Step.ASSIST_SCORE -> "小模型评分（百万分比）"
     Step.AB_NO_FRAGMENTS -> "没有可供小模型评分的剩余片段"
     Step.AB_UNAVAILABLE -> "小模型不可用，保留 L1"
     Step.AB_TOO_LONG -> "试跑输入超长"
