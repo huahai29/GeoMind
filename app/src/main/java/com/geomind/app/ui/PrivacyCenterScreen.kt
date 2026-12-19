@@ -49,6 +49,7 @@ import com.geomind.app.ui.theme.BrandRed
 
 @Composable
 internal fun PrivacyCenterScreen(
+    onManualImport: () -> Unit,
     diagnostics: com.geomind.app.viewmodel.DiagnosticActions,
     flowDiagnostics: com.geomind.app.viewmodel.TraceActions,
     lockEnabled: Boolean,
@@ -123,13 +124,20 @@ internal fun PrivacyCenterScreen(
                 Disclosure(if (ready) "系统权限已全部就绪（4/4）" else
                 "系统权限（" + grants.count { it } + "/4）" + if (!connected) " · 监听未连接" else "",
                     initiallyOpen = !ready, ready = ready) {
-                    if (notifEnabled && !connected) {
+                    val attempt by NotificationCaptureStore.attempt.collectAsState()
+                    Text("通知监听服务  " + when {
+                        connected -> "已连接"
+                        connecting -> "正在恢复连接（第 $attempt 次）"
+                        else -> "未连接"
+                    })
+                    Text("消息感知  " + if (whitelistConfig.masterListenEnabled) "已开启" else "已关闭")
+                    if (notifEnabled && !connected && whitelistConfig.masterListenEnabled) {
                         TextButton(onClick = { NotificationCaptureStore.requestConnection(context, manual = true) }) {
                             Text("重新连接通知监听")
                         }
                     }
                     if (notifEnabled && !connected && reconnect) {
-                        Text("6 秒内未收到系统连接回调。若刚清理后台，请点「去管理」关闭并重新开启知途通知使用权。可在应用详情检查自启动、允许后台活动及电池限制。", color = BrandAmber)
+                        Text("15 秒内未收到系统连接回调。若刚清理后台，请点「去管理」关闭并重新开启知途通知使用权。可在应用详情检查自启动、允许后台活动及电池限制。", color = BrandAmber)
                         Row {
                             TextButton(onClick = { context.openSystemSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                 Uri.fromParts("package", context.packageName, null))) }) { Text("应用详情") }
@@ -142,13 +150,7 @@ internal fun PrivacyCenterScreen(
                     PermissionRow(
                         title = "通知使用权",
                         granted = notifEnabled,
-                        status = when {
-                            !notifEnabled -> "未授权，不会接收通知"
-                            !connected && reconnect -> "已授权，系统尚未连接"
-                            !connected && connecting -> "已授权，正在重新连接"
-                            !connected -> "已授权，等待系统连接"
-                            else -> "已连接 ✓"
-                        },
+                        status = if (notifEnabled) "已授权" else "未授权，不会接收通知",
                         onAction = {
                             context.openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         }
@@ -210,6 +212,7 @@ internal fun PrivacyCenterScreen(
                 }
             }
         }
+        item { TextButton(onClick = onManualImport) { Text("无法核验会话？粘贴文本或导入截图") } }
         item { NotificationWhitelistCard(whitelistConfig, onRemoved, onUpdateWhitelist) }
         item {
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {

@@ -68,10 +68,10 @@ internal fun PermissionRow(
 internal fun Context.openSystemSettings(intent: Intent) {
     try {
         startActivity(intent)
-    } catch (_: ActivityNotFoundException) {
-        Toast.makeText(this, "当前设备无法打开此页面，请从系统设置进入。", Toast.LENGTH_SHORT).show()
-    } catch (_: SecurityException) {
-        Toast.makeText(this, "当前设备限制打开此页面，请从系统设置进入。", Toast.LENGTH_SHORT).show()
+    } catch (e: RuntimeException) {
+        if (e !is ActivityNotFoundException && e !is SecurityException) throw e
+        runCatching { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
+            .onFailure { Toast.makeText(this, "请从系统设置进入。", Toast.LENGTH_SHORT).show() }
     }
 }
 

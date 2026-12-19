@@ -87,6 +87,8 @@ internal class RebindThrottle {
     private var lastManual: Long? = null
     fun reset() { last = null; lastManual = null }
 
+    fun foreground() { last = null }
+
     fun stillWaiting(startedAt: Long, granted: Boolean, connected: Boolean) =
         granted && !connected && last == startedAt
 
