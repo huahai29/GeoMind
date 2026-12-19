@@ -41,7 +41,16 @@ internal object AndroidCaptureReader {
             if (!config.allowsCapture(pkg, conversationKey)) flowTrace.mark(trace, Step.DENIED_CONVERSATION)
         }
         return guard.read(fields, title, config, discover, conversationKey) {
-            readNotificationInput(notification, pkg, title, postTimeMillis, conversationKey)
+            if (trace != null) {
+                val keys = listOf(Notification.EXTRA_MESSAGES, Notification.EXTRA_BIG_TEXT,
+                    Notification.EXTRA_TEXT_LINES, Notification.EXTRA_TEXT)
+                flowTrace.mark(trace, Step.BODY_MASK, keys.indices.sumOf { if (extras.containsKey(keys[it])) 1 shl it else 0 })
+            }
+            val authorizedTitle = title ?: trustedConversationTitle(
+                extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString(),
+                extras.getCharSequence("android.hiddenConversationTitle")?.toString(),
+                extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(), isMessagingStyle(extras))
+            readNotificationInput(notification, pkg, authorizedTitle, postTimeMillis, conversationKey)
         }
     }
 
@@ -52,10 +61,15 @@ internal object AndroidCaptureReader {
     private fun conversationTitle(extras: Bundle, pkg: String, config: NotificationWhitelistConfig): String? {
         val conversation = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
         val hidden = extras.getCharSequence("android.hiddenConversationTitle")?.toString()
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        val title by lazy { extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() }
         // Preserve title information for app-wide captures, including ordinary SMS.
         if (FollowedChatApp.forPackage(pkg) == null && config.isAppWide(pkg)) {
             return conversation ?: hidden ?: title
+        }
+        // A sender or preview in EXTRA_TITLE is not an independently identifiable chat.
+        if (FollowedChatApp.forPackage(pkg) != null) {
+            if (safeHeading(conversation, hidden) == null) return null
+            return trustedConversationTitle(conversation, hidden, null, true)
         }
         return trustedConversationTitle(conversation, hidden, title, isMessagingStyle(extras))
     }

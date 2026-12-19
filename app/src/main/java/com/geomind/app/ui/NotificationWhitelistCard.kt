@@ -120,6 +120,8 @@ internal fun NotificationWhitelistCard(
     val discovery by NotificationCaptureStore.discovery.status.collectAsState()
     val connected by NotificationCaptureStore.isListenerConnected.collectAsState()
     val candidates by NotificationCaptureStore.verifiedCandidates.collectAsState()
+    val hasAccess by NotificationCaptureStore.hasSystemAccess.collectAsState()
+    val connecting by NotificationCaptureStore.connecting.collectAsState()
     var expandedGroups by remember { mutableStateOf(setOf(AppGroup.SOCIAL_GROUP)) }
     var expandedApps by remember { mutableStateOf(emptySet<String>()) }
     var activePickerGroup by remember { mutableStateOf<AppGroup?>(null) }
@@ -230,6 +232,8 @@ internal fun NotificationWhitelistCard(
                                 AppDialogRowBlock(
                                     callbackStatus = discovery[app.id]?.description(),
                                     reasons = reasons,
+                                    discoveryBlock = discoveryBlockReason(isEnabled, config.masterListenEnabled, hasAccess, connected, connecting),
+                                    canRefresh = config.masterListenEnabled && isEnabled && hasAccess,
                                     app = app,
                                     enabled = isEnabled,
                                     expanded = isAppExpanded,
@@ -249,7 +253,11 @@ internal fun NotificationWhitelistCard(
                                         expandedApps = if (next) expandedApps + app.id else expandedApps - app.id
                                     },
                                     onRefreshPending = { predicate ->
-                                        reasons = NotificationCaptureStore.mergeActiveTitlesForApp(app.id, app.packages, predicate)
+                                        if (config.masterListenEnabled && isEnabled && hasAccess && !connected) {
+                                            NotificationCaptureStore.requestConnection(context, manual = true)
+                                        } else {
+                                            reasons = NotificationCaptureStore.mergeActiveTitlesForApp(app.id, app.packages, predicate)
+                                        }
                                     },
                                     onAddDialog = { entry ->
                                         update { current ->
@@ -339,6 +347,8 @@ private fun AppDialogRowBlock(
     activeDialogs: Set<FollowedConversation>,
     callbackStatus: String?,
     reasons: Set<Step>,
+    discoveryBlock: String?,
+    canRefresh: Boolean,
     pendingDialogs: List<FollowedConversation>,
     onToggleApp: () -> Unit,
     onToggleExpand: () -> Unit,
@@ -350,7 +360,10 @@ private fun AppDialogRowBlock(
     var activeExpanded by remember(app.id) { mutableStateOf(true) }
     var pendingExpanded by remember(app.id) { mutableStateOf(true) }
     var filter by remember(app.id) { mutableStateOf("") }
-    val matches = pendingDialogs.filter { it.name.contains(filter.trim(), ignoreCase = true) }
+    val headings by com.geomind.app.service.pendingHeadings.titles.collectAsState()
+    val waitingForApp = headings.filterKeys { it.app == app.id }.values
+    val waiting = waitingForApp.filter { matchesDiscoveryFilter(it, filter) }
+    val matches = pendingDialogs.filter { matchesDiscoveryFilter(it.name, filter) }
 
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         // 第二级：单个 App 行（Checkbox + 名称/摘要 + 「对话框」旋转箭头按钮）
@@ -391,10 +404,11 @@ private fun AppDialogRowBlock(
                     if (app.id == "wechat") Text("请确认微信已开启「通知显示消息详情」并允许微信后台运行", fontSize = 11.sp)
                     Text(
                         text = when {
-                            !enabled -> "已关闭 · 待选 ${pendingDialogs.size} 个"
+                            !enabled -> "已关闭"
                             wholeApp -> "整 App 监听 · 加入对话后仅监听所选"
                             activeDialogs.isEmpty() -> "未加入对话，不读取正文"
-                            else -> "已设 ${activeDialogs.size} 条规则 · 待选 ${pendingDialogs.size} 个"
+                            discoveryBlock != null -> "已加入 ${activeDialogs.size} 个 · 暂无法刷新"
+                            else -> "已加入 ${activeDialogs.size} 个 · 待选 ${pendingDialogs.size + waitingForApp.size} 个"
                         },
                         fontSize = 11.sp,
                         color = Color(0xFF64748B)
@@ -479,7 +493,7 @@ private fun AppDialogRowBlock(
                             if (activeExpanded) {
                                 if (activeDialogs.isEmpty()) {
                                     Text(
-                                        text = "尚未授权系统会话。旧名称和关键词规则不再授权正文。",
+                                        text = "尚未加入系统会话。关键词只筛选候选，需在已核验会话旁点「加入」。",
                                         fontSize = 11.sp,
                                         color = Color(0xFF64748B)
                                     )
@@ -548,74 +562,39 @@ private fun AppDialogRowBlock(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text("待加入监听的对话框", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    CountBadge(text = "${matches.size}", active = false)
+                                    if (discoveryBlock == null) CountBadge(text = "${matches.size + waiting.size}", active = false)
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     TextButton(
-                                        onClick = { onRefreshPending { it.contains(filter.trim(), ignoreCase = true) } },
+                                        enabled = canRefresh,
+                                        onClick = { onRefreshPending { matchesDiscoveryFilter(it, filter) } },
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                     ) {
-                                        Text("刷新", fontSize = 11.sp)
+                                        Text(if (discoveryBlock != null && enabled) "重试" else "刷新", fontSize = 11.sp)
                                     }
                                     RotatingChevron(expanded = pendingExpanded)
                                 }
                             }
 
                             if (pendingExpanded) {
-                                if (matches.isEmpty()) {
-                                    Text(
-                                        text = when {
-                                            pendingDialogs.isNotEmpty() -> "有待选会话，请清除关键词筛选。"
-                                            !enabled -> "请先勾选该应用。"
-                                            Step.VERIFIED_KEY in reasons -> "本次核验通过的会话均已加入监听。"
-                                            reasons.isEmpty() -> "请开启感知，保留单条新通知后刷新。"
-                                            else -> "上次刷新：" + reasons.joinToString("、") { it.explanation() } +
-                                                "。请保留单条新通知后刷新。无法核验时可分享、粘贴或导入截图。"
-                                        },
-                                        fontSize = 11.sp,
-                                        color = Color(0xFF64748B)
-                                    )
+                                if (discoveryBlock != null) {
+                                    Text(discoveryBlock, fontSize = 12.sp, color = Color(0xFF64748B))
                                 } else {
-                                    matches.forEach { candidate ->
-                                        Surface(
-                                            color = Color.White,
-                                            shape = RoundedCornerShape(10.dp),
-                                            border = BorderStroke(1.dp, Color(0xFFE2E8F0))
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(candidate.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                                    Text(
-                                                        text = "系统会话 · " + candidate.conversationKey.orEmpty().takeLast(6),
-                                                        fontSize = 10.sp,
-                                                        color = Color(0xFF64748B)
-                                                    )
-                                                }
-                                                Surface(
-                                                    color = BrandBlueSoft,
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    modifier = Modifier
-                                                        .clickable {
-                                                            onAddDialog(candidate)
-                                                        }
-                                                        .semantics { contentDescription = "加入监听对话框 ${candidate.name}" }
-                                                ) {
-                                                    Text(
-                                                        text = "+ 加入",
-                                                        color = BrandBlue,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
+                                    PendingRows(waiting) { onRefreshPending { matchesDiscoveryFilter(it, filter) } }
+                                    if (matches.isEmpty() && waiting.isEmpty()) {
+                                        Text(
+                                            text = when {
+                                                pendingDialogs.isNotEmpty() || waitingForApp.isNotEmpty() -> "有待选会话，请清除关键词筛选。"
+                                                Step.VERIFIED_KEY in reasons -> "本次核验通过的会话均已加入监听。"
+                                                reasons.isEmpty() -> "请开启感知，保留单条新通知后刷新。"
+                                                else -> "上次刷新：" + reasons.joinToString("、") { it.explanation() } +
+                                                    "。请保留单条新通知后刷新。无法核验时可分享、粘贴或导入截图。"
+                                            },
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF64748B)
+                                        )
+                                    } else {
+                                        matches.forEach { candidate -> VerifiedRow(candidate) { onAddDialog(candidate) } }
                                     }
                                 }
                             }

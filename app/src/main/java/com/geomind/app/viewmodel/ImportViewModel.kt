@@ -119,7 +119,7 @@ internal class ImportViewModel @javax.inject.Inject constructor(
     }
 
     fun refreshNotificationAccess() {
-        NotificationCaptureStore.requestConnection(getApplication())
+        NotificationCaptureStore.requestConnection(getApplication(), foreground = true)
         val granted = NotificationCaptureStore.refreshSystemAccess(getApplication())
         if (TaskReminderScheduler.canScheduleExactAlarms(getApplication()) && TaskReminderScheduler.needsExactPermission.value)
             rescheduleAllRemindersNow()

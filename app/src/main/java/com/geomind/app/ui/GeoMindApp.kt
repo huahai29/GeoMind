@@ -171,6 +171,10 @@ internal fun GeoMindApp(
             val notificationMetrics by privacyVm.notificationMetrics.collectAsState()
             val notificationRelay by privacyVm.notificationRelay.collectAsState()
             PrivacyCenterScreen(
+                onManualImport = {
+                    taskDialogs.openPasteTab = true
+                    taskDialogs.showAddDialog = true
+                },
                 diagnostics = privacyVm.diagnostics,
                 flowDiagnostics = privacyVm.flowDiagnostics,
                 lockEnabled = lockEnabled,

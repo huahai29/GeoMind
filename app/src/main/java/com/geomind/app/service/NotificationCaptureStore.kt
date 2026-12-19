@@ -54,12 +54,15 @@ object NotificationCaptureStore {
     private val reconnect = NotificationListenerReconnect(this, ::refreshSystemAccess) { context ->
         pruneInbox(context, granted = false, requireStillRevoked = true)
     }
+    internal val attempt = reconnect.attempt
     val connecting = reconnect.connecting
     val needsReconnect = reconnect.needsReconnect
 
     @Synchronized
-    fun requestConnection(context: Context, manual: Boolean = false) =
-        reconnect.request(context.applicationContext, manual)
+    fun requestConnection(context: Context, manual: Boolean = false, foreground: Boolean = false) {
+        ensureLoaded(context)
+        reconnect.request(context.applicationContext, manual, foreground)
+    }
 
     @Volatile
     internal var isClearing: Boolean = false
@@ -140,7 +143,12 @@ object NotificationCaptureStore {
             _verifiedCandidates.value = emptyMap()
             previews.clear()
         }
-        if (!granted) reconnect.resetRetries()
+        if (!granted) {
+            reconnect.revoke()
+            activeTitleReader = null
+            _isListenerConnected.value = false
+            pendingHeadings.retain(emptySet())
+        }
         _hasSystemAccess.value = granted
         return granted
     }
@@ -206,7 +214,7 @@ object NotificationCaptureStore {
 
     @Synchronized
     internal fun listenerConnected(context: Context, owner: Any, titleReader: (Set<String>, Token?, (Step) -> Unit) -> List<FollowedConversation>) {
-        refreshSystemAccess(context)
+        if (!refreshSystemAccess(context)) return
         if (reconnect.attach(owner)) invalidateCaptures()
         activeTitleReader = titleReader
         _isListenerConnected.value = true
@@ -233,10 +241,10 @@ object NotificationCaptureStore {
         val key = candidate.conversationKey ?: return
         val map = _verifiedCandidates.value
         val existing = map[appId].orEmpty().firstOrNull { it.conversationKey == key }
-        if (existing != null && (candidate.name == "系统会话" || candidate.name.isBlank())) return
+        if (existing != null && (candidate.name == UNNAMED_CONVERSATION || candidate.name.isBlank())) return
         val previous = map[appId].orEmpty().filterNot { it.conversationKey == key }
         _verifiedCandidates.value = map + (appId to (listOf(candidate.copy(
-            name = cleanConversationTitle(candidate.name).ifBlank { "系统会话" })) + previous)
+            name = cleanConversationTitle(candidate.name).ifBlank { UNNAMED_CONVERSATION })) + previous)
             .take(MAX_OBSERVED_TITLES_PER_APP))
     }
 
@@ -267,10 +275,11 @@ object NotificationCaptureStore {
         if (trace != null) {
             val followed = config.value.conversationsForApp(appId).mapNotNull { it.conversationKey }.toSet()
             val all = _verifiedCandidates.value[appId].orEmpty()
-            flowTrace.mark(trace, Step.ALREADY_FOLLOWED, all.count { it.conversationKey in followed })
+            flowTrace.mark(trace, Step.ALREADY_FOLLOWED, followed.size)
             val pending = all.filterNot { it.conversationKey in followed }
-            flowTrace.mark(trace, Step.VISIBLE_BEFORE_SEARCH, pending.size)
-            matchesSearch?.let { search -> flowTrace.mark(trace, Step.VISIBLE_AFTER_SEARCH, pending.count { search(it.name) }) }
+            val labels = pending.map { it.name } + pendingHeadings.titles.value.filterKeys { it.app == appId }.values
+            flowTrace.mark(trace, Step.VISIBLE_BEFORE_SEARCH, labels.size)
+            matchesSearch?.let { search -> flowTrace.mark(trace, Step.VISIBLE_AFTER_SEARCH, labels.count(search)) }
         }
         return reasons
     }
@@ -328,7 +337,17 @@ object NotificationCaptureStore {
         if (updated == _config.value) return
         invalidateCaptures()
         discovery.retain(updated.enabledAppIds.takeIf { updated.masterListenEnabled }.orEmpty())
+        val prior = _config.value
         _config.value = updated
+        val enabled = updated.enabledAppIds.filterTo(mutableSetOf()) { updated.masterListenEnabled }
+        pendingHeadings.retain(enabled)
+        _verifiedCandidates.value = _verifiedCandidates.value.filterKeys { it in enabled }
+        if (!updated.masterListenEnabled) reconnect.resetRetries()
+        else if (!prior.masterListenEnabled || prior.enabledAppIds != updated.enabledAppIds) {
+            reconnect.onEnabled(context.applicationContext)
+            updated.allApps().filter { it.id in enabled && it.id in setOf("qq", "wechat") }
+                .forEach { mergeActiveTitlesForApp(it.id, it.packages) }
+        }
         previews.entries.removeAll { (_, preview) -> !updated.allowsCapture(preview.packageName, preview.conversationKey) }
         _incompleteCards.update { cards ->
             cards.filter { updated.allowsCapture(it.packageName, it.conversationKey) }
@@ -419,81 +438,8 @@ object NotificationCaptureStore {
         _incompleteCards.value = emptyList()
         _observedDialogTitles.value = emptyMap()
         discovery.clear()
+        pendingHeadings.retain(emptySet())
         _verifiedCandidates.value = emptyMap()
         previews.clear()
-    }
-
-    private fun serializeCustomApps(apps: List<CustomMonitoredApp>): String {
-        val arr = JSONArray()
-        apps.forEach { app ->
-            arr.put(
-                JSONObject().apply {
-                    put("pkg", app.packageName)
-                    put("name", app.displayName)
-                    put("group", app.group.name)
-                }
-            )
-        }
-        return arr.toString()
-    }
-
-    private fun parseCustomApps(raw: String?): List<CustomMonitoredApp> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val pkg = obj.optString("pkg").trim()
-                    val name = obj.optString("name").trim()
-                    val group = runCatching { AppGroup.valueOf(obj.optString("group")) }.getOrNull()
-                    if (pkg.isNotEmpty() && name.isNotEmpty() && group != null) {
-                        add(CustomMonitoredApp(pkg, name, group))
-                    }
-                }
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    private fun serializeAppConversations(map: Map<String, Set<FollowedConversation>>): String {
-        val root = JSONObject()
-        map.forEach { (appId, entries) ->
-            val arr = JSONArray()
-            entries.forEach { entry ->
-                arr.put(
-                    JSONObject().apply {
-                        put("name", entry.name)
-                        put("match", entry.match.name)
-                        put("conversationKey", entry.conversationKey)
-                    }
-                )
-            }
-            root.put(appId, arr)
-        }
-        return root.toString()
-    }
-
-    private fun parseAppConversations(raw: String?): Map<String, Set<FollowedConversation>> {
-        if (raw.isNullOrBlank()) return emptyMap()
-        return runCatching {
-            val root = JSONObject(raw)
-            buildMap {
-                val keys = root.keys()
-                while (keys.hasNext()) {
-                    val appId = keys.next()
-                    val arr = root.optJSONArray(appId) ?: continue
-                    val set = LinkedHashSet<FollowedConversation>()
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val name = obj.optString("name").trim()
-                        val match = runCatching { ConversationMatch.valueOf(obj.optString("match")) }
-                            .getOrDefault(ConversationMatch.EXACT)
-                        val key = obj.optString("conversationKey").takeIf { it.matches(Regex("[a-f0-9]{64}")) }
-                        if (name.isNotEmpty()) set.add(FollowedConversation(name, match, key))
-                    }
-                    put(appId, set)
-                }
-            }
-        }.getOrDefault(emptyMap())
     }
 }

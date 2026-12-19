@@ -47,8 +47,8 @@ android {
         minSdk = 26
         targetSdk = 34
         buildConfigField("String", "DIAGNOSTIC_REVISION", "\"${diagnosticRevision.take(12)}\"")
-        versionCode = 10
-        versionName = "3.3.2"
+        versionCode = 11
+        versionName = "3.3.3"
 
         buildConfigField("String", "AMAP_API_KEY", "\"${amapApiKey.replace("\"", "\\\"")}\"")
         buildConfigField("String", "NOTIFICATION_RELAY_URL", "\"https://geomindon-relay-gmjaebfnev.cn-hangzhou.fcapp.run/chat/completions\"")

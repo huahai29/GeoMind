@@ -25,20 +25,35 @@ internal fun verifiedConversationKey(
         .joinToString("") { "%02x".format(it) }
 }
 
-internal fun verifiedConversationKey(
+internal const val UNNAMED_CONVERSATION = "未命名系统会话"
+
+internal data class VerifiedConversation(val key: String, val shortcutLabel: String?) {
+    fun displayName(explicitTitle: String?): String =
+        explicitTitle ?: safeHeading(shortcutLabel, null) ?: UNNAMED_CONVERSATION
+}
+
+internal fun verifiedConversation(
     sbn: StatusBarNotification, rankings: NotificationListenerService.RankingMap?, users: UserManager?,
-    report: (Step) -> Unit = {}
-): String? {
-    fun reject(reason: Step): String? { report(reason); return null }
+    trace: com.geomind.app.diagnostics.Token? = null, report: (Step) -> Unit = {}
+): VerifiedConversation? {
+    fun reject(reason: Step): VerifiedConversation? { report(reason); return null }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return reject(Step.OLD_ANDROID)
     if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return reject(Step.GROUP_SUMMARY)
     val ranking = NotificationListenerService.Ranking()
-    if (rankings?.getRanking(sbn.key, ranking) != true) return reject(Step.NO_RANK)
+    val ranked = rankings?.getRanking(sbn.key, ranking) == true
+    fun flag(step: Step, yes: Boolean) = com.geomind.app.diagnostics.flowTrace.mark(trace, step, if (yes) 1 else 0)
+    flag(Step.RANK, ranked)
+    flag(Step.CHAT, ranked && ranking.isConversation)
+    flag(Step.SHORTCUT, ranked && ranking.conversationShortcutInfo != null)
+    flag(Step.CHANNEL, ranked && !ranking.channel?.conversationId.isNullOrBlank())
+    if (!ranked) return reject(Step.NO_RANK)
     if (!ranking.isConversation) return reject(Step.NOT_CONVERSATION)
     val shortcut = ranking.conversationShortcutInfo ?: return reject(Step.NO_SHORTCUT)
     val channel = ranking.channel ?: return reject(Step.NO_CHANNEL)
-    return verifiedConversationKey(sbn.packageName, shortcut.`package`,
+    val key = verifiedConversationKey(sbn.packageName, shortcut.`package`,
         users?.getSerialNumberForUser(sbn.user) ?: -1, shortcut.userHandle == sbn.user,
         true, sbn.notification.shortcutId, shortcut.id, channel.conversationId,
-        !channel.parentChannelId.isNullOrBlank()).also { report(if (it == null) Step.IDENTITY_MISMATCH else Step.VERIFIED_KEY) }
+        !channel.parentChannelId.isNullOrBlank()) ?: return reject(Step.IDENTITY_MISMATCH)
+    report(Step.VERIFIED_KEY)
+    return VerifiedConversation(key, shortcut.shortLabel?.toString())
 }

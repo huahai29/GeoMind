@@ -3,6 +3,8 @@ package com.geomind.app.service
 import com.geomind.app.diagnostics.*
 import android.app.Notification
 import android.app.PendingIntent
+import android.content.Intent
+import android.os.IBinder
 import android.os.UserManager
 import com.geomind.app.engine.ConversationCompletion
 import com.geomind.app.engine.ConversationMatch
@@ -58,6 +60,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
 
     override fun onCreate() {
         super.onCreate()
+        flowTrace.mark(flowTrace.begin(Entry.LISTENER), Step.SERVICE_CREATED)
         NotificationCaptureStore.ensureLoaded(applicationContext)
         NotificationCaptureStore.refreshSystemAccess(applicationContext)
         serviceScope.launch {
@@ -79,21 +82,29 @@ class GeoMindNotificationListener : NotificationListenerService() {
     private fun scheduleDiscovery() {
         if (discovery?.isActive == true) return
         discovery = serviceScope.launch {
-            kotlinx.coroutines.delay(750)
-            val store = NotificationCaptureStore
-            synchronized(store) {
-                if (!store.ownsListenerConnection(connectionOwner) || store.isClearing ||
-                    !store.refreshSystemAccess(applicationContext)) return@synchronized
-                val config = store.config.value
-                if (!config.masterListenEnabled) return@synchronized
-                config.allApps().filter { it.id in setOf("qq", "wechat") && it.packages.any(config::isPackageAllowed) }
-                    .forEach { store.mergeActiveTitlesForApp(it.id, it.packages) }
+            for (pause in listOf(500L, 1500L, 4000L)) {
+                kotlinx.coroutines.delay(pause)
+                val store = NotificationCaptureStore
+                synchronized(store) {
+                    if (!store.ownsListenerConnection(connectionOwner) || store.isClearing ||
+                        !store.refreshSystemAccess(applicationContext)) return@launch
+                    val config = store.config.value
+                    if (!config.masterListenEnabled) return@launch
+                    config.allApps().filter { it.id in setOf("qq", "wechat") && it.packages.any(config::isPackageAllowed) }
+                        .forEach { store.mergeActiveTitlesForApp(it.id, it.packages) }
+                }
             }
         }
     }
 
+    override fun onBind(intent: Intent): IBinder? {
+        flowTrace.mark(flowTrace.begin(Entry.LISTENER), Step.SERVICE_BOUND)
+        return super.onBind(intent)
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
+        flowTrace.mark(flowTrace.begin(Entry.LISTENER), Step.CONNECT_CALLBACK)
         NotificationCaptureStore.ensureLoaded(applicationContext)
         NotificationCaptureStore.listenerConnected(applicationContext, connectionOwner, ::readActiveConversationCandidates)
         scheduleDiscovery()
@@ -105,6 +116,7 @@ class GeoMindNotificationListener : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        flowTrace.mark(flowTrace.begin(Entry.LISTENER), Step.DESTROYED)
         super.onDestroy()
         NotificationCaptureStore.listenerDisconnected(applicationContext, connectionOwner)
         serviceScope.cancel()
@@ -124,30 +136,32 @@ class GeoMindNotificationListener : NotificationListenerService() {
             synchronized(store) {
                 val config = store.config.value
                 if (store.isClearing || !store.ownsListenerConnection(connectionOwner) ||
-                    generation != store.generation || !config.isPackageAllowed(pkg)) return
+                    generation != store.generation) return
                 // The OS may have revoked access before our disconnection callback is delivered.
                 if (!store.refreshSystemAccess(applicationContext)) return
-                trace = flowTrace.begin(when (com.geomind.app.engine.FollowedChatApp.forPackage(pkg)) {
+                val chat = com.geomind.app.engine.FollowedChatApp.forPackage(pkg)
+                if (!config.masterListenEnabled || (chat == null && !config.isPackageAllowed(pkg))) return
+                trace = flowTrace.begin(when (chat) {
                     com.geomind.app.engine.FollowedChatApp.QQ -> Entry.QQ
                     com.geomind.app.engine.FollowedChatApp.WECHAT -> Entry.WECHAT
                     else -> Entry.OTHER_SELECTED_APP
                 })
-                val key = verifiedConversationKey(sbn, rankings, getSystemService(UserManager::class.java)) { step ->
+                flowTrace.mark(trace, Step.SELECTED, if (config.isPackageAllowed(pkg)) 1 else 0)
+                if (!config.isPackageAllowed(pkg)) return
+                val verified = verifiedConversation(sbn, rankings, getSystemService(UserManager::class.java), trace) { step ->
                     flowTrace.mark(trace, step)
                     com.geomind.app.engine.FollowedChatApp.forPackage(pkg)?.let { store.discovery.record(it.appId, step) }
                 }
-                if (com.geomind.app.engine.FollowedChatApp.forPackage(pkg) != null) {
-                    if (key == null) scheduleDiscovery()
-                    else config.findAppByPackage(pkg)?.let {
-                        store.recordVerifiedCandidate(it.id, FollowedConversation("系统会话", ConversationMatch.EXACT, key))
-                    }
+                val key = verified?.key
+                inspectHeading(sbn, key, trace)
+                if (verified == null && chat != null) scheduleDiscovery()
+                if (verified != null) config.findAppByPackage(pkg)?.let {
+                    val title = AndroidCaptureReader.candidate(notification, pkg, config)
+                    val name = verified.displayName(title)
+                    flowTrace.mark(trace, if (name == UNNAMED_CONVERSATION) Step.MISSING_TITLE else Step.VERIFIED_CANDIDATE)
+                    store.recordVerifiedCandidate(it.id, FollowedConversation(name, ConversationMatch.EXACT, key))
                 }
-                AndroidCaptureReader.read(notification, pkg, sbn.postTime, config, store.guard, key, trace) { raw ->
-                    if (key != null && raw != null) config.findAppByPackage(pkg)?.let {
-                        flowTrace.mark(trace, Step.VERIFIED_CANDIDATE)
-                        store.recordVerifiedCandidate(it.id, FollowedConversation(raw, ConversationMatch.EXACT, key))
-                    }
-                }
+                AndroidCaptureReader.read(notification, pkg, sbn.postTime, config, store.guard, key, trace) {}
             }
         } catch (e: RuntimeException) {
             flowTrace.mark(trace, Step.READ_FAILED)
@@ -166,6 +180,13 @@ class GeoMindNotificationListener : NotificationListenerService() {
         val config = NotificationCaptureStore.config.value
         val extracted = NotificationFourFieldExtractor.extract(input, config, androidEnvelope = true) ?: run { flowTrace.mark(trace, Step.FILTERED); return }
         val metricsGeneration = NotificationCaptureStore.metricsGeneration
+        flowTrace.mark(trace, Step.BODY_SOURCE, when (extracted.extractedFieldUsed) {
+            "EXTRA_MESSAGES" -> 1
+            "EXTRA_BIG_TEXT" -> 2
+            "EXTRA_TEXT_LINES" -> 4
+            else -> 8
+        })
+        flowTrace.mark(trace, Step.TRUNCATED, if (extracted.possiblePreview || extracted.outcome == ExtractionOutcome.TRUNCATED_NEEDS_COMPLETION) 1 else 0)
         val fingerprint = "$generation|$pkg|${input.conversationKey ?: cleanConversationTitle(extracted.title)}"
         val sourceMetricName = config.findAppByPackage(pkg)
             ?.displayName?.substringBefore("（") ?: pkg
@@ -337,8 +358,12 @@ class GeoMindNotificationListener : NotificationListenerService() {
             flowTrace.mark(trace, step)
             report(step)
         }
+        if (!NotificationCaptureStore.refreshSystemAccess(applicationContext)) {
+            mark(Step.NO_ACCESS)
+            return emptyList()
+        }
         val active = runCatching { activeNotifications }.getOrNull() ?: run { mark(Step.REFRESH_READ_FAILED); return emptyList() }
-        val rankings = runCatching { currentRanking }.getOrNull() ?: run { mark(Step.REFRESH_READ_FAILED); return emptyList() }
+        val rankings = runCatching { currentRanking }.getOrNull()
         val users = getSystemService(UserManager::class.java)
         val config = NotificationCaptureStore.config.value
         val selected = active.filter { it.packageName in packages && config.isPackageAllowed(it.packageName) }
@@ -346,10 +371,13 @@ class GeoMindNotificationListener : NotificationListenerService() {
         return selected.asSequence()
             .mapNotNull { entry ->
                 runCatching {
-                    val key = verifiedConversationKey(entry, rankings, users) { mark(it) } ?: return@runCatching null
+                    val verified = verifiedConversation(entry, rankings, users, trace) { mark(it) }
+                    inspectHeading(entry, verified?.key, trace)
+                    if (verified == null) return@runCatching null
                     val title = AndroidCaptureReader.candidate(entry.notification, entry.packageName, config)
-                    flowTrace.mark(trace, if (title == null) Step.MISSING_TITLE else Step.VERIFIED_CANDIDATE)
-                    FollowedConversation(title ?: "系统会话", ConversationMatch.EXACT, key)
+                    val name = verified.displayName(title)
+                    flowTrace.mark(trace, if (name == UNNAMED_CONVERSATION) Step.MISSING_TITLE else Step.VERIFIED_CANDIDATE)
+                    FollowedConversation(name, ConversationMatch.EXACT, verified.key)
                 }.onFailure { mark(Step.REFRESH_READ_FAILED) }.getOrNull()
             }.toList()
     }
